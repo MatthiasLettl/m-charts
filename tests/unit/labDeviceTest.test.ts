@@ -5,7 +5,7 @@ import { easeInOut, fitSpan, getFarthestSpan, getFlightPlace, stayInSky, toPlace
 import { createCrashGuard } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, writeReport, type DeviceInfo } from '../../apps/demo/src/routes/lab/deviceTest/describeReport.ts';
 import { findCause, runDeviceTest, type DeviceTestSetup, type Step, type StepResult } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
-import { createFrameMeter, getGaps, isNewPicture, isPicture, quantile, readDrawnPoints } from '../../apps/demo/src/routes/lab/frameMeter.ts';
+import { createFrameMeter, getGaps, isNewPicture, isPicture, quantile, readDrawnPoints } from '../../apps/demo/src/state/frameMeter.ts';
 import { moveRange } from '../../apps/demo/src/routes/lab/steering.ts';
 import { getColumns, getTiles } from '../../apps/demo/src/routes/lab/wall.ts';
 
@@ -116,7 +116,7 @@ const result = (step: Step, values: Partial<StepResult> = {}): StepResult => ({
 async function test(measure: (step: Step, runs: readonly Step[]) => StepResult | Promise<StepResult>, control = new AbortController(), setup: Partial<DeviceTestSetup> = {}) {
   const runs: Step[] = [];
   const report = await runDeviceTest({
-    counts: [1, 10, 100].map((count) => count * 1000), hasOtherRenderer: true, explain: (error) => (error instanceof RangeError ? 'memory' : 'failed'),
+    counts: [1, 10, 100].map((count) => count * 1000), hasOtherRenderer: () => true, explain: (error) => (error instanceof RangeError ? 'memory' : 'failed'),
     measure: async (step) => { runs.push(step); return measure(step, runs); }, onStep: () => {}, screenMs: 1000 / 60, signal: control.signal, ...setup,
   });
   return { report, runs };
@@ -195,7 +195,7 @@ assert.ok(!describeNotes({ ...fast.report, screenMs: 0 }, device, t).some((note)
 const shared = await test((step, runs) => result(step, step.count < 5000 ? {} : step.isSmall ? { completeMs: 100, slowestMs: 90 } : { completeMs: runs.length === 3 ? 1500 : 20, slowestMs: 90 }));
 assert.deepEqual([shared.report.end, shared.report.cause], ['slow', 'points']);
 // Only what ran is mentioned.
-const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: false });
+const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: () => false });
 assert.equal(alone.report.cause, 'unknown');
 assert.ok(!describeNotes(alone.report, device, t).some((note) => note.includes('renderer')));
 const uncompared = await test((step) => { if (step.isSmall || step.isOtherRenderer || step.count === 25_000) throw new Error('no'); return result(step, { slowestMs: step.count > 50_000 ? 90 : 17 }); });

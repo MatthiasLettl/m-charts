@@ -90,6 +90,72 @@ for (const renderer of RENDERERS) {
   }
 }
 
+test('the billion counts every star once, in the picture and in a lasso', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Needs WebGPU.');
+  const problems = watch(page);
+  await open(page, 'experiment=billion&points=100000000');
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Every star counts');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(() => countColors(page), { timeout: 20_000 }).toBeGreaterThan(1000);
+  await page.getByTestId('lab-hud').click();
+  await expect(page.getByTestId('lab-diagnosis')).toContainText(/\d+,\d+,\d+ stars in \d+ ms/u);
+  await page.getByTestId('lab-hud').click();
+  await page.getByTestId('lab-tool').getByText('Lasso').click();
+  await page.mouse.move(540, 300);
+  await page.mouse.down();
+  for (const [x, y] of [[640, 260], [760, 300], [780, 420], [640, 480], [520, 420]] as const) await page.mouse.move(x, y, { steps: 6 });
+  // The number is there before the shape is complete.
+  const selected = page.getByTestId('lab-selected');
+  await expect(selected).toContainText(/\d+,\d+ stars selected/u);
+  await page.mouse.up();
+  await expect(page.getByTestId('lab-outline')).toBeVisible();
+  const outline = page.getByTestId('lab-outline').locator('path');
+  const before = await outline.getAttribute('d');
+  const text = (await selected.textContent())!.split(' ')[0]!;
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => outline.getAttribute('d')).not.toBe(before);
+  await expect(selected).toContainText(text);
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(page.getByTestId('lab-outline')).toHaveCount(0);
+
+  // Shapes that share an edge have every star between them, and only once. A picture of a part of the sky does not count stars that the last chunk has no room for.
+  const { counts, rests } = await page.evaluate(async () => {
+    const path = '/src/routes/lab/billion/starPicture.ts';
+    const { createStarPicture } = await import(/* @vite-ignore */ path) as typeof import('../../apps/demo/src/routes/lab/billion/starPicture.ts');
+    const device = await (await navigator.gpu.requestAdapter())!.requestDevice();
+    const ignore = () => {};
+    let tell: (count: number) => void = ignore;
+    const stars = await createStarPicture(document.createElement('canvas'), device, 2_345_678, { isLight: false, onCounted: ({ stars: read }) => { tell(read); }, onFrame: ignore, onProgress: ignore, signal: new AbortController().signal });
+    const edge = Array.from({ length: 60 }, (_, index) => ({ x: Math.sin(index * 1.7) * 0.4, y: index / 5 - 6 }));
+    const [left, right] = [-6, 6].map((x) => [{ x, y: -6 }, ...edge, { x, y: 5.8 }]);
+    const found = [];
+    for (const corners of [left!, right!]) found.push((await stars.select(corners)).stars);
+    const read: number[] = [];
+    for (const place of [{ span: 20, x: 0, y: 0 }, ...[-1, 1].flatMap((x) => [-1, 1].map((y) => ({ span: 2, x, y })))]) {
+      const next = new Promise<number>((resolve) => { tell = resolve; });
+      stars.show(place);
+      read.push(await next);
+    }
+    stars.dispose();
+    return { counts: found, rests: read.map((count) => count === 2_345_678 ? 'all' : count % 16_384) };
+  });
+  expect(rests[0]).toBe('all');
+  expect(rests).toContain(2_345_678 % 16_384);
+  expect(new Set(rests)).toEqual(new Set(['all', 0, 2_345_678 % 16_384]));
+  expect(Math.min(...counts)).toBeGreaterThan(500_000);
+  expect(counts[0]! + counts[1]!).toBe(2_345_678);
+  expect(problems).toEqual([]);
+});
+
+test('the billion says that it needs WebGPU', async ({ page }) => {
+  await page.addInitScript(() => { Object.defineProperty(Navigator.prototype, 'gpu', { get: () => ({ requestAdapter: () => Promise.resolve(null) }) }); });
+  await open(page, 'experiment=billion');
+  await expect(page.getByTestId('lab-unsupported')).toContainText('needs WebGPU');
+  await page.getByTestId('lab-unsupported').getByRole('link', { name: 'Galaxy' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Fly into a galaxy');
+});
+
 test('changing the experiment ends the last one completely', async ({ page }) => {
   await page.addInitScript(() => {
     const counts = { workers: 0 };
@@ -169,17 +235,17 @@ test('a rule changes the stars and the code', async ({ page }) => {
   await page.setViewportSize({ height: 800, width: 1440 });
   await open(page, 'experiment=rules&renderer=webgl2');
   const code = page.getByTestId('lab-code').filter({ visible: true });
-  await expect(code).toContainText('kelvin[row] > 9000');
+  await expect(code).toContainText("field: 'kelvin', op: 'gt', value: 9000");
   await ready(page);
   await page.getByRole('slider').first().press('End');
-  await expect(code).not.toContainText('> 9000');
+  await expect(code).not.toContainText('value: 9000');
   await page.getByTestId('lab-drag-choice').getByText('zooms').click();
   await expect(code).toContainText("drag: { action: 'zoom'");
   // Phones unfold it below the controls.
   await page.setViewportSize({ height: 844, width: 390 });
   await expect(code).toHaveCount(0);
   await page.getByTestId('lab-code-fold').locator('summary').click();
-  await expect(code).toContainText('kelvin[row]');
+  await expect(code).toContainText("field: 'kelvin'");
 });
 
 test('dragging zooms into the drawn box, also in a rule', async ({ page }) => {
@@ -278,17 +344,19 @@ test('after a crash, the device test tells where the last one ended', async ({ p
   await expect(page.getByTestId('lab-test-crash')).toHaveCount(0);
 });
 
-test('too little memory and a lost graphics card end in words or in a new start', async ({ page }) => {
-  await page.addInitScript(() => {
-    const Real = window.Worker;
-    Object.assign(window, { isFull: true });
-    window.Worker = class extends Real {
-      constructor(...values: ConstructorParameters<typeof Worker>) {
-        if ((window as unknown as { isFull: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
-        super(...values);
-      }
-    };
+/** While `isFull` is set, the browser has no memory for rows. */
+const limitMemory = (page: Page, isFull: boolean) => page.addInitScript((isFullAtStart) => {
+  Object.assign(window, { isFull: isFullAtStart });
+  window.SharedArrayBuffer = new Proxy(SharedArrayBuffer, {
+    construct(target, values, newTarget) {
+      if ((window as unknown as { isFull: boolean }).isFull && values[0] > 100_000) throw new RangeError('Array buffer allocation failed');
+      return Reflect.construct(target, values, newTarget) as object;
+    },
   });
+}, isFull);
+
+test('too little memory and a lost graphics card end in words or in a new start', async ({ page }) => {
+  await limitMemory(page, true);
   await open(page, `renderer=webgl2&points=${FEWEST_STARS}`);
   await expect(page.getByRole('alert')).toContainText('The memory of this browser is not enough');
   await page.evaluate(() => { Object.assign(window, { isFull: false }); });
@@ -333,17 +401,97 @@ for (const experiment of ['galaxy', 'wall', 'globe', 'stream', 'lines']) {
   });
 }
 
-test('stars that do not arrive leave the ones before, and say so', async ({ page }) => {
+test('stars that nobody wants any more stay away', async ({ page }) => {
   await page.addInitScript(() => {
-    const Real = window.Worker;
-    Object.assign(window, { isFull: false });
-    window.Worker = class extends Real {
-      constructor(...values: ConstructorParameters<typeof Worker>) {
-        if ((window as unknown as { isFull: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
-        super(...values);
-      }
+    const state = { held: null as (() => void)[] | null };
+    Object.assign(window, { state });
+    const { postMessage } = Worker.prototype;
+    Worker.prototype.postMessage = function (this: Worker, ...values: Parameters<typeof postMessage>) {
+      if (state.held !== null && (values[0] as { kind?: string }).kind === 'star-colors') state.held.push(() => postMessage.apply(this, values));
+      else postMessage.apply(this, values);
+    } as typeof postMessage;
+  });
+  type State = { state: { held: (() => void)[] | null } };
+  await open(page, `renderer=webgl2&points=${FEWEST_STARS}`);
+  await ready(page);
+  await expect(page.getByTestId('lab-arriving')).toHaveCount(0);
+  const stars = page.getByTestId('lab-points');
+  const first = stars.getByRole('radio', { checked: true });
+  const before = (await first.textContent())!;
+  await page.evaluate(() => { (window as unknown as State).state.held = []; });
+  await stars.getByRole('radio', { checked: false }).first().click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as State).state.held!.length)).toBeGreaterThan(0);
+  await stars.getByText(before, { exact: true }).click();
+  await expect(first).toHaveText(before);
+  await page.getByTestId('lab-hud').click();
+  const facts = page.getByTestId('lab-diagnosis');
+  await expect(facts).toContainText(`${Number(FEWEST_STARS).toLocaleString('en')} stars`);
+  await page.evaluate(async () => {
+    const { state } = window as unknown as State;
+    const held = state.held!;
+    state.held = null;
+    for (const send of held) send();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+  });
+  await expect(facts).toContainText(`${Number(FEWEST_STARS).toLocaleString('en')} stars`);
+});
+
+test('a canceled lasso over the billion stays away when its number arrives', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Needs WebGPU.');
+  await page.addInitScript(() => {
+    const state = { waiting: 0, wall: null as Promise<void> | null };
+    Object.assign(window, { state });
+    const { mapAsync } = GPUBuffer.prototype;
+    GPUBuffer.prototype.mapAsync = async function (this: GPUBuffer, ...values) {
+      await mapAsync.apply(this, values);
+      if (state.wall === null) return;
+      state.waiting += 1;
+      await state.wall;
     };
   });
+  type State = { open: () => void; state: { waiting: number; wall: Promise<void> | null } };
+  await open(page, 'experiment=billion&points=100000000');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  await page.getByTestId('lab-tool').getByText('Lasso').click();
+  // No picture is counted any more.
+  await page.waitForTimeout(500);
+  const selected = page.getByTestId('lab-selected');
+  const draw = async () => {
+    await page.mouse.move(540, 300);
+    await page.mouse.down();
+    for (const [x, y] of [[640, 260], [760, 300], [780, 420]] as const) await page.mouse.move(x, y, { steps: 6 });
+    await expect(selected).toBeVisible();
+    await page.evaluate(() => {
+      const { state } = window as unknown as State;
+      state.wall = new Promise((resolve) => { Object.assign(window, { open: resolve }); });
+    });
+    await page.mouse.move(640, 480, { steps: 6 });
+    await expect.poll(() => page.evaluate(() => (window as unknown as State).state.waiting)).toBeGreaterThan(0);
+  };
+  const finish = () => page.evaluate(async () => {
+    const { open, state } = window as unknown as State;
+    Object.assign(state, { waiting: 0, wall: null });
+    open();
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  });
+  await draw();
+  await page.mouse.up();
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await finish();
+  await expect(selected).toHaveCount(0);
+
+  await draw();
+  // The browser takes the pointer away, as for a gesture of its own.
+  await page.evaluate(() => document.elementFromPoint(640, 480)!.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 1 })));
+  await expect(selected).toHaveCount(0);
+  await finish();
+  await expect(selected).toHaveCount(0);
+  await page.mouse.up();
+});
+
+test('stars that do not arrive leave the ones before, and say so', async ({ page }) => {
+  await limitMemory(page, false);
   await open(page, `renderer=webgl2${HAS_GPU ? '&points=1000000' : ''}`);
   await ready(page);
   const stars = page.getByTestId('lab-points');
@@ -498,15 +646,16 @@ test('the wall hangs with WebGL2 when WebGPU is there but does not start', async
 });
 
 test('the wall keeps its time of day', async ({ page }) => {
-  test.skip(!HAS_GPU, 'Twelve charts with 300,000 rows each take minutes without a graphics card.');
+  test.skip(!HAS_GPU, 'Twelve charts with a million rows each take minutes without a graphics card.');
   await open(page, 'experiment=wall&renderer=webgl2');
   await expect(page.getByTestId('lab-hour')).toBeEnabled({ timeout: 30_000 });
   await page.getByTestId('lab-hour').press('End');
   const matches = page.getByTestId('lab-matches');
-  await expect(matches).not.toContainText('100,000 of');
+  await expect(matches).toContainText('of 1,000,000');
+  await expect(matches).not.toContainText('1,000,000 of');
   await page.getByTestId('lab-rides').getByRole('radio', { checked: false }).first().click();
-  await expect(matches).toContainText('of 300,000');
-  await expect(matches).not.toContainText('300,000 of');
+  await expect(matches).toContainText('of 100,000');
+  await expect(matches).not.toContainText('100,000 of');
 });
 
 test('the globe comes back to its size while it turns, and a double click comes closer', async ({ page }) => {
@@ -529,6 +678,8 @@ test('the globe comes back to its size while it turns, and a double click comes 
 });
 
 test('the lab opens every experiment without a network, once it runs', async ({ context, page }) => {
+  const [galaxy, ...others] = EXPERIMENTS;
+  const all = [galaxy, ['billion', /star/u], ...others] as const;
   const loaded = new Set<string>();
   let latest = 0;
   page.on('requestfinished', (request) => {
@@ -538,10 +689,10 @@ test('the lab opens every experiment without a network, once it runs', async ({ 
   await open(page, 'experiment=stream&renderer=webgl2');
   await ready(page);
   // The others come after the first picture, each with its own modules.
-  await expect.poll(() => loaded.size === EXPERIMENTS.length && Date.now() - latest > 1500).toBe(true);
+  await expect.poll(() => loaded.size === all.length && Date.now() - latest > 1500).toBe(true);
   await context.setOffline(true);
   // The workers are part of the page only in the build, so this looks no further than the names.
-  for (const [index, [, title]] of EXPERIMENTS.entries()) {
+  for (const [index, [, title]] of all.entries()) {
     await page.getByRole('navigation', { name: 'Experiments' }).getByRole('link').nth(index).click();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
   }

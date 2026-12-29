@@ -8,12 +8,14 @@ import {
   type HistogramRendererRenderMetrics,
   type HistogramRendererUpdate,
 } from '../../m-histogram/core/index.js';
+import { isEstimate } from '../../m-histogram/core/aggregation.js';
 import type { HistogramRendererLike } from '../../m-histogram/engine/index.js';
 import {
   WebgpuTimestampProfiler,
 } from '../../plot-engine-webgpu/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
+import { createDeviceRestart } from '../../plot-engine-webgpu/core/deviceRestart.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { HISTOGRAM_WEBGPU_SHADER } from './shaders.js';
 import type {
@@ -39,6 +41,8 @@ interface GpuResources {
 
 export class HistogramWebgpuRenderer implements HistogramRendererLike {
   readonly interactive: Promise<void>;
+  /** @internal Gets the device as soon as the first picture is there, and null when it is lost. */
+  onDevice?: (context: LeasedWebgpuContext | null) => void;
   readonly ready: Promise<void>;
   private buffersDirty = true;
   private context: LeasedWebgpuContext | null = null;
@@ -85,7 +89,9 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     });
     this.ready = this.interactive;
     this.emitAggregationMetrics(options.aggregation);
-    void this.initialize(requestTimestampQuery === true, lifecycle, sharedGpu).catch((error: unknown) => {
+    const start = () => this.initialize(requestTimestampQuery === true, sharedGpu);
+    this.restart = createDeviceRestart(start, lifecycle);
+    void start().catch((error: unknown) => {
       if (this.disposed) return;
       this.rejectInteractive(error);
       lifecycle?.onError?.(error);
@@ -93,6 +99,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
   }
 
   private readonly canvas: HTMLCanvasElement;
+  private readonly restart: ReturnType<typeof createDeviceRestart>;
 
   getDiagnostics(): HistogramWebgpuDiagnostics {
     return { ...this.diagnostics, ...readWebgpuGpuInfo(this.context?.adapter) };
@@ -105,6 +112,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
       update.aggregation !== this.options.aggregation;
     const dirty =
       aggregationChanged ||
+      (update.devicePixelRatio !== undefined && normalizeDpr(update.devicePixelRatio) !== this.devicePixelRatio) ||
       (update.layout !== undefined && update.layout !== this.options.layout) ||
       (update.viewport !== undefined && update.viewport !== this.options.viewport) ||
       (update.theme !== undefined && update.theme !== this.options.theme) ||
@@ -123,7 +131,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     if (update.devicePixelRatio !== undefined) {
       this.devicePixelRatio = normalizeDpr(update.devicePixelRatio);
     }
-    if (aggregationChanged) this.emitAggregationMetrics(this.options.aggregation);
+    if (aggregationChanged && !isEstimate(this.options.aggregation)) this.emitAggregationMetrics(this.options.aggregation);
     this.buffersDirty ||= dirty;
   }
 
@@ -134,7 +142,10 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     ) return null;
     const startedAt = performance.now();
     this.syncCanvasSize();
-    const buffers = this.uploadBuffersIfNeeded();
+    this.uploadBuffersIfNeeded();
+    const buffers = this.currentBuffers;
+    // A listener of the upload can draw newer counts or remove the plot.
+    if (this.disposed || buffers === null) return null;
     const { device, canvasContext } = this.context;
     const encoder = device.createCommandEncoder({ label: 'histogram frame encoder' });
     const timingFrame = this.gpuTimer?.beginFrame();
@@ -205,6 +216,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.onDevice?.(null);
     this.destroyGpuResources();
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
@@ -215,13 +227,12 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
 
   private async initialize(
     requestTimestampQuery: boolean,
-    lifecycle: HistogramWebgpuRendererOptions['lifecycle'],
     sharedGpu: HistogramWebgpuRendererOptions['sharedGpu'],
   ): Promise<void> {
     const startedAt = performance.now();
     const context = await leaseWebgpuContext({
       canvas: this.canvas,
-      onDeviceLost: (info) => this.handleDeviceLost(info, requestTimestampQuery, lifecycle, sharedGpu),
+      onDeviceLost: (info) => this.handleDeviceLost(info),
       requestTimestampQuery,
       sharedGpu,
     });
@@ -257,27 +268,20 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     });
     this.render();
     await waitForGpuWork(context.device.queue);
-    if (!this.disposed) this.resolveInteractive();
+    if (this.disposed) return;
+    this.resolveInteractive();
+    this.onDevice?.(context);
   }
 
-  private handleDeviceLost(
-    info: GPUDeviceLostInfo,
-    requestTimestampQuery: boolean,
-    lifecycle: HistogramWebgpuRendererOptions['lifecycle'],
-    sharedGpu: HistogramWebgpuRendererOptions['sharedGpu'],
-  ): void {
+  private handleDeviceLost(info: GPUDeviceLostInfo): void {
     if (this.disposed) return;
+    this.onDevice?.(null);
     this.destroyGpuResources();
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
     this.context = null;
     this.buffersDirty = true;
-    lifecycle?.onContextLost?.(info);
-    if (info.reason === 'destroyed') return;
-    void this.initialize(requestTimestampQuery, lifecycle, sharedGpu).then(
-      () => lifecycle?.onContextRestored?.(),
-      (error: unknown) => lifecycle?.onError?.(error),
-    );
+    void this.restart(info);
   }
 
   private createGpuResources(context: LeasedWebgpuContext, instanceCapacity: number): GpuResources {
@@ -362,10 +366,11 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     };
   }
 
-  private uploadBuffersIfNeeded(): HistogramRendererBuffers {
-    if (!this.buffersDirty && this.currentBuffers !== null) return this.currentBuffers;
+  private uploadBuffersIfNeeded(): void {
+    if (!this.buffersDirty && this.currentBuffers !== null) return;
     const buffers = buildHistogramRendererBuffers({
       ...this.options,
+      devicePixelRatio: this.devicePixelRatio,
       hoverBin: this.hoverBin,
       selectedBinKeys: this.selectedBinKeys,
     });
@@ -419,7 +424,6 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
       uploadBytes: buffers.metrics.uploadBytes,
       visibleBinCount: buffers.metrics.visibleBinCount,
     });
-    return buffers;
   }
 
   private syncCanvasSize(): void {

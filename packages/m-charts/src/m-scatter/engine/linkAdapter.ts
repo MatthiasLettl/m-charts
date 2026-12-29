@@ -1,6 +1,7 @@
 import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { limitToValues } from '../../xy-plot/core/selection.js';
 import type { XyLinkShape } from '../../xy-plot/engine/linkAdapter.js';
-import { getBinIndex } from '../core/aggregation.js';
+import { findRowsInCells } from '../core/heatmapCells.js';
 import {
   isFastScatterPointInPolygon, type FastScatterHeatmapSubplotAggregation, type FastScatterPointColumns,
 } from '../core/index.js';
@@ -36,15 +37,6 @@ function selectCells(columns: FastScatterPointColumns, cells: Grid, { points, x,
       : isFastScatterPointInPolygon(center, points);
     return inside ? 1 : 0;
   });
-  const rowCount = columns.x.length;
-  const yValues = columns.y[yKeys[0]!]!;
-  const rows = new Uint32Array(Math.ceil(rowCount / 32));
-  for (let row = 0; row < rowCount; row += 1) {
-    const xValue = columns.x[row]!;
-    const yValue = yValues[row]!;
-    if (!(xValue >= xRange.min && xValue <= xRange.max && yValue >= yRange.min && yValue <= yRange.max)) continue;
-    const cell = getBinIndex(yValue, yRange, yBinCount) * xBinCount + getBinIndex(xValue, xRange, xBinCount);
-    if (selected[cell] === 1) rows[row >>> 5]! |= 1 << (row & 31);
-  }
-  return rows;
+  const yKey = yKeys[0]!;
+  return limitToValues(findRowsInCells({ columns: { x: columns.x }, grid: cells, yValues: columns.y[yKey]! }, selected), columns, yKey);
 }

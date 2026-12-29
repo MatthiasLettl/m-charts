@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { Worker as NodeWorker } from 'node:worker_threads';
-import { createClientDataView, createClientDataFingerprint, createClientDataViewWorkerEvaluator, type ClientDataExpression, type ClientDataSet } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { createClientDataView, createClientDataFingerprint, createClientDataViewWorkerEvaluator, evaluateClientDataPredicate, type ClientDataExpression, type ClientDataSet } from '../../packages/m-charts/src/client-data-view/index.ts';
 import { createFastScatterClientDataView, evaluateFastScatterClientView, calculateFastScatterDomain } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 import { createHistogramClientDataView, evaluateHistogramClientView, buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/index.ts';
 import { createParallelWebgpuBuffers, createParallelClientDataView, evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/index.ts';
@@ -74,6 +75,81 @@ assert.deepEqual(Array.from(cache.evaluate().activeSourceIndices), [0, 2]);
 assert.equal(cache.exportState().datasetVersion, 'changed');
 assert.throws(() => cache.updateFields({ a: { kind: 'numeric', values: [1] } }), /values/);
 assert.deepEqual(Array.from(cache.evaluate().activeSourceIndices), [0, 2]);
+
+// The same arrays can have other values after `updateFields`, and new columns can be about arrays that were filled again.
+for (const rowCount of [10, 100_000]) {
+  const x = new Float64Array(rowCount);
+  const values = new Float64Array(rowCount).fill(2);
+  const size = new Float32Array(rowCount).fill(3);
+  const columns = { ids: [], size, x, xKey: 'x', y: { y: x } };
+  const state = { styles: [{ channels: { opacity: { field: 'values', op: 'field' }, size: { op: 'constant', value: 9 } }, id: 'style', when: { field: 'values', op: 'lt', value: 1 } }] } as const;
+  const view = createFastScatterClientDataView({ columns, fields: { values: { kind: 'numeric', values } }, state });
+  const binding = { view };
+  const read = (own = columns) => {
+    const { renderColumns } = evaluateFastScatterClientView(binding, own);
+    return [renderColumns.opacity![5], renderColumns.size![5]];
+  };
+  assert.deepEqual(read(), [1, 3]);
+  values.fill(0.5);
+  view.updateFields({ values: { kind: 'numeric', values } }, 'filled again');
+  assert.deepEqual(read(), [0.5, 9]);
+  values.fill(2);
+  view.updateFields({ values: { kind: 'numeric', values } }, 'filled again and again');
+  size.fill(7);
+  assert.deepEqual(read({ ...columns }), [1, 7]);
+}
+
+// Arrays that no kernel reads give the same results: those of another window, and types that are newer than the kernels.
+{
+  const { Float16Array } = globalThis as unknown as { Float16Array?: Float64ArrayConstructor };
+  const numbers = Array.from({ length: 100_000 }, (_, row) => row % 11 === 0 ? NaN : row % 7 - 1.5);
+  const evaluate = (values: ArrayLike<number>) => {
+    const view = createClientDataView({
+      dataset: { fields: { a: { kind: 'numeric', values } }, rowCount: numbers.length },
+      state: {
+        filters: [{ id: 'filter', predicate: { field: 'a', op: 'gt', value: 0.75 } }],
+        styles: [{ channels: { color: { field: 'a', op: 'hashedColor' }, size: { domain: [0, 10], field: 'b', op: 'continuous', range: [1, 11] } }, id: 'style' }],
+        transformations: [
+          { factor: 2, id: 'b', input: 'a', offset: 1, op: 'affine', output: 'b' }, { direction: 'backward', id: 'c', input: 'a', op: 'difference', output: 'c' },
+        ],
+      },
+    });
+    const { activeMask, fields, styles } = view.evaluate();
+    return [activeMask, Float64Array.from(fields.b!.values as ArrayLike<number>), Float64Array.from(fields.c!.values as ArrayLike<number>), styles.color!.values, styles.size!.values];
+  };
+  const expected = evaluate(Float64Array.from(numbers));
+  const others: Record<string, ArrayLike<number> | undefined> = {
+    'Float16Array': Float16Array?.from(numbers), 'Float32Array of another window': (runInNewContext('Float32Array') as Float64ArrayConstructor).from(numbers),
+    'Float64Array of another window': (runInNewContext('Float64Array') as Float64ArrayConstructor).from(numbers),
+    'proxy': new Proxy(Float64Array.from(numbers), { get: (target, key) => Reflect.get(target, key) as unknown }),
+  };
+  for (const [name, other] of Object.entries(others)) {
+    if (other === undefined) continue;
+    evaluate(other).forEach((values, index) => {
+      assert.ok(values.length === expected[index]!.length && values.every((value, row) => Object.is(value, expected[index]![row])), `${name}, result ${index}`);
+    });
+  }
+}
+
+// A formula has no value in the rows that a filter hides.
+for (const rowCount of [10, 100_000]) {
+  const view = createClientDataView({
+    dataset: { fields: { a: { kind: 'numeric', values: Float64Array.from({ length: rowCount }, (_, row) => row) } }, rowCount },
+    state: {
+      filters: [{ id: 'filter', predicate: { field: 'a', op: 'gt', value: 4 } }],
+      transformations: [
+        { factor: 2, id: 'b', input: 'a', offset: 1, op: 'affine', output: 'b' },
+        { expression: { branches: [{ value: { op: 'literal', value: 'x' }, when: { field: 'a', op: 'gt', value: 7 } }], fallback: { op: 'literal', value: 'y' }, op: 'case' }, id: 'c', op: 'calculate', output: 'c' },
+      ],
+    },
+  });
+  const { fields } = view.evaluate();
+  for (const name of ['b', 'c']) {
+    assert.deepEqual([2, 6].map((row) => evaluateClientDataPredicate({ field: name, op: 'isNull' }, fields, row)), [true, false], `${name} of ${rowCount} rows`);
+  }
+  assert.equal(evaluateClientDataPredicate({ field: 'b', op: 'lt', value: 100 }, fields, 2), false);
+}
+
 assert.notEqual(createClientDataFingerprint(dataset, ['a', 'b', 'c', 'd']), createClientDataFingerprint(dataset, ['b', 'a', 'c', 'd']));
 assert.notEqual(createClientDataFingerprint(dataset), createClientDataFingerprint({ ...dataset, fields: { ...dataset.fields, b: { kind: 'numeric', values: [2, 1, 5, null] } } }));
 assert.equal(createClientDataFingerprint(dataset), createClientDataFingerprint(dataset));

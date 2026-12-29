@@ -1,4 +1,6 @@
+import { typeOf, type KernelNumbers } from './rowKernelProgram.js';
 import { ROWS_PER_STEP, runNow, type RowWork } from './rowWork.js';
+import { sortColumn } from './sortThreads.js';
 
 /** Shorter parts are sorted by insertion. */
 const SMALL = 48;
@@ -6,6 +8,8 @@ const DIGIT = 11;
 const DIGITS = 1 << DIGIT;
 /** From here on a third pass costs less than sorting the rows that share a key. */
 const MANY = 1 << 20;
+/** Rows that are copied in about a millisecond. */
+const COPIED_ROWS = 1 << 22;
 
 /**
  * Sorts rows by their values, in place. Rows with equal values keep their
@@ -22,6 +26,16 @@ export function sortRows(rows: Uint32Array, values: ArrayLike<number>): Uint32Ar
 /** The same with pauses in between. */
 export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): RowWork<void> {
   const { length } = rows;
+  if (length >= MANY && typeOf(values) >= 0) {
+    const sorted = yield* sortColumn(values as KernelNumbers, { rows });
+    if (sorted !== undefined) {
+      for (let start = 0; sorted !== null && start < length; start += COPIED_ROWS) {
+        rows.set(sorted.subarray(start, start + COPIED_ROWS), start);
+        yield;
+      }
+      return;
+    }
+  }
   const range: ValueRange = { isSorted: true, last: -Infinity, max: -Infinity, min: Infinity };
   for (let start = 0; start < length; start += ROWS_PER_STEP) {
     measureRows(rows, values, range, start, Math.min(length, start + ROWS_PER_STEP));
@@ -30,10 +44,13 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
   if (range.isSorted) return;
 
   const { max, min } = range;
-  const passes = length < MANY ? 2 : 3;
+  const maxPasses = length < MANY ? 2 : 3;
+  // Whole numbers that are not too far apart are keys as they are. Categories only take one pass.
+  const isExact = isWholeColumn(values) && max - min < 2 ** (maxPasses * DIGIT);
+  const passes = isExact ? Math.max(1, Math.ceil(Math.log2(max - min + 1) / DIGIT)) : maxPasses;
   // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.
   const unit = max - min === Infinity ? 0.25 : max - min < 1e-290 ? 2 ** 300 : 1;
-  const scale = (2 ** Math.min(32, passes * DIGIT) - 1) / (max * unit - min * unit);
+  const scale = isExact ? 1 : (2 ** Math.min(32, passes * DIGIT) - 1) / (max * unit - min * unit);
   let keys: Uint32Array = new Uint32Array(length);
   const counts = new Uint32Array(DIGITS * passes);
   for (let start = 0; start < length; start += ROWS_PER_STEP) {
@@ -58,6 +75,7 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
     [keys, nextKeys] = [nextKeys, keys];
   }
   if (source !== rows) rows.set(source);
+  if (isExact) return;
 
   for (let start = 0, end = 1, pause = ROWS_PER_STEP; end <= length; end += 1) {
     if (end >= pause) {
@@ -70,6 +88,9 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
     start = end;
   }
 }
+
+const isWholeColumn = (values: ArrayLike<number>): boolean =>
+  typeOf(values) >= 0 && !(values instanceof Float32Array || values instanceof Float64Array);
 
 interface ValueRange {
   isSorted: boolean;

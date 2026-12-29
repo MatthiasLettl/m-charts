@@ -41,6 +41,9 @@ export const packPoles = (y: number): number =>
 export const unpackPoles = (y: number): number =>
   y < POLAR_STEPS ? y - (POLAR_STEPS - y) * POLAR_STRETCH : y > SOUTH_STEPS ? y + (y - SOUTH_STEPS) * POLAR_STRETCH : y;
 
+/** Y of a row on a flat map, which ends before the poles. */
+export const toFlat = (y: number): number => Math.min(WORLD_UNITS, Math.max(0, unpackPoles(y)));
+
 export const isPolar = (y: number): boolean => y < POLAR_STEPS || y > SOUTH_STEPS;
 
 /** Y of a row with this latitude, see `POLAR_STEPS`. */
@@ -50,14 +53,16 @@ export function latToRowUnits(latitude: number): number {
 }
 
 /** Cubic curves through the exact values up to this latitude. Beyond it they would need more parts. */
-const CURVE_LATITUDE = 80;
+export const CURVE_LATITUDE = 80;
 const CURVE_PARTS = 4096;
-const CURVE_SCALE = CURVE_PARTS / (2 * CURVE_LATITUDE);
+export const CURVE_SCALE = CURVE_PARTS / (2 * CURVE_LATITUDE);
 /** The curves are at most 0.0025 steps off. */
-const CURVE_ERROR = 0.004;
+export const CURVE_ERROR = 0.004;
 let curves: Float64Array | null = null;
 
-function createCurves(): Float64Array {
+/** Four numbers for each of `CURVE_PARTS` parts. The kernels have the same constants. */
+export function getCurves(): Float64Array {
+  if (curves !== null) return curves;
   const values = new Float64Array(CURVE_PARTS * 4);
   const slope = (latitude: number) => -WORLD_UNITS / (2 * Math.PI) / Math.cos(latitude * DEGREES) * DEGREES / CURVE_SCALE;
   for (let part = 0; part < CURVE_PARTS; part += 1) {
@@ -68,7 +73,7 @@ function createCurves(): Float64Array {
       start, startSlope, 3 * (end - start) - 2 * startSlope - endSlope, 2 * (start - end) + startSlope + endSlope,
     ], part * 4);
   }
-  return values;
+  return curves = values;
 }
 
 export const unitsToLon = (units: number): number => (units / WORLD_UNITS - 0.5) * 360;
@@ -106,72 +111,6 @@ export interface MapPositions {
   readonly y: Uint32Array;
 }
 
-/** Longitudes and latitudes in degrees as integers, one per row. */
-export function encodePositions(
-  longitudes: ArrayLike<number>, latitudes: ArrayLike<number>,
-  { capacity = 0, end, isTail = false, previous, start = 0 }: {
-    /** Rows that will follow. By default none. */
-    readonly capacity?: number;
-    readonly end?: number;
-    /** The arrays begin with the row `start`. */
-    readonly isTail?: boolean;
-    /** Positions of the rows before `start`, in arrays with room for more. */
-    readonly previous?: MapPositions;
-    readonly start?: number;
-  } = {},
-): MapPositions {
-  const offset = isTail ? start : 0;
-  const count = end ?? longitudes.length + offset;
-  let x = previous?.x;
-  let y = previous?.y;
-  if (x === undefined || y === undefined || x.length < count) {
-    const length = Math.max(count, capacity, previous === undefined ? 0 : previous.x.length * 2);
-    x = new Uint32Array(length);
-    y = new Uint32Array(length);
-    if (previous !== undefined) {
-      x.set(previous.x.subarray(0, start));
-      y.set(previous.y.subarray(0, start));
-    }
-  }
-  let valid = previous?.valid ?? null;
-  if (valid !== null && valid.length * 32 < count) valid = resizeMask(valid, x.length);
-  const parts = curves ??= createCurves();
-  for (let row = start; row < count; row += 1) {
-    const longitude = longitudes[row - offset]!;
-    const latitude = latitudes[row - offset]!;
-    if (isPosition(longitude, latitude)) {
-      x[row] = Math.floor(lonToUnits(longitude)) >>> 0;
-      let units = -1;
-      if (latitude > -CURVE_LATITUDE && latitude < CURVE_LATITUDE) {
-        const place = (latitude + CURVE_LATITUDE) * CURVE_SCALE;
-        const part = place | 0;
-        const share = place - part;
-        const at = part * 4;
-        const value = ((parts[at + 3]! * share + parts[at + 2]!) * share + parts[at + 1]!) * share + parts[at]!;
-        const whole = value >>> 0;
-        // Close to a whole number the exact value can be on the other side.
-        if (value - whole > CURVE_ERROR && value - whole < 1 - CURVE_ERROR) units = whole;
-      }
-      y[row] = units < 0 ? latToRowUnits(latitude) : units;
-      if (valid !== null) valid[row >>> 5]! |= 1 << (row & 31);
-    } else {
-      if (valid === null) {
-        valid = new Uint32Array(Math.ceil(x.length / 32));
-        valid.fill(0xffff_ffff, 0, row >>> 5);
-        if ((row & 31) > 0) valid[row >>> 5] = 0xffff_ffff >>> (32 - (row & 31));
-      }
-      valid[row >>> 5]! &= ~(1 << (row & 31));
-    }
-  }
-  return { count, valid, x, y };
-}
-
-function resizeMask(mask: Uint32Array, count: number): Uint32Array {
-  const next = new Uint32Array(Math.ceil(count / 32));
-  next.set(mask);
-  return next;
-}
-
 /** Along the ground in meters. */
 export function measureDistance(from: MapPosition, to: MapPosition): number {
   const latitudes = Math.sin((to.y - from.y) * DEGREES / 2);
@@ -200,8 +139,9 @@ export function movePosition(from: MapPosition, bearingDegrees: number, meters: 
   const start = from.y * DEGREES;
   const sine = Math.sin(start) * Math.cos(angle) + Math.cos(start) * Math.sin(angle) * Math.cos(bearing);
   return {
+    // Both without their common factor, the cosine of `start`, which leaves only rounding errors at a pole.
     x: from.x + Math.atan2(
-      Math.sin(bearing) * Math.sin(angle) * Math.cos(start), Math.cos(angle) - Math.sin(start) * sine,
+      Math.sin(bearing) * Math.sin(angle), Math.cos(start) * Math.cos(angle) - Math.sin(start) * Math.sin(angle) * Math.cos(bearing),
     ) / DEGREES,
     y: Math.asin(Math.min(1, Math.max(-1, sine))) / DEGREES,
   };

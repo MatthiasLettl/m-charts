@@ -36,7 +36,9 @@ const buffers = createParallelPlotBuffers({
 An axis is `numeric`, `categorical`, `boolean` or `datetime-ns`. `axisOrder` decides
 which axes to show and in which order. A row with a missing value runs through a
 separate lane below the axes. For new data, create new buffers and pass them to
-`plot.update({ buffers })`.
+`plot.update({ buffers })`. With a [client data view](/guides/filter-and-style/), only the order of the axes can
+change that way: `plot.update({ buffers: { ...buffers, axisOrder } })` moves them and keeps filters, colors and
+brushes. For new data, create the view and the chart again.
 
 ## Axes and brushes
 
@@ -88,7 +90,11 @@ neighboring axes how many rows go from each pixel to each other pixel, and draws
 counts. Every row is in the picture, and lines with a large share of the rows stay sharp.
 
 While someone drags an axis or zooms, the chart draws from the same counts, so it stays
-fluid with 25 million rows as well.
+fluid with 100 million rows as well. After a filter or a new color, the first picture can come from a
+sample, and the exact one replaces it a moment later. If a slider changes a filter or a color, the picture
+follows it from such samples, and is exact when it rests.
+[All processor cores](/guides/speed/#use-all-processor-cores) and
+[small types](/guides/speed/#prepare-the-data) help this chart most.
 
 Counting rows per pair of axes and drawing these counts is also how
 [Stumpfegger and others](https://doi.org/10.1016/j.cag.2022.10.008) (2022) show billions of rows. They

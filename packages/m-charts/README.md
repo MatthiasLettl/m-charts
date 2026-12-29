@@ -4,8 +4,9 @@
 **Explore millions of rows without giving up control.**
 
 `m-charts` draws scatter plots, lines, maps, histograms, parallel coordinates and tables
-in the browser, with tens of millions of rows. It uses the graphics card through WebGPU or
-WebGL2, zooms, selects and filters fast, and leaves the look and the behavior to you.
+in the browser, with tens of millions of rows, and with hundreds of millions on strong
+computers. It uses the graphics card through WebGPU or WebGL2, zooms, selects and filters
+fast, and leaves the look and the behavior to you.
 
 **[Documentation](https://m-charts.matthiaslettl.com/docs/)** · **[Live demo](https://m-charts.matthiaslettl.com)** ·
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·

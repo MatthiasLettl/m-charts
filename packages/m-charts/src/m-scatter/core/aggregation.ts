@@ -1,10 +1,11 @@
-import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type HeatmapColumns } from './heatmap.js';
-import { BubbleCache } from './bubbleCache.js';
+import { getRows } from '../../client-data-view/core/rowList.js';
+import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type CountedHeatmapRows, type HeatmapColumns, type HeatmapCounter } from './heatmap.js';
+import { BubbleCache, type BubbleHelp } from './bubbleCache.js';
 import { setAllBubbles } from './bubbleLayer.js';
 import { BubbleRows, type BubbleColumns } from './bubbles.js';
 import { SelectedRows } from './selectionBits.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
-import { runNow } from '../../plot-engine/core/rowWork.js';
+import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import type {
   FastScatterAggregationRequest,
   FastScatterAggregationSet,
@@ -34,11 +35,6 @@ export interface FastScatterAggregateAxisRange {
   readonly center: number;
   readonly max: number;
   readonly min: number;
-}
-
-export interface FastScatterBubbleAggregateAxisBounds {
-  readonly x: FastScatterAggregateAxisRange;
-  readonly y: FastScatterAggregateAxisRange;
 }
 
 export interface FastScatterHeatmapCellAxisBounds {
@@ -80,7 +76,8 @@ export function snapshotAggregation<T extends FastScatterAggregationSet>(aggrega
 /** @internal Like {@link buildFastScatterBubbleAggregation}, with pauses and at most `limit` bubbles per subplot. */
 export function* countBubbleAggregation(
   columns: BubbleColumns, request: FastScatterBubbleAggregationRequest, limit: number, cache = new BubbleCache(false),
-): Generator<void, FastScatterBubbleAggregationSet> {
+  help?: BubbleHelp,
+): RowWork<FastScatterBubbleAggregationSet> {
   const clock = new WorkClock();
   const xRange = normalizeRange(request.xRange);
   const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
@@ -92,11 +89,11 @@ export function* countBubbleAggregation(
       subplots.push(createEmptyBubbleAggregation(subplot));
       continue;
     }
-    const { all, bubbles: { keys, ...bubbles }, places } = yield* clock.measure(cache.collect(
-      columns, yValues, request.selectedSourceIndices,
-      { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange },
+    const { all, bubbles: { firstRows, ...bubbles }, shared } = yield* clock.measure(cache.collect(
+      columns, yValues, getRows(request, 'selectedSourceIndices'),
+      { hoverRows, limit: Math.max(1, Math.floor(limit)), plotHeightPx, plotId, plotWidthPx, xRange, yKey, yRange }, help,
     ));
-    const rows = new BubbleRows(columns, yValues, places, keys, bubbles.counts);
+    const rows = new BubbleRows(columns, yValues, { ...bubbles, firstRows }, shared);
     const aggregation = withLazyColumns<FastScatterBubbleSubplotAggregation>(
       { ...bubbles, plotId, yKey },
       {
@@ -128,10 +125,15 @@ export function buildFastScatterHeatmapAggregation(
   return snapshotAggregation(runNow(countHeatmapAggregation(columns, request)));
 }
 
-/** @internal Like {@link buildFastScatterHeatmapAggregation}, with a chance to pause every few thousand rows. */
+/**
+ * @internal Like {@link buildFastScatterHeatmapAggregation}, with a chance to pause every few thousand rows.
+ * `countedByPlot` keeps the last heat map of each plot, whose rows stay as they are.
+ */
 export function* countHeatmapAggregation(
   columns: HeatmapColumns, request: FastScatterHeatmapAggregationRequest, selectedRows = new SelectedRows(),
-): Generator<void, FastScatterHeatmapAggregationSet> {
+  countedByPlot = new Map<string, CountedHeatmapRows>(),
+  counter?: HeatmapCounter,
+): RowWork<FastScatterHeatmapAggregationSet> {
   const clock = new WorkClock();
   const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
   const xRange = normalizeRange(request.xRange);
@@ -147,9 +149,12 @@ export function* countHeatmapAggregation(
       yBinCount: Math.max(1, Math.ceil(plotHeightPx / heatBinPx)),
       yRange,
     };
-    const { attach, ...counts } = yield* clock.measure(countHeatmapRows(
-      columns, columns.y[subplot.yKey], grid, request.selectedSourceIndices, selectedRows, hoverRows,
+    const plotKey = JSON.stringify([subplot.plotId, subplot.yKey]);
+    const { attach, counted, ...counts } = yield* clock.measure(countHeatmapRows(
+      columns, columns.y[subplot.yKey], grid, getRows(request, 'selectedSourceIndices'), selectedRows, hoverRows, countedByPlot.get(plotKey),
+      counter && ((rows) => counter(subplot.yKey, rows)),
     ));
+    if (counted !== undefined) countedByPlot.set(plotKey, counted);
     const aggregation: FastScatterHeatmapSubplotAggregation = withLazyColumns<FastScatterHeatmapSubplotAggregation>({
       ...counts,
       ...grid,
@@ -232,13 +237,13 @@ function getLazyByteLength(result: object, keys: readonly LazyColumn[]): number 
 class WorkClock {
   workMs = 0;
 
-  *measure<T>(work: Generator<void, T>): Generator<void, T> {
+  *measure<T>(work: RowWork<T>): RowWork<T> {
     for (;;) {
       const startedAt = performance.now();
       const step = work.next();
       this.workMs += performance.now() - startedAt;
       if (step.done === true) return step.value;
-      yield;
+      yield step.value;
     }
   }
 }
@@ -323,35 +328,6 @@ export function getFirstBubbleSourceIndices(
   return aggregation.sourceIndices.subarray(
     offset, offset + Math.min(limit, aggregation.membershipCounts[aggregateIndex] ?? 0),
   );
-}
-
-export function getFastScatterBubbleAggregateAxisBounds(
-  aggregation: FastScatterBubbleSubplotAggregation,
-  aggregateIndex: number,
-): FastScatterBubbleAggregateAxisBounds | null {
-  if (aggregateIndex < 0 || aggregateIndex >= aggregation.aggregateCount) {
-    return null;
-  }
-
-  const centerX = aggregation.centerX[aggregateIndex];
-  const centerY = aggregation.centerY[aggregateIndex];
-
-  if (!Number.isFinite(centerX) || !Number.isFinite(centerY)) {
-    return null;
-  }
-
-  return {
-    x: {
-      center: centerX,
-      max: centerX,
-      min: centerX,
-    },
-    y: {
-      center: centerY,
-      max: centerY,
-      min: centerY,
-    },
-  };
 }
 
 export function getFastScatterHeatmapCellAxisBounds(

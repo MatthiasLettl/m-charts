@@ -1,13 +1,20 @@
-import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockTest } from './columnScan.js';
-import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache } from './fieldAccess.js';
-import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { createRowPainter, KERNEL_ROWS, type CellPaint, type KernelRamp, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
+import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
+import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
+import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache, type ValueStyles } from './fieldAccess.js';
+import { createFieldReader, getFieldDecoding } from './fieldDecoding.js';
+import { getFieldIdentity } from './formulaColumn.js';
 import { canonicalValue, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
-import { countRowMask, type RowMask } from './rowMask.js';
+import { getRowMaskCount, type RowMask } from './rowMask.js';
+import { findFields } from './transformations.js';
 import type {
-  ClientComputedStyles, ClientDataField, ClientDataValue, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
+  ClientComputedStyleChannel, ClientComputedStyles, ClientDataField, ClientDataValue, ClientDataViewEvaluation, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
 } from './types.js';
 
 export const STYLE_CHANNELS: readonly ClientStyleChannel[] = ['color', 'opacity', 'rotation', 'shape', 'size'];
+
+type StyleChannel = ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array>;
 
 /** Styles the marked rows of a block. */
 type StyleWriter = (start: number, count: number, rows: Uint32Array) => void;
@@ -29,40 +36,206 @@ const MAX_CACHED_VALUES = 4096;
 export function evaluateStyles(
   rules: readonly ClientStyleRule[], fields: Readonly<Record<string, ClientDataField>>, activeMask: RowMask, rowCount: number,
   compileNested: RowPredicateCompiler, cache: ColumnCache,
+  /** Results of the same rules, for other rows. */
+  known?: Pick<ClientDataViewEvaluation, 'fields' | 'styles'>,
+  /** Styles of the same rules for the first rows, which have not changed. */
+  before?: ClientComputedStyles,
 ): ClientComputedStyles {
   const enabledRules = rules.filter((rule) => rule.enabled !== false);
-  const showsAll = countRowMask(activeMask) === rowCount;
+  const showsAll = getRowMaskCount(activeMask) === rowCount;
   const result: ClientComputedStyles = {};
+  const compileTest: StyleTarget['compileTest'] = (predicate) => compileBlockTest(predicate, fields, compileNested, cache);
   for (const channel of STYLE_CHANNELS) {
     const channelRules = enabledRules.filter((rule) => rule.channels[channel] !== undefined);
     if (channelRules.length === 0) continue;
-    const assigned = new Uint8Array(rowCount);
-    const values = channel === 'color'
-      ? new Uint32Array(rowCount)
-      : channel === 'shape'
-        ? new Uint8Array(rowCount)
-        : new Float32Array(rowCount);
-    const compileTest: StyleTarget['compileTest'] = (predicate) => compileBlockTest(predicate, fields, compileNested, cache);
-    const target: StyleTarget = { assigned, cache, channel, compileTest, fields, values };
-    let constant: number | null = null;
-    for (const { channels, when } of channelRules) {
-      const expression = channels[channel]!;
-      if (expression.op === 'constant' && when === undefined && showsAll) {
-        const encoded = encodeStyleValue(channel, expression.value);
-        if (encoded === null) continue;
-        values.fill(encoded);
-        assigned.fill(1);
-        if (channelRules.length === 1) constant = encoded;
-      } else writeRule(compileStyle(expression, target), when && compileTest(when), activeMask, rowCount);
-    }
-    Object.assign(result, { [channel]: { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) } });
+    const write = (first?: StyleChannel): StyleChannel => {
+      const from = first === undefined ? 0 : first.values.length - first.values.length % BLOCK_ROWS;
+      const assigned = first === undefined ? new Uint8Array(rowCount) : extendColumn(first.assigned, rowCount, from);
+      const values = first !== undefined ? extendColumn(first.values, rowCount, from) : channel === 'color'
+        ? new Uint32Array(rowCount) : channel === 'shape' ? new Uint8Array(rowCount) : new Float32Array(rowCount);
+      const target: StyleTarget = { assigned, cache, channel, compileTest, fields, values };
+      let constant: number | null = null;
+      for (const { channels, when } of channelRules) {
+        const expression = channels[channel]!;
+        if (expression.op === 'constant' && when === undefined && showsAll) {
+          const encoded = encodeStyleValue(channel, expression.value);
+          if (encoded === null) continue;
+          values.fill(encoded, from);
+          assigned.fill(1, from);
+          if (channelRules.length === 1) constant = encoded;
+        } else writeRule(compileStyle(expression, target), when && compileTest(when), activeMask, from, rowCount);
+      }
+      return { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) };
+    };
+    // No function here may mention `known`, as the result keeps them: each one would keep the one before it.
+    const isKnown = known?.styles[channel] && hasSameFields(findFields(channelRules.map(({ channels, when }) => [channels[channel], when])), known.fields, fields);
+    const paints = rowCount < MIN_PAINTED_ROWS ? null
+      : isKnown && getStylePaints(known.styles[channel]!) || createPaints(channelRules, { cache, channel, compileTest, fields });
+    const first = before?.[channel];
+    Object.assign(result, { [channel]: paints === null ? write(first && getStylePaints(first) === undefined ? first : undefined)
+      : createPaintedChannel(paints, () => writePaints(paints, channel, activeMask, rowCount) ?? write(), channelRules, channel, showsAll) });
   }
   return result;
 }
 
-function writeRule(write: StyleWriter, when: BlockTest | undefined, activeMask: RowMask, rowCount: number): void {
+type Fields = Readonly<Record<string, ClientDataField>>;
+
+export const hasSameFields = (names: readonly string[], left: Fields, right: Fields): boolean => names.every((name) =>
+  left[name] === right[name] || left[name] !== undefined && right[name] !== undefined && getFieldIdentity(left[name]) === getFieldIdentity(right[name]));
+
+/** With fewer rows, writing all of them at once costs nothing. */
+const MIN_PAINTED_ROWS = KERNEL_ROWS;
+
+/**
+ * How to get a style, for charts that need it a block at a time. It has the
+ * style of hidden rows too, so it stays the same when only a filter changes.
+ */
+const paintsByChannel = new WeakMap<object, readonly RowPaint[]>();
+
+/** The steps that give all rows their style, or undefined when only the arrays of the channel have it. */
+export function getStylePaints(channel: ClientComputedStyleChannel<ArrayBufferView>): readonly RowPaint[] | undefined {
+  return paintsByChannel.get(channel);
+}
+
+/** The arrays of a channel for the active rows. Null when this browser needs the loops. */
+function writePaints(
+  paints: readonly RowPaint[], channel: ClientStyleChannel, activeMask: RowMask, rowCount: number,
+): ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array> | null {
+  const active = paints.map((paint) => ({ ...paint, rows: { args: [{ mask: activeMask, op: 'mask' }, getPaintedRows(paint)], op: 'and' } as const }));
+  const painters = [active.map(({ rows }) => ({ op: 'constant', rows, value: 1 }) as const), active]
+    .map((steps) => createRowPainter({ base: 0, paints: steps }));
+  if (painters.includes(null)) return null;
+  const [assigned, bits] = painters.map((painter) => {
+    const words = createSharedArray(Uint32Array, rowCount, rowCount);
+    painter!.paint(0, rowCount, words);
+    return words;
+  }) as [Uint32Array<ArrayBuffer>, Uint32Array<ArrayBuffer>];
+  const numbers = new Float32Array(bits.buffer);
+  return { assigned: new Uint8Array(assigned), values: channel === 'color' ? bits : channel === 'shape' ? new Uint8Array(numbers) : numbers };
+}
+
+/** The rows that a paint changes. */
+export function getPaintedRows(paint: CellPaint | RowPaint): RowKernel {
+  const limits = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
+  return paint.op === 'ramp' ? { args: [paint.rows, { ...limits, op: 'range', values: paint.values }], op: 'and' }
+    : paint.op === 'formula' ? { args: [paint.rows, { ...limits, number: paint.number, op: 'between' }], op: 'and' } : paint.rows;
+}
+
+/** Writes the arrays only when something reads them. */
+function createPaintedChannel(
+  paints: readonly RowPaint[], write: () => StyleChannel, rules: readonly ClientStyleRule[], channel: ClientStyleChannel, showsAll: boolean,
+): StyleChannel {
+  let written: StyleChannel | undefined;
+  const styles = {
+    get assigned() { return (written ??= write()).assigned; },
+    get values() { return (written ??= write()).values; },
+  };
+  const expression = rules[0]!.channels[channel]!;
+  if (rules.length === 1 && rules[0]!.when === undefined && expression.op === 'constant' && showsAll) {
+    const value = encodeStyleValue(channel, expression.value);
+    if (value !== null) Object.assign(styles, { constant: channel === 'color' ? value : Math.fround(value) });
+  }
+  paintsByChannel.set(styles, paints);
+  return styles;
+}
+
+type PaintTarget = Pick<StyleTarget, 'cache' | 'channel' | 'compileTest' | 'fields'>;
+
+/** Null when a rule needs the arrays. */
+function createPaints(rules: readonly ClientStyleRule[], target: PaintTarget): readonly RowPaint[] | null {
+  const paints: RowPaint[] = [];
+  for (const { channels, when } of rules) {
+    const rows = when === undefined ? { op: 'all' } as const : target.compileTest(when).kernel;
+    const added = rows && paintStyle(channels[target.channel]!, rows, target);
+    if (!added) return null;
+    paints.push(...added);
+  }
+  return createRowPainter({ base: 0, paints }) && paints;
+}
+
+const floatBits = new DataView(new ArrayBuffer(4));
+
+/** The bits of a result, which are the ones of a 32-bit float for all channels but the color. */
+function toBits(channel: ClientStyleChannel, value: number): number {
+  if (channel === 'color') return value;
+  floatBits.setFloat32(0, value);
+  return floatBits.getUint32(0);
+}
+
+function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: PaintTarget): readonly RowPaint[] | null {
+  const { cache, channel, compileTest, fields } = target;
+  if (expression.op === 'constant') {
+    const value = encodeStyleValue(channel, expression.value);
+    return value === null ? [] : [{ op: 'constant', rows, value: toBits(channel, value) }];
+  }
+  if (expression.op === 'case') {
+    // The first branch that matches wins, also when it has no value for the row.
+    const paints: RowPaint[] = [];
+    const earlier: RowKernel[] = [];
+    if (expression.branches.length > MAX_BRANCHES) return null;
+    for (const { value, when } of expression.branches) {
+      const { kernel } = compileTest(when);
+      const added = kernel && paintStyle(value, { args: [rows, kernel, ...earlier], op: 'and' }, target);
+      if (!added) return null;
+      paints.push(...added);
+      earlier.push({ arg: kernel!, op: 'not' });
+    }
+    const fallback = expression.fallback ? paintStyle(expression.fallback, { args: [rows, ...earlier], op: 'and' }, target) : [];
+    return fallback && [...paints, ...fallback];
+  }
+  const field = requireField(fields, expression.field);
+  if (expression.op === 'continuous') {
+    const read = createNumberReader(field);
+    const { clamp, domain: [start, end], range: [first, last] } = expression;
+    // Without a span, all values are at the start.
+    const span = end - start === 0 ? Infinity : end - start;
+    if (!Number.isFinite(start) || !Number.isFinite(end - start)) return null;
+    const ramp = { isClamped: clamp !== false, span, start };
+    if (typeof first !== 'number' || typeof last !== 'number') {
+      return paintRamp(read, { ...ramp, to: { colors: [parseColor(String(first)), parseColor(String(last))] } }, rows);
+    }
+    if (channel === 'color') return null;
+    return paintRamp(read, { ...ramp, to: { ...getLimits(channel), numbers: [first, last] } }, rows);
+  }
+
+  const isNumbers = hasOnlyNumbers(field);
+  if (expression.op === 'field' && isNumbers && channel !== 'color') {
+    // From minus zero, as that keeps the sign of a zero.
+    return paintRamp(createNumberReader(field), { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [-0, 1] } }, rows);
+  }
+  const codes = expression.op === 'field' && isNumbers ? null : getColumnCodes(field, cache);
+  if (codes === null) return null;
+  const { fallback: open, marks, palette, styles } = getValueStyles(expression, channel, codes.values, cache);
+  // The loop over the rows tells whether a row has the invalid color.
+  if (styles.includes(INVALID_COLOR)) return null;
+  const select = (marks: Uint8Array): RowKernel => ({ args: [rows, { marks, op: 'codes', values: codes.codes }], op: 'and' });
+  const paints: RowPaint[] = [{ op: 'codes', palette, rows: select(marks), values: codes.codes }];
+  if (expression.op !== 'categorical' || expression.fallback === undefined || !open.includes(1)) return paints;
+  const fallback = paintStyle(expression.fallback, select(open), target);
+  return fallback && [...paints, ...fallback];
+}
+
+/** Null for values that no kernel can read. */
+function paintRamp({ number, values }: BlockReader, ramp: KernelRamp, rows: RowKernel): readonly RowPaint[] | null {
+  return values !== undefined ? [{ op: 'ramp', ramp, rows, values }] : number !== undefined ? [{ number, op: 'formula', ramp, rows }] : null;
+}
+
+/** The results that a channel can have, as in `encodeStyleValue`. */
+function getLimits(channel: ClientStyleChannel): { readonly isWhole?: boolean; readonly max: number; readonly min: number } {
+  if (channel === 'shape') return { isWhole: true, max: 4, min: 0 };
+  return channel === 'opacity' ? { max: 1, min: 0 } : { max: Infinity, min: channel === 'size' ? 0 : -Infinity };
+}
+
+/** Each branch tests the ones before it again. */
+const MAX_BRANCHES = 8;
+
+/** Lists can also have bigints and texts, which are no numbers for a style. */
+const hasOnlyNumbers = (field: ClientDataField): boolean =>
+  isNumberArray(getColumnKey(field)) || field.kind === 'numeric' && getFieldDecoding(field)?.numbers != null;
+
+function writeRule(write: StyleWriter, when: BlockTest | undefined, activeMask: RowMask, from: number, rowCount: number): void {
   const rows = new Uint32Array(BLOCK_WORDS);
-  for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
+  for (let start = from; start < rowCount; start += BLOCK_ROWS) {
     const count = Math.min(BLOCK_ROWS, rowCount - start);
     const first = start >>> 5;
     if (isBlockEmpty(count, activeMask, first)) continue;
@@ -111,7 +284,7 @@ function compileStyle(expression: ClientStyleExpression, target: StyleTarget): S
     };
   }
 
-  if (expression.op === 'field' && (isNumberArray(getColumnKey(field)) || (field.kind === 'numeric' && isFieldDecoded(field)))) {
+  if (expression.op === 'field' && hasOnlyNumbers(field)) {
     const read = createNumberReader(field);
     return (start, count, rows) => {
       read(start, count, block);
@@ -129,7 +302,7 @@ function compileStyle(expression: ClientStyleExpression, target: StyleTarget): S
   const read = createFieldReader(field);
   let fill: (start: number, count: number) => void;
   if (codes !== null) {
-    const styles = Float64Array.from(codes.values, encode);
+    const { styles } = getValueStyles(expression, channel, codes.values, cache);
     const block16 = new Uint16Array(BLOCK_ROWS);
     fill = (start, count) => {
       block16.set(codes.codes.subarray(start, start + count));
@@ -184,9 +357,33 @@ function store(
   return invalid;
 }
 
+type ValueStyleExpression = Extract<ClientStyleExpression, { readonly op: 'categorical' | 'field' | 'hashedColor' }>;
+
+/** The style of each value. A stream with many categories only needs those of the new ones for each batch. */
+function getValueStyles(expression: ValueStyleExpression, channel: ClientStyleChannel, values: readonly ClientDataValue[], { styles }: ColumnCache): ValueStyles {
+  let byChannel = styles.get(expression);
+  if (byChannel === undefined) styles.set(expression, byChannel = new Map());
+  const known = byChannel.get(channel);
+  if (known?.values === values) return known;
+  const encode = createValueStyle(expression, channel);
+  const count = values.length;
+  const next = { fallback: new Uint8Array(count), marks: new Uint8Array(count), palette: new Uint32Array(count), styles: new Float64Array(count), values };
+  for (let code = 0; code < count; code += 1) {
+    const value = values[code];
+    const style = known !== undefined && code < known.values.length && value === known.values[code] ? known.styles[code]! : encode(value);
+    next.styles[code] = style;
+    if (style - style === 0) {
+      next.marks[code] = 1;
+      next.palette[code] = toBits(channel, style);
+    } else if (style === USE_FALLBACK) next.fallback[code] = 1;
+  }
+  byChannel.set(channel, next);
+  return next;
+}
+
 /** The style of a value, NaN for none, or what else to do with its rows. */
 function createValueStyle(
-  expression: Extract<ClientStyleExpression, { readonly op: 'categorical' | 'field' | 'hashedColor' }>,
+  expression: ValueStyleExpression,
   channel: ClientStyleChannel,
 ): (value: ClientDataValue) => number {
   if (expression.op === 'field') {

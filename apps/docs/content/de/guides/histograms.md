@@ -1,7 +1,7 @@
 ---
 title: Histogramme und Balken
 description: Zähle Millionen Werte in Balken, wähle Balken aus, um ihre Zeilen zu bekommen, oder zeig Balken, die du selbst gezählt hast.
-source: 0560acaece73
+source: ef6b82f9da0c
 ---
 
 `createHistogramPlot` zählt deine Zeilen in Balken. Es zählt neu, sobald jemand zoomt oder die
@@ -24,7 +24,7 @@ gezählt werden kann, und ein **Teildiagramm** zeigt einen davon:
 
 Ein Parameter ist `numeric`, `categorical`, `boolean` oder `datetime-ns`. Kategorien kommen als
 Zahlen, und `categories` benennt sie, wie im Beispiel oben. Kennst du den Wertebereich einer Spalte,
-übergib ihn als `domain`. Das spart einen Durchlauf.
+übergib ihn als `domain`. Dann warten die ersten Balken nicht auf einen Durchlauf.
 
 Für neue Daten übergibst du ein neues `columns`-Objekt:
 
@@ -80,10 +80,11 @@ offen hältst.
 
 ## Was dich bei vielen Zeilen erwartet
 
-- Es zählen immer alle Zeilen. Ein Histogramm arbeitet nie mit einer Stichprobe.
-- WebAssembly zählt, wenn jeder Parameter eine `domain` und ein typisiertes Array hat und Kategorien ab 0
-  nummeriert sind. Sonst zählt JavaScript, langsamer und mit denselben Balken.
-  `plot.getDiagnostics().aggregationBackend` sagt dir, wer gezählt hat.
-- Das erste Bild zählt alle Zeilen einmal. Danach bringt das Diagramm sie im Hintergrund in eine
-  Reihenfolge, und spätere Ausschnitte, Auswahlen und Filter brauchen keinen Durchgang durch alle Zeilen
-  mehr.
+- Es zählen immer alle Zeilen. Ab etwa 4 Millionen Zeilen zeigt das erste Bild Balken, die aus einer
+  Stichprobe geschätzt sind, und einen Moment später stehen dort die genauen. Wer die Zahlen liest, etwa mit
+  `commands.getRenderSnapshot()`, bekommt sofort die genauen.
+- Die Zahlen hinter einem Balken, wie `sourceIndices` oder die Anzahl pro Farbe, entstehen erst, wenn du sie
+  liest. `sourceIndices` einer Auswahl mit Millionen Zeilen schreibt eine Liste dieser Länge.
+- Am schnellsten zählt das Diagramm typisierte Arrays, in gemeinsamem Speicher auf
+  [allen Prozessorkernen](/guides/speed/#alle-prozessorkerne-nutzen). Mit WebGPU zählt auch die
+  Grafikkarte. Einzelheiten stehen unter [Wer zählt](/explanation/renderers/#wer-zählt).

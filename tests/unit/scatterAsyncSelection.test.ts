@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/index.js';
+import { BLOCK_ROWS } from '../../packages/m-charts/src/client-data-view/core/columnScan.js';
+import { runInSlices } from '../../packages/m-charts/src/client-data-view/core/slices.js';
 import { encodeScatterSelectionOutline, selectScatterRowsWithGpu } from '../../packages/m-charts/src/m-scatter-webgpu/core/gpuSelection.js';
 import {
   rowsToSourceIndices, selectScatterRows, type ScatterSelectionShape,
@@ -52,9 +54,33 @@ try {
   performance.now = now;
 }
 
+// Only a kernel gets more than one block at once. Every row has its turn once.
+for (const kernelColumns of [undefined, [x, y]]) {
+  const parts: [number, number][] = [];
+  assert.equal(await runInSlices(4096, 1_000_001, 1e6, always, (from, to) => { parts.push([from, to]); }, kernelColumns), true);
+  parts.forEach(([from, to], index) => {
+    assert.equal(from, index === 0 ? 4096 : parts[index - 1]![1]);
+    assert.ok(to - from <= (kernelColumns ? 2 ** 24 : BLOCK_ROWS) && (to === 1_000_001 || to % BLOCK_ROWS === 0));
+  });
+  assert.equal(parts.at(-1)![1], 1_000_001);
+  assert.equal(parts.length < 12, kernelColumns !== undefined);
+}
+{
+  const count = 3_000_000;
+  const large = { x: Float32Array.from({ length: count }, random), y: { y: Float32Array.from({ length: count }, random) } };
+  const found = (await selectScatterRows(large, triangle, always))!.rows;
+  const expected = new Uint32Array(count / 32);
+  for (let row = 0; row < count; row += 1) {
+    const [left, bottom] = [large.x[row]!, large.y.y[row]!];
+    if (left >= 0.1 && bottom >= 0.1 && left + bottom <= 1) expected[row >>> 5]! |= 1 << (row & 31);
+  }
+  assert.deepEqual(found.length, expected.length);
+  assert.ok(found.every((word, index) => word === expected[index]), 'as a plain loop');
+}
+
 // Rows that the GPU is unsure about are tested again, and a null means the CPU does the work.
 const inside = new Uint32Array(rowCount / 32).fill(0xffff_ffff);
-const all = inside.slice();
+const all = Uint32Array.from(x.keys());
 const checked = (await selectScatterRows(columns, triangle, always, () => Promise.resolve({ inside, uncertain: all })))!;
 assert.equal(checked.backend, 'webgpu');
 assert.deepEqual(checked.rows, cpu.rows);
@@ -84,7 +110,7 @@ assert.equal(encodeScatterSelectionOutline(outline, { offset: -1e9, scale: 1 }, 
     createBindGroup: ({ entries }: { entries: { resource: { buffer: unknown } }[] }) => { bound = entries[1]!.resource.buffer; },
     createBuffer: ({ label, size }: { label: string; size: number }) =>
       ({ destroy() {}, getMappedRange: () => new ArrayBuffer(size), label, mapAsync: () => Promise.resolve() }),
-    createCommandEncoder: () => ({ beginComputePass: () => pass, copyBufferToBuffer() {}, finish() {} }),
+    createCommandEncoder: () => ({ beginComputePass: () => pass, clearBuffer() {}, copyBufferToBuffer() {}, finish() {} }),
     createComputePipelineAsync() {
       Object.assign(column, { buffer: 'new', encoding: { offset: 0.25, scale: 1 } });
       return Promise.resolve({ getBindGroupLayout() {} });

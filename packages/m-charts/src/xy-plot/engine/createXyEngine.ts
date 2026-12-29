@@ -1,6 +1,10 @@
+import { runInSlices, runNow } from '../../plot-engine/core/rowWork.js';
+import { findXyDomainX } from '../core/transforms.js';
 import { boundColumns, resetColumnIndexes } from '../core/columnCache.js';
 import { findRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
+import { isRowMarked } from '../../client-data-view/core/rowMask.js';
 import {
   DisposableStack,
   brushEventNameForPhase,
@@ -32,32 +36,32 @@ import {
   type XyViewportChangePhase,
   createXyLayout,
   createXyRectangleZoomFeedback,
-  createXySelectionState,
   createXyViewportWithSharedX,
   dragXyNavigatorWindow,
   findXyPlotRectAtPoint,
-  mergeXySelectionSourceIndices,
   panXyViewportFromDrag,
   pixelToAxis,
   resolveXyRectangleZoomEffectiveAxisMode,
   resizeXyNavigatorWindow,
-  estimateXySelectionCandidateCount,
   getXySelectionPolygonBounds,
-  selectXySourceIndicesInBounds,
-  selectXySourceIndicesInPolygon,
   formatXyAxisValue,
   zoomXyViewportAtPointer,
   zoomXyViewportToRectangle,
 } from '../core/index.js';
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
-import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
 import {
-  rowsToSourceIndices, gpuSelections, selectRows, type SelectionShape, type SelectRowsOnGpu,
-} from '../core/asyncSelection.js';
+  defineRows, extendWithRows, getRows, getRowsCount, hasSameRows, RowList, type Rows,
+} from '../../client-data-view/core/rowList.js';
+import { rowMaskLength, uniteInto, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { gpuSelections, selectRows, type SelectionShape, type SelectRowsOnGpu } from '../core/asyncSelection.js';
+import {
+  createRowSearch, ensureSortedUniqueSelectionSourceIndices, findVisibleRows, limitToValues, materializeXySelectedIdSample, mergeRows,
+} from '../core/selection.js';
 import type {
   XyBinding,
   XyChart,
   XyChartContext,
+  XyChartSelection,
   XyChartShape,
   XyControllerOptions,
   XyEngineBackend,
@@ -86,19 +90,23 @@ import type {
 const DEFAULT_NAVIGATOR_CSS_PX = 36;
 const MAX_POINT_MARKERS = 100;
 const MAX_ASYNC_SELECTION_ATTEMPTS = 3;
-const appendHandlers = new WeakMap<XyPlotInstance, (
-  options: XyRendererAppendOptions & { dataDomain: XyDataDomain },
-) => Promise<void>>();
+/** The page measures more rows in parts. */
+const MAX_ROWS_AT_ONCE = 2 ** 22;
+/** Selected ids that an event has. */
+const SAMPLE_SIZE = 5;
+type AppendedXyData = XyRendererAppendOptions & { readonly dataDomain: XyDataDomain };
+
+const appendHandlers = new WeakMap<XyPlotInstance, (read: () => AppendedXyData | null) => Promise<void>>();
 const finishAppendHandlers = new WeakMap<XyPlotInstance, () => Promise<void>>();
 
-/** @internal Streaming adapter handoff; not part of the public plot contract. */
-export async function appendXyEngineData(
-  plot: XyPlotInstance,
-  options: XyRendererAppendOptions & { dataDomain: XyDataDomain },
-): Promise<void> {
+/**
+ * @internal Streaming adapter handoff; not part of the public plot contract. `read` is called once the renderer is done
+ * with earlier changes, so that nothing comes between its rows and the picture. Null leaves the plot as it is.
+ */
+export async function appendXyEngineData(plot: XyPlotInstance, read: () => AppendedXyData | null): Promise<void> {
   const append = appendHandlers.get(plot);
   if (append === undefined) throw new Error('This plot does not accept streamed data.');
-  await append(options);
+  await append(read);
 }
 
 /** @internal Streaming adapter handoff; not part of the public plot contract. */
@@ -156,8 +164,13 @@ export function createXyEngine<
   let activeReferenceLineHover: XyReferenceLineHoverEvent | null = null;
   let activeReferenceLineDraggingId: string | null = null;
   let viewportGeneration = 0;
-  let dataDomain = options.dataDomain ?? chart.calculateDomain(options.columns, options.spec);
+  // The range of X for the navigator. Finding it takes a pass over the column.
+  let xDomain = options.dataDomain?.x ?? null;
   let isDomainGiven = options.dataDomain !== undefined;
+  /** Goes up with every change that can lead to another range, so that a measurement from before is dropped. */
+  let domainRevision = 0;
+  let measuredRevision = -1;
+  const getXDomain = () => xDomain ??= runNow(findXyDomainX(optionsState.columns));
   const context: XyChartContext<Options, Renderer> = {
     emit: (event, payload) => emitter.emit(event as keyof XyEngineEvents, payload as never),
     getOptions: () => optionsState,
@@ -234,19 +247,7 @@ export function createXyEngine<
   }
 
   function buildRendererOptions(): RendererOptions {
-    const {
-      onReferenceLineChange: _onReferenceLineChange,
-      onReferenceLineCreateRequest: _onReferenceLineCreateRequest,
-      onReferenceLineHoverChange: _onReferenceLineHoverChange,
-      referenceLines: _referenceLines,
-      ...rendererState
-    } = optionsState;
-    void _onReferenceLineChange;
-    void _onReferenceLineCreateRequest;
-    void _onReferenceLineHoverChange;
-    void _referenceLines;
-    const rendererOptions: XyRendererOptions = {
-      ...rendererState,
+    const rendererOptions = extendWithRows<XyEngineOptions, Omit<XyRendererOptions, keyof XyControllerOptions> & Partial<XyControllerOptions>>(optionsState, {
       canvas,
       onHoverChange: (hover) => {
         optionsState.onHoverChange?.(hover);
@@ -268,9 +269,13 @@ export function createXyEngine<
       onViewportRender: (viewport) => {
         if (!disposed) emitter.emit('viewportrender', { viewport });
       },
-    };
-    // The chart's own options are part of `rendererState`.
-    return rendererOptions as RendererOptions;
+    });
+    delete rendererOptions.onReferenceLineChange;
+    delete rendererOptions.onReferenceLineCreateRequest;
+    delete rendererOptions.onReferenceLineHoverChange;
+    delete rendererOptions.referenceLines;
+    // The chart's own options are part of them.
+    return rendererOptions as unknown as RendererOptions;
   }
 
   function resizeRenderer(): void {
@@ -294,6 +299,11 @@ export function createXyEngine<
     const generation = ++rendererGeneration;
     const isCurrentGeneration = () => !disposed && generation === rendererGeneration;
     backend.assertAvailable?.(optionsState);
+    // A canvas that gets its size later waits for everything that the renderer has given to the GPU by then.
+    const { height, width } = getHostLayoutRect();
+    const pixelRatio = globalThis.devicePixelRatio || 1;
+    if (canvas.width !== Math.floor(width * pixelRatio)) canvas.width = Math.floor(width * pixelRatio);
+    if (canvas.height !== Math.floor(height * pixelRatio)) canvas.height = Math.floor(height * pixelRatio);
     renderer = backend.createRenderer(buildRendererOptions(), optionsState, {
       onContextLost(detail) {
         if (!isCurrentGeneration()) return;
@@ -444,8 +454,7 @@ export function createXyEngine<
       activeSelectionFilters = [];
       ownSelections.delete(instance);
       const emptySourceIndices = new Uint32Array(0);
-      const currentSelection = optionsState.selectedSourceIndices;
-      if ((currentSelection === undefined || currentSelection.length === 0) && !linkedSelections.has(instance)) {
+      if (getRowsCount(getRows(optionsState, 'selectedSourceIndices')) === 0 && !linkedSelections.has(instance)) {
         commands.clearOverlays('committed-selection');
         return {
           durationMs: 0,
@@ -465,7 +474,7 @@ export function createXyEngine<
         kind,
         operation: 'clear-selection',
         plotId: activePlotId ?? optionsState.spec.plots[0]?.id ?? 'programmatic',
-        rawSourceIndices: emptySourceIndices,
+        rows: emptySourceIndices,
         tool: 'programmatic',
       });
     },
@@ -553,7 +562,7 @@ export function createXyEngine<
     getNavigatorWindowPixels(widthCssPx) {
       return calculateXyNavigatorWindowPixels(
         optionsState.viewport.x,
-        dataDomain.x,
+        getXDomain(),
         widthCssPx,
       );
     },
@@ -573,7 +582,7 @@ export function createXyEngine<
       };
     },
     getStateSnapshot() {
-      return {
+      return defineRows({
         ...chart.stateSnapshot?.(optionsState),
         activePlotId,
         cursor: cursorState,
@@ -586,9 +595,8 @@ export function createXyEngine<
         referenceLines,
         render: commands.getRenderSnapshot(),
         selectionFilters: activeSelectionFilters,
-        selectedSourceIndices: optionsState.selectedSourceIndices ?? new Uint32Array(0),
         viewport: optionsState.viewport,
-      };
+      }, 'selectedSourceIndices', getRows(optionsState, 'selectedSourceIndices') ?? new Uint32Array(0));
     },
     emitBrushEvent(event: XyBrushEvent) {
       if (disposed) {
@@ -737,7 +745,7 @@ export function createXyEngine<
         referenceLines = referenceLines.map((line, lineIndex) =>
           lineIndex === index ? nextLine : line,
         );
-        optionsState = { ...optionsState, referenceLines };
+        optionsState = extendWithRows(optionsState, { referenceLines });
       }
       activeReferenceLineDraggingId =
         phase === 'start' || phase === 'preview' ? id : null;
@@ -775,7 +783,7 @@ export function createXyEngine<
       if (disposed) {
         return;
       }
-      optionsState = { ...optionsState, viewport };
+      optionsState = extendWithRows(optionsState, { viewport });
       viewportGeneration += 1;
       if (renderer?.updateViewport !== undefined) {
         renderer.updateViewport(viewport, {
@@ -855,7 +863,7 @@ export function createXyEngine<
         return null;
       }
       const startedAt = performance.now();
-      const domain = dataDomain.x;
+      const domain = getXDomain();
       const x =
         request.edge === null
           ? dragXyNavigatorWindow({
@@ -1043,7 +1051,7 @@ export function createXyEngine<
   Object.assign(commands, chart.commands?.(context));
   setHoverPreparation(commands, (pointerCssX, pointerCssY) => {
     const plot = disposed ? null : commands.getPlotRectAtPoint(pointerCssX, pointerCssY);
-    return plot === null ? null : chart.prepareHover?.(plot.id, context) ?? null;
+    return plot === null ? null : chart.prepareHover?.(plot.id, context, { pointerCssX, pointerCssY }) ?? null;
   });
 
   interface ShapeSelection {
@@ -1088,12 +1096,16 @@ export function createXyEngine<
 
   function selectShape(request: ShapeSelection): XySelectionEvent | null {
     if (disposed) return null;
-    const { metricDetail, plotId, shape, tool } = request;
     const startedAt = performance.now();
-    const yKeys = getSelectionKeys(plotId, request.yKey);
-    const { candidateCount, mode, sourceIndices } = chart.selectAggregates?.(shape, context) ??
-      selectVisibleRows(shape, yKeys);
-    const durationMs = performance.now() - startedAt;
+    const found = chart.selectAggregates?.(request.shape, context) ??
+      selectVisibleRows(request.shape, getSelectionKeys(request.plotId, request.yKey));
+    return commitShape(request, found, performance.now() - startedAt);
+  }
+
+  function commitShape(
+    { metricDetail, plotId, selectionFilter, tool, yKey, ...request }: ShapeSelection, { candidateCount, mode, rows, shapeRows }: XyChartSelection,
+    durationMs: number,
+  ): XySelectionEvent {
     return commitSelection({
       durationMs,
       kind: request.kind ?? 'replace',
@@ -1102,29 +1114,33 @@ export function createXyEngine<
       },
       operation: `${tool}-selection`,
       plotId,
-      rawSourceIndices: sourceIndices,
-      selectionFilter: request.selectionFilter(yKeys),
+      rows,
+      selectionFilter: selectionFilter(getSelectionKeys(plotId, yKey)),
+      shapeRows,
       tool,
     });
   }
 
-  function selectVisibleRows(shape: XyChartShape, yKeys: readonly string[]) {
+  function selectVisibleRows(shape: XyChartShape, yKeys: readonly string[]): XyChartSelection {
     const { columns } = optionsState;
+    const points = 'points' in shape ? shape.points : undefined;
     let candidateCount = 0;
-    let sourceIndices: Uint32Array = new Uint32Array(0);
-    yKeys.forEach((yKey, index) => {
-      let found: Uint32Array;
-      if ('points' in shape) {
-        const result = selectXySourceIndicesInPolygon(columns, { points: shape.points, yKey });
-        candidateCount += result.diagnostics.candidateCount;
-        found = result.sourceIndices;
-      } else {
-        candidateCount += estimateXySelectionCandidateCount(columns, shape);
-        found = selectXySourceIndicesInBounds(columns, { x: shape.x, y: shape.y, yKey });
-      }
-      sourceIndices = index === 0 ? found : mergeXySelectionSourceIndices(sourceIndices, found);
-    });
-    return { candidateCount, mode: 'source-indices', sourceIndices };
+    let shapeRows: RowMask | undefined;
+    for (const yKey of yKeys) {
+      const y = columns.y[yKey];
+      const bounds = 'points' in shape ? getXySelectionPolygonBounds({ points: shape.points, yKey }) : shape;
+      if (y === undefined || bounds === null) continue;
+      const search = createRowSearch(columns, y, { points, x: bounds.x, y: bounds.y });
+      search.run(search.start, search.end);
+      candidateCount += search.getCandidateCount();
+      const rows = limitToValues(search.rows, columns, yKey);
+      if (shapeRows === undefined) shapeRows = rows;
+      else uniteInto(shapeRows, rows);
+    }
+    shapeRows ??= new Uint32Array(rowMaskLength(columns.x.length));
+    const rows = runNow(findVisibleRows(shapeRows, columns));
+    // Several lines share the numbers that an application gives to more than one row.
+    return { candidateCount, mode: 'source-indices', rows: rows instanceof RowList || yKeys.length < 2 ? rows : ensureSortedUniqueSelectionSourceIndices(rows), shapeRows };
   }
 
   async function selectAsync(
@@ -1135,7 +1151,6 @@ export function createXyEngine<
   ): Promise<XySelectionEvent | null> {
     if (disposed || signal?.aborted) return null;
     const { kind = 'replace', plotId, tool } = request;
-    const yKeys = getSelectionKeys(plotId, request.yKey);
     const version = ++selectionVersion;
     const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
     const startedAt = performance.now();
@@ -1145,22 +1160,43 @@ export function createXyEngine<
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
       const { columns } = optionsState;
-      if (bounds === null || yKeys.length === 0 || chart.showsAggregates?.(context) === true) break;
-      let rows: RowMask | null = null;
+      const selectionMode = chart.selectionMode?.(optionsState);
+      const yKeys = getSelectionKeys(plotId, request.yKey);
+      const isSameChart = () => {
+        const now = getSelectionKeys(plotId, request.yKey);
+        return chart.selectionMode?.(optionsState) === selectionMode && now.length === yKeys.length && now.every((key, index) => key === yKeys[index]);
+      };
+      if (bounds === null || yKeys.length === 0) break;
+      if (chart.showsAggregates?.(context) === true) {
+        const found = await chart.selectAggregatesAsync?.(request.shape, context, isCurrent);
+        if (!isCurrent()) return null;
+        // What is drawn instead of rows depends on all of the columns.
+        if (optionsState.columns !== columns || !isSameChart()) continue;
+        if (found == null) break;
+        return commitShape(request, found, performance.now() - startedAt);
+      }
+      let found: RowMask | null = null;
       let backendName = 'cpu';
       for (const yKey of yKeys) {
         const result = await selectRows(columns, { ...bounds, yKey }, isCurrent, selectOnGpu);
         if (result === null || !isCurrent()) return null;
-        rows = rows === null ? result.rows : combineRowMasks(rows, result.rows, 'union');
+        const rows = limitToValues(result.rows, columns, yKey);
+        if (found === null) found = rows;
+        else uniteInto(found, rows);
         backendName = result.backend;
       }
       const current = optionsState.columns;
       // Only the columns of a client view keep their values. Applications can
-      // refill the same arrays and pass them in a new object.
-      if (current !== columns && !(
-        boundColumns.has(columns) && boundColumns.has(current) &&
-        current.x === columns.x && yKeys.every((yKey) => current.y[yKey] === columns.y[yKey])
-      )) continue;
+      // refill the same arrays and pass them in a new object. A filter in front
+      // of a formula gives other rows a value.
+      if (!isSameChart() || (current !== columns && !(
+        boundColumns.has(columns) && boundColumns.has(current) && current.x === columns.x &&
+        yKeys.every((yKey) => current.y[yKey] === columns.y[yKey] && getValueRows(current, [current.x, current.y[yKey]]) === getValueRows(columns, [columns.x, columns.y[yKey]]))
+      ))) continue;
+      const shapeRows = found!;
+      const visibleRows = await runInSlices(findVisibleRows(shapeRows, current), isCurrent);
+      if (visibleRows === null || !isCurrent()) return null;
+      if (optionsState.columns !== current || !isSameChart()) continue;
       const computeMs = performance.now() - startedAt;
       return commitSelection({
         durationMs: computeMs,
@@ -1168,9 +1204,9 @@ export function createXyEngine<
         metricDetail: { backend: backendName, computeMs, mode: 'asynchronous' },
         operation: `${tool}-selection`,
         plotId,
-        rawSourceIndices: rowsToSourceIndices(rows!, current),
-        rows: rows!,
+        rows: visibleRows,
         selectionFilter: request.selectionFilter(yKeys),
+        shapeRows,
         tool,
       });
     }
@@ -1183,9 +1219,9 @@ export function createXyEngine<
     metricDetail,
     operation,
     plotId,
-    rawSourceIndices,
-    rows,
+    rows: ownRows,
     selectionFilter,
+    shapeRows,
     tool,
   }: {
     durationMs: number;
@@ -1193,23 +1229,18 @@ export function createXyEngine<
     metricDetail?: Record<string, number | string>;
     operation: string;
     plotId: string;
-    rawSourceIndices: Uint32Array;
-    /** The rows of this gesture, also the ones that a client view hides. */
-    rows?: RowMask;
+    /** Without the selection that they are appended to. */
+    rows: Rows;
     selectionFilter?: XySelectionFilter;
+    /** The rows of this gesture, also the ones that a client view hides. */
+    shapeRows?: RowMask;
     tool: 'lasso' | 'programmatic' | 'rectangle';
   }) {
     selectionVersion += 1;
-    const sourceIndices =
-      kind === 'append'
-        ? mergeXySelectionSourceIndices(
-            optionsState.selectedSourceIndices ?? new Uint32Array(0),
-            rawSourceIndices,
-          )
-        : rawSourceIndices;
-    const selectionState = createXySelectionState(
-      optionsState.columns,
-      sourceIndices,
+    const rows = kind === 'append' ? mergeRows(getRows(optionsState, 'selectedSourceIndices'), ownRows) : ownRows;
+    const selectedCount = getRowsCount(rows);
+    const sampleIds = materializeXySelectedIdSample(
+      optionsState.columns, rows instanceof RowList ? rows.getFirstRows(SAMPLE_SIZE) : rows, SAMPLE_SIZE,
     );
     activeSelectionFilters =
       kind === 'append'
@@ -1219,29 +1250,29 @@ export function createXyEngine<
         : selectionFilter === undefined
           ? []
           : [selectionFilter];
-    optionsState = { ...optionsState, selectedSourceIndices: selectionState.sourceIndices };
-    renderer?.update({ selectedSourceIndices: selectionState.sourceIndices });
-    const event = {
+    const change = defineRows({}, 'selectedSourceIndices', rows);
+    optionsState = extendWithRows(optionsState, change);
+    renderer?.update(change);
+    const event = defineRows({
       durationMs,
       filters: activeSelectionFilters,
       kind,
       plotId,
-      sampleIds: selectionState.sampleIds,
-      selectedCount: selectionState.selectedCount,
-      sourceIndices: selectionState.sourceIndices,
+      sampleIds,
+      selectedCount,
       tool,
       viewport: optionsState.viewport,
-    };
-    selectionInputs.set(event, {
-      continues: ownSelections.has(instance), rows, sourceIndices: rawSourceIndices,
-    });
+    }, 'sourceIndices', rows);
+    selectionInputs.set(event, defineRows({
+      continues: ownSelections.has(instance), rows: shapeRows,
+    }, 'sourceIndices', ownRows));
     ownSelections.add(instance);
     optionsState.onSelectionChange?.(event);
     emitter.emit('selectionchange', event);
     emitMetrics({
       at: performance.now(),
       detail: JSON.stringify({
-        candidateCount: rawSourceIndices.length,
+        candidateCount: getRowsCount(ownRows),
         computeMs: durationMs,
         durationMs,
         mode: 'programmatic',
@@ -1249,13 +1280,13 @@ export function createXyEngine<
         plotId,
         ...metricDetail,
         observableMs: metricDetail?.observableMs ?? durationMs,
-        sampleIds: selectionState.sampleIds,
-        selectedCount: selectionState.selectedCount,
+        sampleIds,
+        selectedCount,
         transferMs: metricDetail?.transferMs ?? 0,
       }),
       durationMs,
       phase: 'selection',
-      selectedPointCount: selectionState.selectedCount,
+      selectedPointCount: selectedCount,
     });
     return event;
   }
@@ -1491,49 +1522,44 @@ export function createXyEngine<
       }
       // An explicit `focusedPlotId: undefined` clears the focus. The renderers
       // treat `undefined` as "not provided", so pass the clear on as `null`.
-      const partialOptions: Partial<XyEngineOptions> =
+      let partialOptions: Partial<XyEngineOptions> =
         'focusedPlotId' in requestedOptions && requestedOptions.focusedPlotId === undefined
-          ? { ...requestedOptions, focusedPlotId: null }
+          ? extendWithRows(requestedOptions, { focusedPlotId: null })
           : requestedOptions;
       const next = partialOptions.columns;
       if (next && next !== optionsState.columns && !boundColumns.has(next)) {
         resetColumnIndexes(next);
       }
-      // Only the X range is read, and hidden rows do not change it.
+      // Only the X range is read. Hidden rows do not change it, unless a formula has no values for them.
       const keepsDomain = next !== undefined && boundColumns.has(next) && boundColumns.has(optionsState.columns) &&
-        next.x === optionsState.columns.x && partialOptions.dataDomain === undefined && !isDomainGiven &&
+        next.x === optionsState.columns.x && getValueRows(next, [next.x]) === getValueRows(optionsState.columns, [next.x]) &&
+        partialOptions.dataDomain === undefined && !isDomainGiven &&
         (partialOptions.spec === undefined || partialOptions.spec === optionsState.spec);
-      const previousSelectedSourceIndices = optionsState.selectedSourceIndices;
-      const selectionRepeated = isVisibleLinkedRows(partialOptions.selectedSourceIndices);
-      if (
-        partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
-        partialOptions.selectedSourceIndices !== previousSelectedSourceIndices
-      ) {
-        selectionVersion += 1;
+      const previousRows = getRows(optionsState, 'selectedSourceIndices');
+      let nextRows = getRows(partialOptions, 'selectedSourceIndices');
+      if (previousRows instanceof RowList && previousRows.gave(nextRows)) {
+        // An app that keeps the state itself returns the list of the event.
+        nextRows = previousRows;
+        partialOptions = defineRows({ ...partialOptions }, 'selectedSourceIndices', previousRows);
       }
+      const isSelected = nextRows !== undefined && !isVisibleLinkedRows(nextRows);
+      if (isSelected && nextRows !== previousRows) selectionVersion += 1;
       const nextReferenceLines = partialOptions.referenceLines === undefined
         ? undefined
         : normalizeReferenceLines(chart.name, partialOptions.referenceLines);
-      optionsState = {
-        ...optionsState,
-        ...partialOptions,
-        ...(nextReferenceLines === undefined ? {} : { referenceLines: nextReferenceLines }),
-      };
+      optionsState = extendWithRows(
+        extendWithRows(optionsState, partialOptions),
+        nextReferenceLines === undefined ? {} : { referenceLines: nextReferenceLines },
+      );
       if (!keepsDomain && (
         partialOptions.columns !== undefined || partialOptions.spec !== undefined ||
         partialOptions.dataDomain !== undefined
       )) {
         isDomainGiven = partialOptions.dataDomain !== undefined;
-        dataDomain = partialOptions.dataDomain ??
-          chart.calculateDomain(optionsState.columns, optionsState.spec);
+        xDomain = partialOptions.dataDomain?.x ?? null;
+        domainRevision += 1;
       }
-      if (
-        partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
-        !areSourceIndexArraysEqual(
-          previousSelectedSourceIndices,
-          partialOptions.selectedSourceIndices,
-        )
-      ) {
+      if (isSelected && !hasSameRows(previousRows, nextRows)) {
         activeSelectionFilters = [];
         ownSelections.delete(instance);
       }
@@ -1552,7 +1578,7 @@ export function createXyEngine<
           activeHoverEvent = null;
           activeHoverSource = 'programmatic';
         }
-        optionsState = { ...optionsState, hoverSourceIndex: normalized };
+        optionsState = extendWithRows(optionsState, { hoverSourceIndex: normalized });
       }
       renderer?.update(buildRendererUpdateOptions(partialOptions, buildRendererOptions()));
       if (
@@ -1594,28 +1620,28 @@ export function createXyEngine<
     },
   };
 
-  appendHandlers.set(instance, async ({
-    capacity,
-    columns,
-    dataDomain: nextDomain,
-    maxPointSize,
-    packedStyles,
-    startPoint,
-  }) => {
+  appendHandlers.set(instance, async (read) => {
+    for (let work = renderer?.settle?.(); work; work = renderer?.settle?.()) await work;
     if (disposed) return;
+    const data = read();
+    if (data === null) return;
+    const { dataDomain: nextDomain, ...added } = data;
+    const { columns } = added;
+    const previousColumns = optionsState.columns as XyDisplayColumns;
     if (renderer?.appendData !== undefined) {
-      await renderer.appendData({ capacity, columns, maxPointSize, packedStyles, startPoint });
+      await renderer.appendData(added);
     } else {
       renderer?.update({ columns });
     }
-    const domainChanged = !areXyDataDomainsEqual(dataDomain, nextDomain);
-    const previousColumns = optionsState.columns as XyDisplayColumns;
+    const domainChanged = xDomain?.min !== nextDomain.x.min || xDomain.max !== nextDomain.x.max;
     const nextColumns = columns as XyDisplayColumns;
     const axesChanged = previousColumns.axisByColumn !== nextColumns.axisByColumn ||
       previousColumns.xKey !== nextColumns.xKey;
-    chart.extendColumns?.(optionsState.columns, columns);
-    optionsState = { ...optionsState, columns, dataDomain: nextDomain };
-    dataDomain = nextDomain;
+    chart.extendColumns?.(previousColumns, columns);
+    // Those of a filter that changed meanwhile have the new rows already.
+    const isCurrent = optionsState.columns === previousColumns;
+    optionsState = extendWithRows(optionsState, { ...(isCurrent && { columns }), dataDomain: nextDomain });
+    xDomain = nextDomain.x;
     if (domainChanged) refreshNavigatorOverlay();
     // Appended batches can add categories or widen datetime spans; axes read them from the layout.
     if (axesChanged) emitLayoutChange('data');
@@ -1635,20 +1661,6 @@ export function createXyEngine<
   }
 
   return instance;
-
-  function areXyDataDomainsEqual(
-    left: XyDataDomain,
-    right: XyDataDomain,
-  ): boolean {
-    if (
-      left.x.min !== right.x.min || left.x.max !== right.x.max ||
-      Object.keys(left.yByPlot).length !== Object.keys(right.yByPlot).length
-    ) return false;
-    return Object.entries(left.yByPlot).every(([plotId, range]) => {
-      const other = right.yByPlot[plotId];
-      return other !== undefined && range.min === other.min && range.max === other.max;
-    });
-  }
 
   function replaceOverlayKinds(
     kinds: readonly XyOverlayKind[],
@@ -1676,7 +1688,19 @@ export function createXyEngine<
       replaceOverlayKinds(['navigator'], [], 'clear');
       return;
     }
-    const domain = dataDomain.x;
+    if (xDomain === null && optionsState.columns.x.length > MAX_ROWS_AT_ONCE) {
+      const revision = domainRevision;
+      if (measuredRevision === revision) return;
+      measuredRevision = revision;
+      const isCurrent = () => !disposed && xDomain === null && domainRevision === revision;
+      void runInSlices(findXyDomainX(optionsState.columns), isCurrent).then((found) => {
+        if (found === null || !isCurrent()) return;
+        xDomain = found;
+        refreshNavigatorOverlay();
+      });
+      return;
+    }
+    const domain = getXDomain();
     const windowPixels = calculateXyNavigatorWindowPixels(
       optionsState.viewport.x,
       domain,
@@ -1739,8 +1763,11 @@ export function createXyEngine<
         if (plotRect === undefined || yRange === undefined) continue;
         const yKeys = chart.getYKeys(plot);
         for (const yKey of yKeys) {
-          const y = optionsState.columns.y[yKey]?.[pointIndex];
+          const values = optionsState.columns.y[yKey];
+          const y = values?.[pointIndex];
           if (typeof y !== 'number' || !Number.isFinite(y)) continue;
+          const shownRows = getValueRows(optionsState.columns, [optionsState.columns.x, values]);
+          if (shownRows !== null && !isRowMarked(shownRows, pointIndex)) continue;
 
           const xCssPx = axisToPixel(
             x,
@@ -1836,7 +1863,7 @@ export function createXyEngine<
   function replaceReferenceLines(lines: readonly XyReferenceLine[]): void {
     const previousReferenceLineHover = activeReferenceLineHover;
     referenceLines = normalizeReferenceLines(chart.name, lines);
-    optionsState = { ...optionsState, referenceLines };
+    optionsState = extendWithRows(optionsState, { referenceLines });
     reconcileReferenceLineHoverState();
 
     if (
@@ -1919,7 +1946,7 @@ export function createXyEngine<
     activeHover = nextHoverSourceIndex;
     activeHoverEvent = hover;
     activeHoverSource = nextHoverSource;
-    optionsState = { ...optionsState, hoverSourceIndex: nextHoverSourceIndex };
+    optionsState = extendWithRows(optionsState, { hoverSourceIndex: nextHoverSourceIndex });
     renderer?.update({ hoverSourceIndex: nextHoverSourceIndex });
 
     if (
@@ -2059,7 +2086,7 @@ function buildRendererUpdateOptions(
   partialOptions: Partial<XyEngineOptions>,
   rendererOptions: XyRendererOptions,
 ): Partial<XyControllerOptions> {
-  const controllerOptions: Partial<XyEngineOptions> & Record<string, unknown> = { ...partialOptions };
+  const controllerOptions: Partial<XyEngineOptions> & Record<string, unknown> = extendWithRows({}, partialOptions);
   delete controllerOptions.canvasClassName;
   delete controllerOptions.canvasLabel;
   delete controllerOptions.dataDomain;
@@ -2072,15 +2099,14 @@ function buildRendererUpdateOptions(
   delete controllerOptions.preserveDrawingBuffer;
   delete controllerOptions.rendererFactory;
   delete controllerOptions.referenceLines;
-  return {
-    ...controllerOptions,
+  return Object.assign(controllerOptions, {
     onHoverChange: rendererOptions.onHoverChange,
     onMeasurementChange: rendererOptions.onMeasurementChange,
     onMetrics: rendererOptions.onMetrics,
     onSelectionChange: rendererOptions.onSelectionChange,
     onViewportChange: rendererOptions.onViewportChange,
     onViewportRender: rendererOptions.onViewportRender,
-  };
+  });
 }
 
 function normalizeDisposable(
@@ -2094,27 +2120,6 @@ function normalizeDisposable(
 
 function splitClassNames(className: string): string[] {
   return className.split(/\s+/).filter(Boolean);
-}
-
-function areSourceIndexArraysEqual(
-  first: Uint32Array | readonly number[] | undefined,
-  second: Uint32Array | readonly number[] | undefined,
-): boolean {
-  if (first === second) {
-    return true;
-  }
-  if (first === undefined || second === undefined) {
-    return false;
-  }
-  if (first.length !== second.length) {
-    return false;
-  }
-  for (let index = 0; index < first.length; index += 1) {
-    if (first[index] !== second[index]) {
-      return false;
-    }
-  }
-  return true;
 }
 
 function normalizeReferenceLines(

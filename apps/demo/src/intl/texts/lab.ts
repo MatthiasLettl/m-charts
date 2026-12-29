@@ -7,6 +7,20 @@ export const getLabTexts = createTexts({
   'Test my device': 'Mein Gerät testen',
   'Experiments': 'Experimente',
   'Galaxy': 'Galaxie',
+  'One billion': 'Eine Milliarde',
+  'One billion stars': 'Eine Milliarde Sterne',
+  'Every star counts': 'Jeder Stern zählt',
+  '1 billion': '1 Milliarde',
+  'Every single one is counted for every picture.': 'Für jedes Bild wird jeder einzelne gezählt.',
+  'Each one has a place of its own.': 'Jeder hat seinen eigenen Platz.',
+  'Read for the last picture': 'Fürs letzte Bild gelesen',
+  '{$count :number} stars in {$time :number} ms': '{$count :number} Sterne in {$time :number} ms',
+  'Drag to move. Scroll or pinch to zoom. The graphics card makes the stars and counts them again for every picture. The gestures and the lasso are m-charts.':
+    'Zieh zum Verschieben, zoom mit dem Mausrad oder zwei Fingern. Die Grafikkarte erzeugt die Sterne und zählt sie für jedes Bild neu. Die Gesten und das Lasso sind m-charts.',
+  'Draw around stars, and their number follows you.': 'Zeichne um Sterne herum, ihre Anzahl folgt dir.',
+  'There is not enough memory for more than {$count :number} stars.': 'Für mehr als {$count :number} Sterne reicht der Speicher nicht.',
+  'This experiment needs WebGPU, which this browser does not offer with this graphics card. Up to 25 million stars also work without it.':
+    'Dieses Experiment braucht WebGPU, und das bietet dieser Browser mit dieser Grafikkarte nicht. Bis zu 25 Millionen Sterne gehen auch ohne.',
 
   'The memory of this browser is not enough for that.': 'Dafür reicht der Speicher dieses Browsers nicht.',
   'Something went wrong, and this experiment stopped.': 'Etwas ist schiefgegangen, das Experiment wurde beendet.',
@@ -122,7 +136,7 @@ export const getLabTexts = createTexts({
   'Copy result': 'Ergebnis kopieren',
   'Test again': 'Noch einmal testen',
   'Change the test': 'Test ändern',
-  'Go on to 250 million (at least {$gigabytes :number} GB of memory)': 'Weiter bis 250 Millionen (mindestens {$gigabytes :number} GB Speicher)',
+  'Go on to {$count} (at least {$gigabytes :number} GB of memory)': 'Weiter bis {$count} (mindestens {$gigabytes :number} GB Speicher)',
   'The test stopped because the page was hidden.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
   'The test stopped because the size of the chart or the screen changed.': 'Der Test wurde beendet, weil sich die Diagrammgröße oder die Bildschirmauflösung geändert hat.',
   'Some comparisons could not run, so the cause is unclear.': 'Manche Vergleiche liefen nicht, deshalb ist der Grund unklar.',
@@ -178,6 +192,7 @@ export const getLabTexts = createTexts({
   'The last rule took': 'Dauer der letzten Regel',
   'You decide how each row looks and what each gesture does. Move the slider and watch both the stars and the code.':
     'Du bestimmst, wie jede Zeile aussieht und was jede Geste tut. Schieb den Regler und beobachte die Sterne und den Code.',
+  '{$matches :number} stars match.': '{$matches :number} Sterne passen.',
   '{$matches :number} stars match. Done in {$time :number} ms.': '{$matches :number} Sterne passen. Fertig in {$time :number} ms.',
   'The code for this': 'Der Code dafür',
   'Copy the code': 'Code kopieren',

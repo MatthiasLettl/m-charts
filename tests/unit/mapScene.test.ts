@@ -1,27 +1,33 @@
 import assert from 'node:assert/strict';
 
-import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
-import { WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+import { createRowMask, rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { STROKE_WORDS, WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
-import { encodePositions, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { latToRowUnits, lonToUnits, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { findOutOfRangeRows } from '../../packages/m-charts/src/m-map/core/outOfRange.ts';
 import { PathDetail } from '../../packages/m-charts/src/m-map/core/pathDetail.ts';
-import { createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathSource } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
+import { PathLevels, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
+import { PathTable } from '../../packages/m-charts/src/m-map/core/pathTable.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
+import type { RowFlags } from '../../packages/m-charts/src/m-map/core/rowFlags.ts';
 import { MapScene, type MapPointPart, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows, selectMapRowsAsync } from '../../packages/m-charts/src/m-map/core/selection.ts';
-import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import { countSeries, resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCache.ts';
+import { isPointInPolygon } from '../../packages/m-charts/src/xy-plot/core/selection.ts';
 import type { XyColumns } from '../../packages/m-charts/src/xy-plot/core/types.ts';
 
 const near = (actual: number, expected: number, tolerance: number) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not close to ${expected}`);
 
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+
+const getFlag = (flags: RowFlags, position: number) => flags.readBlock(Math.floor(position / 64))[position >>> 5 & 1]! >>> (position & 31) & 1;
 
 // Enough rows for an order by position.
 const count = 120_000;
@@ -40,6 +46,12 @@ const isActive = (row: number, bits?: Uint32Array) => bits === undefined || (bit
 const createScene = (spec: MapPlotSpec, camera: MapCameraState, data = columns) => {
   const scene = new MapScene({ columns: data, spec: resolveMapSpec(spec) }, camera);
   scene.resize(800, 600, 2);
+  // The number of strokes must not depend on the speed of this computer.
+  const getStrokeRoom = Reflect.get(scene, 'getStrokeRoom') as (state: object, visible: unknown) => unknown;
+  Reflect.set(scene, 'getStrokeRoom', (state: object, visible: unknown) => {
+    Reflect.set(scene, 'strokePointMs', 1.5e-5);
+    return getStrokeRoom.call(scene, { ...state, looks: { pointMs: 0 } }, visible);
+  });
   return scene;
 };
 const cameras: Record<string, MapCameraState> = {
@@ -84,6 +96,40 @@ for (const [name, camera] of Object.entries(cameras)) {
     assert.ok(steps.some((share) => isInside(x + (end.x - x) * share, y + (end.y - y) * share)), `${name} row ${row} touches`);
   }
   assert.ok(touched.length > expected.length, `${name} finds more strokes than starts`);
+}
+
+// Many points are tested at once, also on both sides of the antimeridian.
+{
+  const total = 200_003;
+  const [x, lat] = [new Float64Array(total), new Float32Array(total)];
+  const spread = (value: number) => value - Math.floor(value);
+  for (let row = 0; row < total; row += 1) [x[row], lat[row]] = [spread(row * 0.6180339) * 360 - 180, spread(row * 0.7548776) * 120 - 60];
+  const data = { ids: [], x, y: { lat } };
+  const scene = createScene(points, { viewport: { center: { x: 180, y: 0 }, zoom: 1 } }, data);
+  scene.finishOrders();
+  const positions = encodePositions(x, lat);
+  for (const [middle, reach] of [[10, 60], [170, 100], [-179, 30], [0, 190]] as const) {
+    const outline = Array.from({ length: 180 }, (_, corner) => {
+      const angle = corner / 90 * Math.PI;
+      const radius = 1 + 0.4 * Math.sin(7 * angle);
+      return { x: middle + reach * radius * Math.cos(angle), y: 40 * radius * Math.sin(angle) };
+    });
+    const longitudes = outline.map((point) => point.x);
+    const [originX, originY] = [Math.floor(lonToUnits((Math.min(...longitudes) + Math.max(...longitudes)) / 2)), Math.floor(latToRowUnits(outline[0]!.y))];
+    const corners = outline.map((point) => ({ x: Math.floor(lonToUnits(point.x)) - originX, y: Math.floor(latToRowUnits(point.y)) - originY }));
+    const expected = Array.from({ length: total }, (_, row) => row).filter((row) => [-1, 0, 1].some((copy) =>
+      isPointInPolygon({ x: ((positions.x[row]! - originX) | 0) + copy * 2 ** 32, y: positions.y[row]! - originY }, corners)));
+    assert.ok(expected.length > 5_000);
+    const selected = createRowMask(Uint32Array.from(expected), total);
+    assert.deepEqual(selectMapRows(scene, data, { kind: 'ground', points: outline }), selected);
+    // Highlights only look for rows where the shape was, unless there are others.
+    const { order } = scene.getLayers()[0]!;
+    for (const rows of [selected.map((word, index) => (index % 3 === 0 ? 0 : word)), selected.map((word, index) => (index === 7 ? 0xffff_ffff : word))]) {
+      const { flags } = order.getDrawn([null], 0, 0, Infinity, { isAtRest: true, mask: rows });
+      const wrong = order.order.findIndex((row, position) => getFlag(flags!, position) !== (rows[row >>> 5]! >>> (row & 31) & 1));
+      assert.equal(wrong, -1);
+    }
+  }
 }
 
 // Filters hide rows, but a selection still finds the hidden ones for a linked view.
@@ -192,9 +238,10 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
     { angleKey: 'heading', length: 900, type: 'ray', yKey: 'lat' }, { endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' },
   ] as const) {
     const readStrokes = (from: MapScene) => {
-      const { count: total, points: { data } } = from.getFrame(false).parts[0] as MapStrokePart;
-      assert.ok(total > 1000);
-      return Array.from({ length: total / 2 }, (_, index) => data.slice(index * 12, index * 12 + 12).join()).sort();
+      const found = (from.getFrame(false).parts as readonly MapStrokePart[]).flatMap(({ count: total, points: { data } }) =>
+        Array.from({ length: total / 2 }, (_, index) => data.slice(index * 12, index * 12 + 12).join()));
+      assert.ok(found.length > 1000);
+      return found.sort();
     };
     // Every row is in view, since the rows around a view depend on their order.
     const far: MapCameraState = { viewport: { center: { x: 11.5, y: 48.1 }, zoom: 9 } };
@@ -213,7 +260,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   }
 }
 
-// Long routes on a globe have many points. Fewer of them stay below the limits of a GPU.
+// Long routes on a globe have many points. A frame has a sample of them, and the steps of an image have all.
 {
   const total = 400_000;
   const data: MapColumns = {
@@ -222,15 +269,59 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   };
   const camera: MapCameraState = { projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 3 } };
   const scene = createScene({ layers: [{ endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] }, camera, data);
-  const { count: used, weight } = scene.getFrame(false).parts[0] as MapStrokePart;
-  assert.ok(used > 2_000_000 && used <= 4_000_000 && weight > 1, `${used} ${weight}`);
+  scene.finishOrders();
+  const { all, count: used, weight } = scene.getFrame(false).parts[0] as MapStrokePart;
+  assert.ok(used > 10_000 && used <= 1_000_000 && weight > 1, `${used} ${weight}`);
+  const starts = new Set<number>();
+  let [largest, strokes] = [0, 0];
+  for (const { count: size, points: { data } } of all!(() => 200_000)) {
+    largest = Math.max(largest, size);
+    for (let index = 0; index < size; index += 1) {
+      if (index > 0 && data[index * 6 - 3] !== 0) continue;
+      starts.add(data[index * 6 + 1]!);
+      strokes += 1;
+    }
+  }
+  assert.ok(largest > 200_000 && largest < 201_000, `${largest}`);
+  assert.deepEqual([strokes, starts.size], [total, total]);
   // Also the outlines of selected ones.
-  scene.update({ selectedSourceIndices: Uint32Array.from({ length: 240_000 }, (_, row) => row) });
+  scene.update({ selectedRows: Uint32Array.from({ length: 240_000 }, (_, row) => row) });
   const sizes = scene.getFrame(false).parts.map((part) => (part as MapStrokePart).count);
-  assert.ok(sizes.length === 3 && sizes.every((size) => size > 1_000_000 && size <= 4_000_000), sizes.join());
+  assert.ok(sizes.length === 3 && sizes.slice(1).every((size) => size > 1_000_000 && size <= 4_000_000), sizes.join());
 }
 
-// Paths that no scale makes short enough lose ways everywhere, not only at the end of the table.
+// The image with all strokes has the colors that the frame before it has.
+{
+  const total = 1_200_000;
+  const series = Uint16Array.from({ length: total }, (_, row) => row % 40);
+  const data = {
+    ids: [], series, x: Float64Array.from({ length: total }, (_, row) => (row % 40) * 4 - 80 + Math.sin(row / 900)),
+    y: { lat: Float64Array.from({ length: total }, (_, row) => row / total * 120 - 60) },
+  };
+  const paint = (color: number): MapColumns => {
+    const columns: MapColumns = { ...data, color: new Uint32Array(total).fill(color), colorFormat: 'rgba32' };
+    boundColumns.add(columns as unknown as XyColumns);
+    return columns;
+  };
+  for (const layer of [{ type: 'line', yKey: 'lat' }, { endXKey: 'lat', endYKey: 'lat', type: 'segment', yKey: 'lat' }] as const) {
+    const scene = createScene({ layers: [layer] }, { viewport: { center: { x: 0, y: 0 }, zoom: 4 } }, paint(0x1122_33ff));
+    scene.useSoftware();
+    scene.finishOrders();
+    scene.getFrame(false);
+    scene.update({ columns: paint(0x4455_66ff) });
+    const [{ all, count: size, points: { data: words } }] = scene.getFrame(false).parts as readonly [MapStrokePart];
+    assert.ok(size > 0 && size < 100_000, `${size}`);
+    assert.equal(words[2]! & 0xff_ffff, 0x66_5544);
+    let steps = 0;
+    for (const { points } of all!(() => 50_000)) {
+      steps += 1;
+      for (let at = 2; at < points.length; at += 6) if ((points.data[at]! & 0xff_ffff) !== 0x66_5544) assert.fail(`${layer.type} ${at}`);
+    }
+    assert.ok(steps > 3);
+  }
+}
+
+// Paths that no scale makes short enough only lose hidden ways, wherever they are in the table.
 {
   const total = 8_500_000;
   const data: MapColumns = {
@@ -239,9 +330,11 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   };
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 9 } }, data);
   scene.setCamera({ viewport: { center: { x: 10, y: 0 }, zoom: 5 } });
+  scene.finishOrders();
   const part = scene.getFrame(false).parts[0] as MapStrokePart;
-  assert.ok(part.count > 1_000_000 && part.count <= 4_000_000, `${part.count}`);
-  assert.ok(unitsToLon(part.points.data[(part.count - 1) * 6]!) > 19.99);
+  const places = new Set(Array.from({ length: part.count }, (_, index) => Math.round(unitsToLon(part.points.data[index * 6]!))));
+  assert.ok(part.count < 1000, `${part.count}`);
+  assert.deepEqual([...places].sort((left, right) => left - right), [-1, 1, 20, 21]);
 }
 
 // A selection keeps the view that it started with. A rectangle around a globe has no outline on the ground.
@@ -256,6 +349,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [1]);
 }
 
+
 // A sample does not follow patterns of the table: a filter of every second row, and a path that goes back and forth.
 {
   const total = 7_000_000;
@@ -267,9 +361,10 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   }
   const activeMask = new Uint32Array(Math.ceil(total / 32)).fill(0xaaaa_aaaa);
   const scene = createScene(points, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ...places, activeMask, ids: [] });
-  // The first image is a sample of the table, and the order follows in small steps.
+  // The first image is a sample of the table, until there is one of all rows. The order follows in small steps.
   const draft = scene.getFrame(false).parts[0] as MapPointPart;
-  assert.ok(scene.isCoarse && draft.flags === null && draft.weight === 4 && draft.runs[1] === total / 8, `${draft.runs}`);
+  assert.ok(draft.flags === null && draft.weight === 4 && draft.runs[1] === total / 8, `${draft.runs}`);
+  assert.ok(!scene.isCoarse && draft.allRuns !== null && draft.source!.table!.mask === activeMask);
   while (!scene.prepareOrders(5));
   // The copies of the world next to this one only show a part of the rows.
   const { allRuns, flags, runs, weight } = (scene.getFrame(false).parts as readonly MapPointPart[]).find(({ copy }) => copy === 0)!;
@@ -277,7 +372,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   const countVisible = (positions: readonly number[]) => {
     let visible = 0;
     for (let index = 0; index < positions.length; index += 2) {
-      for (let at = positions[index]!; at < positions[index]! + positions[index + 1]!; at += 1) visible += flags!.data[at >>> 5]! >>> (at & 31) & 1;
+      for (let at = positions[index]!; at < positions[index]! + positions[index + 1]!; at += 1) visible += getFlag(flags!, at);
     }
     return visible;
   };
@@ -286,82 +381,80 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   // An image of all rows takes its place.
   assert.equal(countVisible(allRuns!), total / 2);
 }
-for (const pitch of [0, 80]) {
-  const total = 5_000_000;
-  const data: MapColumns = {
-    ids: [], x: Float64Array.from({ length: total }, (_, row) => row % 2 * 2 - 1), y: { lat: new Float64Array(total).fill(0.5) },
-  };
-  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 6 } }, data);
-  const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
-  let ways = 0;
-  for (let index = 1; index < count; index += 1) ways += Number(words[index * 6] !== words[index * 6 - 6]);
-  assert.ok(count <= 4_000_000 && ways > count / 4, `${pitch} ${count} ${ways}`);
-}
-
-// A sample of a path only has ways that exist, also in the outlines of its selected rows.
+// Millions of strokes on top of each other: the ones that others hide are missing, also in the outlines of selected rows.
 for (const pitch of [0, 80]) {
   const total = 5_000_000;
   const data: MapColumns = {
     ids: [], x: Float64Array.from({ length: total }, (_, row) => ((row + 1) % 4 < 2 ? -1 : 1)),
     y: { lat: Float64Array.from({ length: total }, (_, row) => (row % 4 < 2 ? -1 : 1)) },
   };
-  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 6 } }, data);
-  scene.update({ selectedSourceIndices: Uint32Array.from({ length: total }, (_, row) => row) });
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 4 } }, data);
+  scene.update({ selectedRows: Uint32Array.from({ length: total }, (_, row) => row) });
+  scene.finishOrders();
   const { parts } = scene.getFrame(false);
-  assert.equal(parts.length % 3, 0);
+  assert.ok(!scene.isCoarse && parts.length % 3 === 0);
   // The renderer repeats the same parts for other copies of the world.
   for (const { count, points: { data: words } } of parts.slice(0, 2).concat(parts.slice(-1)) as readonly MapStrokePart[]) {
-    let ways = 0;
-    let diagonals = 0;
+    const ways = new Map<string, number>();
     for (let at = 6; at < count * 6; at += 6) {
       if ((words[at - 3]! & 0x1fff) === 0) continue;
-      ways += 1;
-      diagonals += Number(words[at] !== words[at - 6] && words[at + 1] !== words[at - 5]);
+      const way = [words[at - 6], words[at - 5], words[at], words[at + 1]].join();
+      ways.set(way, (ways.get(way) ?? 0) + 1);
     }
-    assert.ok(count <= 4_000_000 && ways > 1_000_000 && diagonals === 0, `${pitch} ${count} ${ways} ${diagonals}`);
+    // The four sides of a square, each of them more than once.
+    assert.equal(ways.size, 4);
+    assert.ok([...ways.values()].every((times) => times > 1 && times < 100), `${pitch} ${[...ways.values()].join()}`);
   }
 }
 
-// Up to the horizon, a sample has the same share of close and distant paths, and there is none when all of them have room.
-for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const) {
-  const x = new Float64Array((close + distant) * 3).fill(NaN);
-  const lat = new Float64Array(x.length);
-  for (let path = 0; path < close + distant; path += 1) {
-    const width = path < close ? 0.01 : 10;
-    x[path * 3] = 8.6 - width;
-    x[path * 3 + 1] = 8.6 + width;
-    lat.fill(path < close ? 0 : 45, path * 3, path * 3 + 3);
-  }
-  const look = (zoom: number): MapCameraState => ({ viewport: { center: { x: 8.6, y: 0 }, pitch: 80, zoom } });
-  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, look(12), { ids: [], x, y: { lat } });
-  const countWays = (isPreview: boolean) => {
-    const { count, points: { data: words } } = scene.getFrame(isPreview).parts[0] as MapStrokePart;
-    let ways = 0;
-    for (let index = 1; index < count; index += 1) {
-      ways += Number((words[index * 6 - 3]! & 0x1fff) !== 0 && Math.abs(unitsToLon(words[index * 6]!) - unitsToLon(words[index * 6 - 6]!)) < 1);
-    }
-    return ways;
+// A gesture has fewer strokes, chosen for the size of a pixel at its start. The view after it is the same as one without a gesture.
+for (const rowCount of [600_000, 1_500_000]) {
+  const x = Float64Array.from({ length: rowCount }, (_, row) => row / rowCount * 100);
+  const y = Float64Array.from(x, (value) => 50 + 25 * Math.sin(value / 9) + random() * 15);
+  const table: MapColumns = { ids: [], x, y: { y } };
+  const at = (zoom: number, longitude = 50): MapCameraState => ({ viewport: { center: { x: longitude, y: 50 }, zoom } });
+  const spec: MapPlotSpec = { layers: [{ type: 'line', yKey: 'y' }] };
+  const rest = (scene: MapScene) => {
+    scene.getFrame(false);
+    scene.finishOrders();
+    const parts = scene.getFrame(false).parts as readonly MapStrokePart[];
+    assert.ok(!scene.isCoarse);
+    const read = ({ count: length, points: { data } }: MapStrokePart) => (data as Uint32Array).slice(0, length * STROKE_WORDS);
+    // The strokes in front stay until the image with all of them is ready.
+    return parts.flatMap((part) => (part.all === null ? [read(part)] : Array.from(part.all(() => Infinity), read)));
   };
-  countWays(false);
-  while (scene.prepareLevel(1000));
-  assert.equal(countWays(false), close);
-  scene.setCamera(look(13));
-  const moving = countWays(true);
-  assert.ok(moving > close / 4, `${moving}`);
-  assert.equal(countWays(false), close);
+  const create = (zoom: number, longitude?: number) => {
+    const scene = createScene(spec, at(zoom, longitude), table);
+    scene.resize(800, 400, 1);
+    return scene;
+  };
+  for (const [from, zoom, longitude] of [[0.8, 1.2, 50], [1.7, 1.3, 50], [1.3, 1.3, 45]] as const) {
+    const scene = create(from);
+    // A computer that has time for everything within a frame.
+    const { now } = performance;
+    performance.now = () => 0;
+    for (let frame = 0; frame < 20; frame += 1) {
+      scene.setCamera(at(from + (zoom - from) * frame / 19, longitude));
+      scene.getFrame(true);
+    }
+    performance.now = now;
+    const [own, expected] = [rest(scene), rest(create(zoom, longitude))];
+    assert.ok(own.length === expected.length && own.every((words, part) => Buffer.from(words.buffer).equals(Buffer.from(expected[part]!.buffer))), `${rowCount} rows at zoom ${zoom}`);
+  }
 }
 
-// Long ways of a sample still follow a globe. Both ends of these are on its back.
+// Long ways follow a globe. Both ends of these are on its back.
 {
-  const total = 3_000_000;
+  const total = 1_200_000;
   const data: MapColumns = { ids: [], x: Float64Array.from({ length: total }, (_, row) => (row % 2 === 0 ? -80 : 80)), y: { lat: new Float64Array(total) } };
   const scene = createScene(
     { layers: [{ type: 'line', yKey: 'lat' }] }, { projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 1.5 } }, data,
   );
+  scene.finishOrders();
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let middle = 0;
   for (let index = 0; index < count; index += 1) middle += Number(Math.abs(unitsToLon(words[index * 6]!)) < 40);
-  assert.ok(count <= 4_000_000 && middle > count / 4, `${count} ${middle}`);
+  assert.ok(count < 10_000 && middle > count / 4, `${count} ${middle}`);
 }
 
 // Paths in any order of the table: a small view has room for all of its ways.
@@ -377,6 +470,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
     expected += Number(Math.abs(x[row]!) < 4 && Math.abs(lat[row]!) < 4);
   }
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 6 } }, { ids: [], x, y: { lat } });
+  scene.finishOrders();
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let ways = 0;
   for (let index = 0; index < count; index += 1) {
@@ -389,11 +483,11 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
 {
   const data: MapColumns = { activeMask: Uint32Array.of(0b101), ids: [], x: Float64Array.of(1, 2, 3), y: { lat: Float64Array.of(0, 0, 0) } };
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 2, y: 0 }, zoom: 5 } }, data);
-  scene.update({ hoverSourceIndex: 0, selectedSourceIndices: Uint32Array.of(2) });
+  scene.update({ hoverSourceIndex: 0, selectedRows: Uint32Array.of(2) });
   assert.equal(scene.getFrame(false).parts.length, 5);
 }
 
-// Many short paths stay strokes. Larger squares would make dots of them.
+// Many short paths stay strokes.
 {
   const paths = 600_000;
   const x = new Float64Array(paths * 3).fill(NaN);
@@ -404,10 +498,11 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
     lat.fill(Math.floor(path / 1000) / 5 - 60, path * 3, path * 3 + 3);
   }
   const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ids: [], x, y: { lat } });
+  scene.finishOrders();
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let ways = 0;
   for (let index = 1; index < count; index += 1) ways += Number((words[index * 6 - 3]! & 0x1fff) !== 0 && words[index * 6] !== words[index * 6 - 6]);
-  assert.equal(ways, paths);
+  assert.ok(ways > paths / 4 && ways >= count / 2, `${ways} of ${count}`);
 }
 
 // The outlines of a large selection follow a change to a globe.
@@ -419,7 +514,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   };
   const view = { center: { x: 0, y: 0 }, zoom: 3 };
   const scene = createScene({ layers: [{ endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] }, { viewport: view }, data);
-  scene.update({ selectedSourceIndices: Uint32Array.from({ length: total }, (_, row) => row) });
+  scene.update({ selectedRows: Uint32Array.from({ length: total }, (_, row) => row) });
   const before = (scene.getFrame(false).parts[1] as MapStrokePart).count;
   scene.setCamera({ projection: 'globe', viewport: view });
   assert.ok((scene.getFrame(false).parts[1] as MapStrokePart).count > before * 4);
@@ -554,7 +649,13 @@ for (const type of ['point', 'line'] as const) {
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [0]);
 }
 
-// A scale of the paths has the same rows, whether it is prepared at once or in parts.
+function createPathTable(x: Uint32Array, y: Uint32Array, series?: Uint8Array, seriesCount = 1, altitude?: Float64Array): PathTable {
+  const table = new PathTable({ altitude, points: new PointOrder({ count: x.length, valid: null, x, y }), series, seriesCount });
+  table.finish();
+  return table;
+}
+
+// A scale of the paths has the rows that a plain loop finds.
 {
   const rowCount = 40_000;
   const paths = 37;
@@ -569,10 +670,9 @@ for (const type of ['point', 'line'] as const) {
   }
   const hidden = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => ~(1 << Math.floor(random() * 32)));
   for (const mask of [undefined, hidden]) for (const connectGaps of [false, true]) {
-    const source: PathSource = {
-      connectGaps, mask, paths: createPathRows(series, paths, rowCount), positions: { count: rowCount, valid: null, x, y } as PathSource['positions'], series,
-    };
-    const sizes = new PathSample(source).countRows(null, 0, 0);
+    const table = createPathTable(x, y, series, paths);
+    const levels = new PathLevels(table, mask, connectGaps);
+    const sizes = levels.getSizes();
     for (const shift of [0, 20, 22, 24]) {
       const expected: number[] = [];
       for (let path = 0; path < paths; path += 1) {
@@ -596,14 +696,13 @@ for (const type of ['point', 'line'] as const) {
           last = row;
         }
       }
-      const whole = new PathLevelBuilder(source, shift).run()!;
+      const whole = new PathLevels(table, mask, connectGaps).get(shift);
       assert.deepEqual([...whole.rows], expected);
-      const builder = new PathLevelBuilder(source, shift);
-      let level = builder.run(4096);
-      for (; level === null; level = builder.run(4096));
-      assert.deepEqual(level, whole);
+      // A coarser scale can come from a finer one.
+      assert.deepEqual(levels.get(shift), whole);
       for (let index = 0; index < whole.count; index += 1) {
         const row = whole.rows[index]! % STROKE_START;
+        assert.ok(whole.x[index] === x[row] && whole.y[index] === y[row]);
         const at = (index >>> 6) * 4;
         assert.ok(whole.blocks[at]! <= x[row]! && whole.blocks[at + 1]! >= x[row]! && whole.blocks[at + 2]! <= y[row]! && whole.blocks[at + 3]! >= y[row]!);
       }
@@ -623,41 +722,32 @@ for (const type of ['point', 'line'] as const) {
     x[row] = px += random2() * 2 ** 18 + 2 ** 13;
     y[row] = py += random2() * 2 ** 18 - 2 ** 13;
   }
-  const source: PathSource = {
-    connectGaps: false, mask: undefined, paths: createPathRows(undefined, 1, rowCount),
-    positions: { count: rowCount, valid: null, x, y } as PathSource['positions'], series: undefined,
-  };
-  const levels = [24, 22, 20, 18, 16, 0].map((shift) => new PathLevelBuilder(source, shift).run()!);
+  const table = createPathTable(x, y);
+  const levels = [24, 22, 20, 18, 16, 0].map((shift) => new PathLevels(table, undefined, false).get(shift));
   const camera = new MapCamera({ viewport: { bearing: 45, center: { x: unitsToLon(x[0]!), y: unitsToLat(y[0]!) }, pitch: 80, zoom: 11 } }, 800, 600);
-  const detail = new PathDetail(camera, 1, 1);
+  const detail = new PathDetail(camera, 1);
   const drawn: number[] = [];
-  assert.ok(detail.visit(levels, source.positions, undefined, { depth: 0, size: 1 }, (row) => drawn.push(row) > 0));
-  assert.deepEqual(drawn, [...new Set(drawn)].sort((left, right) => left - right));
-  assert.deepEqual(drawn.slice(0, 50), Array.from({ length: 50 }, (_, row) => row));
-  // The last rows are in the same large square.
-  assert.ok(drawn.at(-1)! > rowCount * 0.9);
-  assert.ok(drawn.length < rowCount * 0.85, `${drawn.length} rows`);
-  assert.ok(detail.suits(camera, 1));
-  // A sample of a filtered path has only its own rows.
-  const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => Math.floor(random() * 2 ** 32));
-  const filtered = [26, 24, 22, 20, 18, 0].map((shift) => new PathLevelBuilder({ ...source, mask }, shift).run()!);
-  const wide = new PathDetail(camera, 1, 8);
-  for (const size of [1, 2, 3, 7]) {
-    let last = false;
-    assert.ok(wide.visit(filtered, source.positions, mask, { depth: 0, size }, (row, hasNext) => {
-      assert.ok(isActive(row, mask), `row ${row} in a sample of ${size}`);
-      last = hasNext;
-      return true;
-    }));
-    assert.equal(last, false);
+  const [coarsest] = levels as [PathLevel];
+  // In pieces, a row at the end of one also starts the next one.
+  for (let from = 0; from < coarsest.count; from += 10) {
+    let isWay = false;
+    detail.visit(levels, from, Math.min(coarsest.count, from + 10), (row, _x, _y, hasNext) => {
+      drawn.push(row);
+      isWay = hasNext;
+    });
+    assert.equal(isWay, false);
   }
-  const turned = new MapCamera({ viewport: { ...camera.viewport, bearing: 80 } }, 800, 600);
-  assert.ok(!detail.suits(turned, 1));
+  const rows = [...new Set(drawn)];
+  assert.deepEqual(rows, [...rows].sort((left, right) => left - right));
+  assert.deepEqual(rows.slice(0, 50), Array.from({ length: 50 }, (_, row) => row));
+  // The last rows are in the same large square.
+  assert.ok(rows.at(-1)! > rowCount * 0.9);
+  assert.ok(rows.length < rowCount * 0.85, `${rows.length} rows`);
   // To the east, the west of the world is only in view on its next copy.
-  const toEast = new PathDetail(new MapCamera({ viewport: { bearing: 70, center: { x: 8, y: 48 }, pitch: 75, zoom: 4 } }, 1074, 817), 1, 1);
+  const toEast = new PathDetail(new MapCamera({ viewport: { bearing: 70, center: { x: 8, y: 48 }, pitch: 75, zoom: 4 } }, 1074, 817), 1);
   const getSquare = (degrees: number) => toEast.getSquare(degrees / 360 * 2 ** 32, -(2 ** 28), 0);
   assert.ok(getSquare(10) > 0 && getSquare(-150) > getSquare(170));
-  const toNorth = new PathDetail(new MapCamera({ viewport: { center: { x: 8, y: 48 }, pitch: 60, zoom: 8 } }, 400, 800), 1, 1);
+  const toNorth = new PathDetail(new MapCamera({ viewport: { center: { x: 8, y: 48 }, pitch: 60, zoom: 8 } }, 400, 800), 1);
   assert.equal(toNorth.getSquare(-(2 ** 31), 0, 0), -1);
 }
 
@@ -766,4 +856,22 @@ for (const type of ['point', 'line'] as const) {
   const { x, y } = scene.camera.projectPosition({ x: 180, y: 60 });
   const hover = lookupMapRow(scene, data, { source: 'shift-hover', x, y })!;
   assert.deepEqual([hover.sourcePointIndex, hover.stackCount, hover.candidateCount], [0, 1, 1]);
+}
+
+// The series of a table are counted once, and columns that an app fills again every time.
+{
+  const codes = [Uint8Array, Uint16Array, Uint32Array].map((Type) => Type.from({ length: count }, (_, row) => row === 99_999 ? 200 : row % 7));
+  for (const series of [...codes, Array.from(codes[0]!)]) {
+    assert.equal(countSeries({ ...columns, series }), 201);
+    assert.equal(countSeries({ ...columns, series }, 5, 100_000), 7);
+    assert.equal(countSeries({ ...columns, series }, 9, 100_000), 9);
+  }
+  const series = Uint32Array.from({ length: count }, (_, row) => row % 7);
+  const bound: MapColumns = { ...columns, series };
+  boundColumns.add(bound as unknown as XyColumns);
+  assert.equal(countSeries(bound), 7);
+  series[5] = 11;
+  assert.equal(countSeries({ ...columns, series }), 12);
+  assert.equal(countSeries(bound), 7);
+  assert.throws(() => countSeries({ ...columns, series: Uint32Array.from(series, (code, row) => row === 9 ? 65_536 : code) }), /below 65536, found 65536/);
 }

@@ -1,5 +1,7 @@
+import { getRowMaskIndices, setRowMaskCount } from '../../client-data-view/core/rowMask.js';
 import type { ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
-import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { MarkedRows } from '../../m-parallel/core/markedRows.js';
+import { GpuCalculation } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { ParallelGpuHoverOverlay } from './gpuHoverOverlay.js';
 import type { ParallelGpuPage } from './gpuPages.js';
 import { PARALLEL_WEBGPU_HOVER_SHADER } from './shaders.js';
@@ -10,7 +12,7 @@ const OVERLAY_ROWS = 4_096;
 
 interface HoverScratch {
   bindings: {
-    bindGroup: GPUBindGroup; overlayKeys?: GPUBuffer; pipeline: GPUComputePipeline;
+    bindGroup: GPUBindGroup; mask: GPUBuffer | null; overlayKeys?: GPUBuffer; pipeline: GPUComputePipeline;
     sourceBindGroup?: GPUBindGroup; values: GPUBuffer;
   }[];
   groups: GPUBuffer;
@@ -24,8 +26,8 @@ export interface ParallelGpuHit {
   distancePx: number;
   /** Version of the overlay that already shows these rows, if any. */
   preparedVersion?: number;
+  rows: MarkedRows;
   sourceIndex: number;
-  sourceIndices: Uint32Array;
 }
 
 /** Finds rows under the pointer among the rows in graphics memory. */
@@ -45,6 +47,7 @@ export class ParallelGpuInspection {
     this.hoverLayout = device.createBindGroupLayout({
       entries: [
         entry(0, 'read-only-storage'), entry(1, 'read-only-storage'), entry(2, 'uniform'), entry(3, 'storage'), entry(4, 'storage'),
+        entry(8, 'read-only-storage'),
       ],
       label: 'parallel hover bindings',
     });
@@ -54,9 +57,9 @@ export class ParallelGpuInspection {
     this.sourcePipeline = device.createComputePipeline({ compute: { entryPoint: 'findSource', module }, label: 'parallel hover source', layout });
   }
 
-  /** The nearest row and all rows within the radius of the query. */
+  /** The nearest row and all rows within the radius of the query. `mask` has a bit for each visible row, or is null if all are. */
   async find(
-    pages: readonly ParallelGpuPage[], recordCount: number, axisCount: number, query: ParallelInspectionQuery,
+    pages: readonly ParallelGpuPage[], mask: GPUBuffer | null, recordCount: number, axisCount: number, query: ParallelInspectionQuery,
     pairRange: { count: number; start: number }, canvas: { height: number; width: number },
   ): Promise<ParallelGpuHit | null> {
     if (pairRange.count === 0 || pages.length === 0) return null;
@@ -68,6 +71,7 @@ export class ParallelGpuInspection {
     const uniformBytes = pages.length * uniformStride;
     const scratch = this.takeScratch(groupCount * 16, resultBytes, uniformBytes);
     const { bindings, groups, read, result, uniformData, uniforms } = scratch;
+    let isUsable = false;
     try {
       const encoder = device.createCommandEncoder({ label: 'parallel hover lookup and projection' });
       const overlay = recordCount >= OVERLAY_ROWS ? this.overlay ??= new ParallelGpuHoverOverlay(device, this.format) : null;
@@ -83,23 +87,24 @@ export class ParallelGpuInspection {
         floats.set([query.axisPosition, query.normalizedValue, query.plotWidthPx, query.plotHeightPx], 4);
         integers.set([pairRange.count, groupOffset, groupCount], 8);
         floats[11] = query.maxDistancePx * query.maxDistancePx;
-        integers[12] = prepared?.resolution ?? 0;
+        integers.set([prepared?.resolution ?? 0, page.rowStep, page.columnStep, mask === null ? 0 : 1], 12);
         groupOffset += Math.ceil(page.count / 256);
         const cached = bindings[index];
-        if (cached?.values === page.values && cached.pipeline === pipeline && cached.overlayKeys === overlayKeys) return;
+        if (cached?.values === page.values && cached.mask === mask && cached.pipeline === pipeline && cached.overlayKeys === overlayKeys) return;
         const entries: GPUBindGroupEntry[] = [
           { binding: 0, resource: { buffer: page.values } },
           { binding: 1, resource: { buffer: this.axes } },
           { binding: 2, resource: { buffer: uniforms, offset, size: HOVER_UNIFORM_BYTES } },
           { binding: 3, resource: { buffer: result } },
           { binding: 4, resource: { buffer: groups } },
+          { binding: 8, resource: { buffer: mask ?? this.axes } },
         ];
         bindings[index] = {
           bindGroup: device.createBindGroup({
             entries: [...entries, ...(prepared?.entries ?? [])],
             layout: overlay?.pickingPipeline.getBindGroupLayout(0) ?? this.hoverLayout,
           }),
-          overlayKeys, pipeline, values: page.values,
+          mask, overlayKeys, pipeline, values: page.values,
           ...(index === 0 ? { sourceBindGroup: device.createBindGroup({ entries, layout: this.hoverLayout }) } : {}),
         };
       });
@@ -118,39 +123,36 @@ export class ParallelGpuInspection {
       pass.dispatchWorkgroups(1);
       pass.end();
       encoder.copyBufferToBuffer(result, 0, read, 0, resultBytes);
-      device.queue.submit([encoder.finish()]);
-      await promptGpuSignal(device.queue, read.mapAsync(GPUMapMode.READ, 0, resultBytes));
+      const calculation = new GpuCalculation(device);
+      calculation.submit(encoder);
+      const mapped = await calculation.read(read, resultBytes);
+      isUsable = true;
       // Submitted work cannot be revoked. Skip reading the rows when the
       // pointer or the view has moved on.
       if (this.disposed || query.isCurrent?.() === false) return null;
-      const mapped = read.getMappedRange(0, resultBytes);
       const words = new Uint32Array(mapped);
       const distancePx = Math.sqrt(new Float32Array(mapped, 0, 1)[0]!);
       const sourceIndex = words[1]!;
       if (sourceIndex >= recordCount || distancePx > query.maxDistancePx) return null;
-      const sourceIndices = new Uint32Array(words[2]!);
-      expandHoverMask(words, sourceIndices);
-      return { distancePx, preparedVersion: prepared?.version, sourceIndex, sourceIndices };
+      const matches = setRowMaskCount(words.slice(4), words[2]!);
+      return { distancePx, preparedVersion: prepared?.version, rows: new MarkedRows(words[2]!, () => getRowMaskIndices(matches), matches), sourceIndex };
     } finally {
       read.unmap();
-      if (this.disposed || this.scratch !== undefined) destroyScratch(scratch);
+      if (!isUsable || this.disposed || this.scratch !== undefined) destroyScratch(scratch);
       else this.scratch = scratch;
     }
   }
 
   /** Draws rows that `find` has returned on another canvas. */
   drawGroup(
-    canvas: HTMLCanvasElement, pages: readonly ParallelGpuPage[], recordCount: number, axisCount: number,
-    sourceIndices: Uint32Array, preparedVersion: number | undefined, color: readonly number[],
+    canvas: HTMLCanvasElement, pages: readonly ParallelGpuPage[], mask: GPUBuffer | null, recordCount: number, axisCount: number,
+    rows: MarkedRows, preparedVersion: number | undefined, color: readonly number[],
   ): void {
     this.overlay ??= new ParallelGpuHoverOverlay(this.device, this.format);
     if (preparedVersion !== undefined && this.overlay.drawPrepared(canvas, preparedVersion, axisCount, color)) return;
     const membership = new Uint32Array(4 + Math.ceil(recordCount / 32));
-    for (let index = 0; index < sourceIndices.length; index++) {
-      const row = sourceIndices[index]!;
-      membership[4 + (row >>> 5)]! |= 1 << (row & 31);
-    }
-    this.overlay.draw(canvas, { axisBuffer: this.axes, axisCount, color, membership, pages });
+    membership.set(rows.mask!, 4);
+    this.overlay.draw(canvas, { axisBuffer: this.axes, axisCount, color, mask, membership, pages });
   }
 
   dispose(): void {
@@ -183,16 +185,4 @@ export class ParallelGpuInspection {
 
 function destroyScratch({ groups, read, result, uniforms }: HoverScratch): void {
   for (const buffer of [groups, read, result, uniforms]) buffer.destroy();
-}
-
-/** Lists the rows behind a header of four words, in order. */
-function expandHoverMask(result: Uint32Array, matches: Uint32Array): void {
-  let matchIndex = 0;
-  for (let word = 4; word < result.length; word++) {
-    let bits = result[word]!;
-    while (bits !== 0) {
-      matches[matchIndex++] = (word - 4) * 32 + 31 - Math.clz32(bits & -bits);
-      bits = (bits & (bits - 1)) >>> 0;
-    }
-  }
 }

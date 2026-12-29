@@ -1,4 +1,7 @@
-import { categoryDomain, type ChartColumns, type ExplorerTable, type TableColumn } from './explorerTable.ts';
+import { categoryDomain, type TableColumn } from './explorerTable.ts';
+import { createLazyIndexedArray } from './identity.ts';
+import { arctangent, CHUNK_ROWS, type COLUMN_TYPES, type ColumnType, cosine, createRandomFrom, type RowMaker, sine } from './rowMaker.ts';
+import type { SampleTable } from './sampleTables.ts';
 
 /** Name, longitude, latitude, share of the traffic, direction of the landings and meters above the sea. */
 export const AIRPORTS = [
@@ -33,8 +36,10 @@ export const AIRPORTS = [
 const EARTH_KM = 6371;
 const KM_PER_DEGREE = 111.195;
 const DEGREES = Math.PI / 180;
-const START_MS = Date.UTC(2026, 9, 1);
+export const FLIGHTS_START_MS = Date.UTC(2026, 9, 1);
 const ROWS_PER_FLIGHT = 500;
+/** What the numbers of the flights have room for. More rows are more positions per flight. */
+export const MAX_FLIGHTS = 65_535;
 const SLOW = 0.3;
 const RAMP_HOURS = 1 / 3;
 /** The last part of a flight leaves the direct way and lines up with the runway. */
@@ -47,6 +52,29 @@ const HOLDING_FLIGHTS = 3;
 const TURNING_FLIGHT = HOLDING_FLIGHTS;
 /** Changes from one position to the next that count as level. */
 const LEVEL_METERS = 5;
+/**
+ * Away from airports and poles, only a few positions of a flight are exact, this share of its way apart. The ones between
+ * follow a curve and are less than 500 meters and two degrees off, which makes the rows of a large table in a quarter of the time.
+ */
+const CURVE_SHARE = 0.015;
+const chooseCurve = (positions: number) => Math.min(16, Math.floor(CURVE_SHARE * positions));
+/** Flights take less time than this between an airport and the direct way. */
+const RUNWAY_HOURS = 0.25;
+const MAX_CURVE_LATITUDE = 75;
+/** Longer chunks reuse more of the exact positions. */
+const CURVES_PER_CHUNK = 4;
+
+export const MAX_ALTITUDE_METERS = 12_000;
+/** Heights are hard to see on a map of a continent. */
+export const RAISED_FACTOR = 10;
+/** From the ground to the highest flights. Clear on light and dark maps, and away from the yellow of a selection. */
+export const ALTITUDE_COLORS = [[13, 178, 166], [56, 120, 245], [139, 60, 230]] as const;
+const RAMP = Uint32Array.from({ length: 256 }, (_, index) => {
+  const place = index / 255 * (ALTITUDE_COLORS.length - 1);
+  const low = Math.min(ALTITUDE_COLORS.length - 2, Math.floor(place));
+  const channels = ALTITUDE_COLORS[low]!.map((value, channel) => Math.round(value + (ALTITUDE_COLORS[low + 1]![channel]! - value) * (place - low)));
+  return new Uint32Array(Uint8Array.of(...channels, 255).buffer)[0]!;
+});
 
 export interface Flight {
   readonly from: string;
@@ -58,266 +86,420 @@ export interface Flight {
 interface Plan {
   readonly climbKm: number;
   readonly cruiseMeters: number;
-  readonly distanceKm: number;
   readonly from: number;
-  readonly hold: boolean;
   readonly hours: number;
   readonly kmh: number;
   readonly phases: readonly [number, number, number];
   /** Kilometers to the side of the direct way. */
   readonly sideKm: number;
+  /** Share of the day, less the flight, at which it starts. */
+  readonly start: number;
   readonly to: number;
-  /** Where the flight turns back. */
-  readonly turnKm?: number;
+  /** Where the flight turns back, or 0. */
+  readonly turnKm: number;
 }
 
-export interface FlightRows {
+const FLIGHT_COLUMN_TYPES = {
+  altitude: 'f32',
+  /** In half the bytes, for tables with compact columns. */
+  altitudeMeters: 'u16',
+  /** By the altitude, as `rgba8`. */
+  color: 'u32',
+  heading: 'f32',
+  /** Since `FLIGHTS_START_MS`. */
+  hour: 'f32',
+  latitude: 'f32',
+  longitude: 'f32',
+  /** 0 climbs, 1 stays level, 2 descends. */
+  phase: 'u8',
+  /** The altitude times `RAISED_FACTOR`. */
+  raised: 'f32',
   /** Flight of each row. */
-  readonly series: Uint16Array;
-  readonly x: Float64Array;
-  readonly y: Readonly<Record<'altitude' | 'heading' | 'latitude' | 'speed' | 'time' | 'toLatitude' | 'toLongitude', Float32Array | Float64Array>>;
-}
+  series: 'u16',
+  speed: 'f32',
+  /** Only the first row of a flight has the place where it goes. */
+  toLatitude: 'f32',
+  toLongitude: 'f32',
+} as const satisfies Record<string, ColumnType>;
+type FlightColumn = keyof typeof FLIGHT_COLUMN_TYPES;
 
-function createRandom(): () => number {
-  let seed = 20_261;
-  return () => {
-    seed ^= seed << 13;
-    seed ^= seed >>> 17;
-    seed ^= seed << 5;
-    return (seed >>> 0) / 4_294_967_296;
-  };
+export interface FlightRequest {
+  readonly columns: readonly FlightColumn[];
+  readonly rows: number;
 }
+export type FlightRows = { readonly [Key in FlightColumn]?: InstanceType<(typeof COLUMN_TYPES)[(typeof FLIGHT_COLUMN_TYPES)[Key]]> };
 
 const toVector = (longitude: number, latitude: number): readonly [number, number, number] => {
-  const across = Math.cos(latitude * DEGREES);
-  return [across * Math.cos(longitude * DEGREES), across * Math.sin(longitude * DEGREES), Math.sin(latitude * DEGREES)];
+  const across = cosine(latitude * DEGREES);
+  return [across * cosine(longitude * DEGREES), across * sine(longitude * DEGREES), sine(latitude * DEGREES)];
 };
 const VECTORS = AIRPORTS.map(([, longitude, latitude]) => toVector(longitude, latitude));
-
-function measureKm(from: number, to: number): number {
-  const [a, b] = [VECTORS[from]!, VECTORS[to]!];
-  return Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * EARTH_KM;
-}
-
-/** Made-up flights of one day. The same number of rows always gives the same flights. */
-function createPlans(rows: number, random: () => number): readonly Plan[] {
-  const traffic = AIRPORTS.flatMap(([, , , share], airport) => Array.from({ length: share }, () => airport));
-  const pick = () => traffic[Math.floor(random() * traffic.length)]!;
-  const newYork = AIRPORTS.findIndex(([name]) => name === 'New York');
-  return Array.from({ length: Math.max(TURNING_FLIGHT + 1, Math.round(rows / ROWS_PER_FLIGHT)) }, (_, index): Plan => {
-    let [from, to, distanceKm] = [0, 0, 0];
-    // Most flights are short.
-    while (distanceKm < 450 || random() > Math.exp(-distanceKm / 5500)) {
-      from = pick();
-      to = index < HOLDING_FLIGHTS ? 0 : pick();
-      if (index === TURNING_FLIGHT) [from, to] = [0, newYork];
-      distanceKm = measureKm(from, to);
-      if (index === TURNING_FLIGHT) break;
-    }
-    const kmh = 780 + random() * 140;
-    const turnKm = index === TURNING_FLIGHT ? distanceKm * 0.55 : undefined;
-    const hold = index < HOLDING_FLIGHTS;
-    const flownKm = turnKm === undefined ? distanceKm : turnKm * 2;
-    return {
-      climbKm: 130 + random() * 60,
-      cruiseMeters: 9100 + Math.floor(random() * 10) * 305,
-      distanceKm, from, hold,
-      hours: flownKm / kmh + RAMP_HOURS * (1 - SLOW) + (hold ? HOLD_HOURS : 0),
-      kmh,
-      phases: [random() * 6.28, random() * 6.28, random() * 6.28],
-      sideKm: Math.min(170, distanceKm * 0.035) * (random() - 0.5) * 2,
-      to,
-      ...(turnKm === undefined ? {} : { turnKm }),
-    };
-  });
-}
-
-export const listFlights = (rows: number): readonly Flight[] => createPlans(rows, createRandom()).map(({ from, hold, to, turnKm }, index) => ({
-  from: AIRPORTS[from]![0],
-  name: `MC ${101 + index}`,
-  ...(hold ? { note: 'Circled before landing' } : turnKm === undefined ? {} : { note: 'Turned back' }),
-  to: AIRPORTS[to]![0],
+/** Direction of the runway to the east and the north, and the length of a degree to the east. */
+const RUNWAYS = AIRPORTS.map(([, , latitude, , heading]) => ({
+  across: sine(heading * DEGREES), along: cosine(heading * DEGREES), eastKm: KM_PER_DEGREE * cosine(latitude * DEGREES),
+}));
+const GROUNDS = Float64Array.from(AIRPORTS, ([, , , , , meters]) => meters);
+const TRAFFIC = AIRPORTS.flatMap(([, , , share], airport) => Array.from({ length: share }, () => airport));
+const NEW_YORK = AIRPORTS.findIndex(([name]) => name === 'New York');
+const ANGLES = VECTORS.map((a) => VECTORS.map((b) => {
+  const along = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  return arctangent(Math.sqrt(Math.max(0, 1 - along * along)), along);
 }));
 
-/** Rows in order of time, so the paths of all flights grow together. */
-export function createFlightGenerator(rows: number): (count: number) => FlightRows | null {
-  const random = createRandom();
-  const plans = createPlans(rows, random);
-  const stepHours = plans.reduce((sum, { hours }) => sum + hours, 0) / rows;
-  const counts = plans.map(({ hours }) => Math.max(2, Math.floor(hours / stepHours)));
-  let rest = rows - counts.reduce((sum, count) => sum + count, 0);
-  for (let index = 0; rest > 0; index = (index + 1) % counts.length, rest -= 1) counts[index]! += 1;
-  const starts = counts.map((count) => Math.floor(random() * Math.max(1, 24 / stepHours - count)));
-  const waiting = [...plans.keys()].sort((left, right) => starts[left]! - starts[right]!);
-  const flying: number[] = [];
-  const last = new Float64Array(plans.length * 2);
-  /** Where the current flight is: longitude and latitude. */
-  let [x, y, altitude, speed] = [0, 0, 0, 0];
+const SEED = 20_261;
+/** Random numbers that each flight has for itself. */
+const NUMBERS_PER_FLIGHT = 100;
 
-  /** Moves the current position by kilometers. */
-  const shift = (east: number, north: number) => {
-    x += east / (KM_PER_DEGREE * Math.cos(y * DEGREES));
-    y += north / KM_PER_DEGREE;
-  };
-  /** From the direct way to the runway, `km` before it or after it. */
-  const alignWithRunway = (airport: number, km: number, { far, near }: typeof ARRIVAL | typeof DEPARTURE, heading: number) => {
-    const [, longitude, latitude] = AIRPORTS[airport]!;
-    const eastKm = KM_PER_DEGREE * Math.cos(latitude * DEGREES);
-    // The end of the runway line is the start of a curve to the direct way.
-    const [outX, outY] = [Math.sin(heading * DEGREES), Math.cos(heading * DEGREES)];
-    let [east, north] = [outX * km, outY * km];
-    if (km > near) {
-      const [directX, directY] = [((x - longitude + 540) % 360 - 180) * eastKm, (y - latitude) * KM_PER_DEGREE];
-      const length = Math.hypot(directX, directY) || 1;
-      // Flights from the other side pass the airport and turn around.
-      const opposite = Math.max(0, -(directX * outX + directY * outY) / length);
-      const side = (directX * outY - directY * outX > 0 ? 1 : -1) * opposite * far * 0.75;
-      const t = (km - near) / (far - near);
-      const [a, b, c, d] = [(1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3];
-      const turn = near + (far - near) * 0.5;
-      const scale = far / length;
-      east = a * outX * near + b * outX * turn + c * (directX * scale * 0.65 + outY * side) + d * directX * scale;
-      north = a * outY * near + b * outY * turn + c * (directY * scale * 0.65 - outX * side) + d * directY * scale;
-    }
-    [x, y] = [longitude, latitude];
-    shift(east, north);
-  };
+const countFlights = (rows: number) => Math.min(MAX_FLIGHTS, Math.max(TURNING_FLIGHT + 1, Math.round(rows / ROWS_PER_FLIGHT)));
 
-  const locate = (index: number, progress: number) => {
-    const { climbKm, cruiseMeters, distanceKm, from, hold, hours, kmh, phases, sideKm, to, turnKm } = plans[index]!;
-    const flownKm = turnKm === undefined ? distanceKm : turnKm * 2;
-    const movingHours = hours - (hold ? HOLD_HOURS : 0);
-    const landing = turnKm === undefined ? to : from;
-    let time = progress * hours;
-    let circling = -1;
-    if (hold) {
-      // The time at which the arrival starts, where the plane is still fast.
-      const slowKm = kmh * RAMP_HOURS * (1 + SLOW) / 2;
-      const arrivalAt = movingHours - RAMP_HOURS * Math.min(1, Math.sqrt(ARRIVAL.far / slowKm));
-      if (time > arrivalAt + HOLD_HOURS) time -= HOLD_HOURS;
-      else if (time > arrivalAt) {
-        circling = (time - arrivalAt) / HOLD_HOURS;
-        time = arrivalAt;
-      }
-    }
-    const left = Math.max(0, Math.min(time, movingHours - time));
-    const ramp = Math.min(1, left / RAMP_HOURS);
-    speed = kmh * (SLOW + (1 - SLOW) * ramp);
-    const nearKm = kmh * (left < RAMP_HOURS ? SLOW * left + (1 - SLOW) * left * left / (2 * RAMP_HOURS) : left - RAMP_HOURS * (1 - SLOW) / 2);
-    const isFirstHalf = time * 2 < movingHours;
-    const flown = isFirstHalf ? nearKm : flownKm - nearKm;
-    const along = turnKm === undefined ? flown / distanceKm : (flown <= turnKm ? flown : flownKm - flown) / distanceKm;
-
-    const angle = distanceKm / EARTH_KM;
-    const [weightFrom, weightTo] = [Math.sin((1 - along) * angle) / Math.sin(angle), Math.sin(along * angle) / Math.sin(angle)];
-    const [start, end] = [VECTORS[from]!, VECTORS[to]!];
-    // Winds and traffic move flights to the side of the direct way.
-    const swell = Math.sin(Math.PI * Math.min(1, flown / flownKm));
-    const sideKmHere = swell * (sideKm * (0.7 + 0.3 * Math.sin(6.28 * along + phases[0])) + Math.sin(18 * along + phases[1]) * 9 + Math.sin(47 * along + phases[2]) * 2.5)
-      + (turnKm !== undefined && !isFirstHalf ? swell * 60 : 0);
-    const side = sideKmHere / EARTH_KM / Math.sin(angle);
-    const vx = start[0] * weightFrom + end[0] * weightTo + (start[1] * end[2] - start[2] * end[1]) * side;
-    const vy = start[1] * weightFrom + end[1] * weightTo + (start[2] * end[0] - start[0] * end[2]) * side;
-    const vz = start[2] * weightFrom + end[2] * weightTo + (start[0] * end[1] - start[1] * end[0]) * side;
-    x = Math.atan2(vy, vx) / DEGREES;
-    y = Math.atan2(vz, Math.hypot(vx, vy)) / DEGREES;
-
-    const toGo = flownKm - flown;
-    if (toGo < ARRIVAL.far) alignWithRunway(landing, toGo, ARRIVAL, AIRPORTS[landing]![4] + 180);
-    else if (flown < DEPARTURE.far) alignWithRunway(from, flown, DEPARTURE, AIRPORTS[from]![4]);
-    const climb = 1 - Math.max(0, 1 - flown / climbKm) ** 1.4;
-    const descent = 1 - Math.max(0, 1 - toGo / 240) ** 1.3;
-    const ground = AIRPORTS[flown * 2 < flownKm ? from : landing]![5];
-    altitude = ground + (cruiseMeters - ground) * Math.min(climb, descent);
-    if (circling >= 0) {
-      const turn = circling * 5 * 2 * Math.PI + phases[0];
-      shift(HOLD_RADIUS_KM * (Math.cos(turn) - Math.cos(phases[0])), HOLD_RADIUS_KM * 0.6 * (Math.sin(turn) - Math.sin(phases[0])));
-    }
-    x = (x + 540) % 360 - 180;
-  };
-
-  let row = 0;
-  let step = -1;
-  let position = 0;
-  let next = 0;
-  return (count) => {
-    const length = Math.min(count, rows - row);
-    if (length <= 0) return null;
-    const series = new Uint16Array(length);
-    const longitudes = new Float64Array(length);
-    const columns = {
-      altitude: new Float32Array(length), heading: new Float32Array(length), latitude: new Float64Array(length),
-      speed: new Float32Array(length), time: new Float64Array(length), toLatitude: new Float32Array(length).fill(Number.NaN), toLongitude: new Float32Array(length).fill(Number.NaN),
-    };
-    for (let index = 0; index < length; index += 1, row += 1) {
-      while (position === flying.length) {
-        // The next moment of the day, with the flights that start in it.
-        step += 1;
-        position = 0;
-        for (let slot = flying.length - 1; slot >= 0; slot -= 1) {
-          if (step >= starts[flying[slot]!]! + counts[flying[slot]!]!) flying.splice(slot, 1);
-        }
-        while (next < waiting.length && starts[waiting[next]!]! <= step) flying.push(waiting[next++]!);
-        if (flying.length === 0) step = starts[waiting[next]!]! - 1;
-      }
-      const flight = flying[position++]!;
-      const reports = step - starts[flight]!;
-      locate(flight, reports / (counts[flight]! - 1));
-      const [lastX, lastY] = [last[flight * 2]!, last[flight * 2 + 1]!];
-      series[index] = flight;
-      longitudes[index] = x;
-      columns.latitude[index] = y;
-      columns.altitude[index] = altitude;
-      columns.speed[index] = speed;
-      columns.time[index] = START_MS + step * stepHours * 3_600_000;
-      columns.heading[index] = reports === 0 ? AIRPORTS[plans[flight]!.from]![4]
-        : (Math.atan2(((x - lastX + 540) % 360 - 180) * Math.cos(y * DEGREES), y - lastY) / DEGREES + 360) % 360;
-      if (reports === 0) {
-        const [, toLongitude, toLatitude] = AIRPORTS[plans[flight]!.to]!;
-        columns.toLongitude[index] = toLongitude;
-        columns.toLatitude[index] = toLatitude;
-      }
-      last[flight * 2] = x;
-      last[flight * 2 + 1] = y;
-    }
-    return { series, x: longitudes, y: columns };
+/** A made-up flight. Its number says all about it. */
+function createPlan(index: number): Plan {
+  const random = createRandomFrom(SEED, index * NUMBERS_PER_FLIGHT);
+  const pick = () => TRAFFIC[Math.floor(random() * TRAFFIC.length)]!;
+  let [from, to, distanceKm] = [0, 0, 0];
+  // Most flights are short.
+  while (distanceKm < 450 || random() * (1 + distanceKm / 4000) > 1) {
+    from = pick();
+    to = index < HOLDING_FLIGHTS ? 0 : pick();
+    if (index === TURNING_FLIGHT) [from, to] = [0, NEW_YORK];
+    distanceKm = ANGLES[from]![to]! * EARTH_KM;
+    if (index === TURNING_FLIGHT) break;
+  }
+  const kmh = 780 + random() * 140;
+  const turnKm = index === TURNING_FLIGHT ? distanceKm * 0.55 : 0;
+  return {
+    climbKm: 130 + random() * 60,
+    cruiseMeters: 9100 + Math.floor(random() * 10) * 305,
+    from,
+    hours: (turnKm === 0 ? distanceKm : turnKm * 2) / kmh + RAMP_HOURS * (1 - SLOW) + (index < HOLDING_FLIGHTS ? HOLD_HOURS : 0),
+    kmh,
+    phases: [random() * 6.28, random() * 6.28, random() * 6.28],
+    sideKm: Math.min(170, distanceKm * 0.035) * (random() - 0.5) * 2,
+    start: random(),
+    to,
+    turnKm,
   };
 }
 
-export const FLIGHT_CHARTS: ChartColumns = {
-  axes: ['hour', 'altitude', 'speed', 'heading', 'latitude', 'longitude'],
-  color: 'altitude',
-  histograms: ['altitude', 'speed', 'hour'],
-  x: 'longitude',
-  y: 'latitude',
+/** The flights of so many rows. Each is described when somebody asks for it. */
+export const listFlights = (rows: number): readonly Flight[] => createLazyIndexedArray(countFlights(rows), (index) => {
+  const { from, to, turnKm } = createPlan(index);
+  return {
+    from: AIRPORTS[from]![0],
+    name: `MC ${101 + index}`,
+    ...(index < HOLDING_FLIGHTS ? { note: 'Circled before landing' } : turnKm === 0 ? {} : { note: 'Turned back' }),
+    to: AIRPORTS[to]![0],
+  };
+});
+
+/** From -180 to 180. */
+const wrapDegrees = (degrees: number) => (degrees > 180 ? degrees - 360 : degrees < -180 ? degrees + 360 : degrees);
+
+interface Place { altitude: number; speed: number; x: number; y: number }
+
+/** Moves a place by kilometers. */
+function shift(place: Place, east: number, north: number) {
+  place.x += east / (KM_PER_DEGREE * cosine(place.y * DEGREES));
+  place.y += north / KM_PER_DEGREE;
+}
+
+/** From the direct way to the runway, `km` before it or after it. `side` is 1 behind the runway and -1 ahead of it. */
+function alignWithRunway(place: Place, airport: number, km: number, { far, near }: typeof ARRIVAL | typeof DEPARTURE, sideOf: 1 | -1) {
+  const [, longitude, latitude] = AIRPORTS[airport]!;
+  const { across, along, eastKm } = RUNWAYS[airport]!;
+  // The end of the runway line is the start of a curve to the direct way.
+  const [outX, outY] = [across * sideOf, along * sideOf];
+  let [east, north] = [outX * km, outY * km];
+  if (km > near) {
+    const [directX, directY] = [wrapDegrees(place.x - longitude) * eastKm, (place.y - latitude) * KM_PER_DEGREE];
+    const length = Math.sqrt(directX * directX + directY * directY) || 1;
+    // Flights from the other side pass the airport and turn around.
+    const opposite = Math.max(0, -(directX * outX + directY * outY) / length);
+    const side = (directX * outY - directY * outX > 0 ? 1 : -1) * opposite * far * 0.75;
+    const t = (km - near) / (far - near);
+    const rest = 1 - t;
+    const [a, b, c, d] = [rest * rest * rest, 3 * rest * rest * t, 3 * rest * t * t, t * t * t];
+    const turn = near + (far - near) * 0.5;
+    const scale = far / length;
+    east = a * outX * near + b * outX * turn + c * (directX * scale * 0.65 + outY * side) + d * directX * scale;
+    north = a * outY * near + b * outY * turn + c * (directY * scale * 0.65 - outX * side) + d * directY * scale;
+  }
+  [place.x, place.y] = [longitude, latitude];
+  shift(place, east, north);
+}
+
+/** The numbers of a plan that every position needs, side by side in memory. */
+const PLAN_NUMBERS = 22;
+function writePlan(target: Float64Array, at: number, index: number, { climbKm, cruiseMeters, from, hours, kmh, phases, sideKm, to, turnKm }: Plan) {
+  const angle = ANGLES[from]![to]!;
+  const distanceKm = angle * EARTH_KM;
+  const [start, end] = [VECTORS[from]!, VECTORS[to]!];
+  // The direction to the side of the direct way.
+  const side = [start[1] * end[2] - start[2] * end[1], start[2] * end[0] - start[0] * end[2], start[0] * end[1] - start[1] * end[0]].map((value) => value / EARTH_KM);
+  const slowKm = kmh * RAMP_HOURS * (1 + SLOW) / 2;
+  const movingHours = hours - (index < HOLDING_FLIGHTS ? HOLD_HOURS : 0);
+  // The time at which an arrival starts that has to wait, where the plane is still fast.
+  const holdAt = index < HOLDING_FLIGHTS ? movingHours - RAMP_HOURS * Math.min(1, Math.sqrt(ARRIVAL.far / slowKm)) : 0;
+  target.set([
+    angle, 1 / sine(angle), distanceKm, movingHours, kmh, sideKm, ...phases, ...start, ...end, ...side, climbKm, cruiseMeters, from, to,
+  ], at);
+  return { holdAt, turnKm };
+}
+
+/** Where a flight is after `time` hours. */
+function locate(plans: Float64Array, at: number, hours: number, holdAt: number, turnKm: number, place: Place) {
+  const angle = plans[at]!;
+  const scale = plans[at + 1]!;
+  const distanceKm = plans[at + 2]!;
+  const movingHours = plans[at + 3]!;
+  const kmh = plans[at + 4]!;
+  const from = plans[at + 20]!;
+  const phase = plans[at + 6]!;
+  const flownKm = turnKm === 0 ? distanceKm : turnKm * 2;
+  const landing = turnKm === 0 ? plans[at + 21]! : from;
+  let time = hours;
+  let circling = -1;
+  if (holdAt > 0) {
+    if (time > holdAt + HOLD_HOURS) time -= HOLD_HOURS;
+    else if (time > holdAt) {
+      circling = (time - holdAt) / HOLD_HOURS;
+      time = holdAt;
+    }
+  }
+  const isFirstHalf = time * 2 < movingHours;
+  const left = Math.max(0, isFirstHalf ? time : movingHours - time);
+  place.speed = left < RAMP_HOURS ? kmh * (SLOW + (1 - SLOW) * left / RAMP_HOURS) : kmh;
+  const nearKm = kmh * (left < RAMP_HOURS ? SLOW * left + (1 - SLOW) * left * left / (2 * RAMP_HOURS) : left - RAMP_HOURS * (1 - SLOW) / 2);
+  const flown = isFirstHalf ? nearKm : flownKm - nearKm;
+  const along = (turnKm === 0 || flown <= turnKm ? flown : flownKm - flown) / distanceKm;
+
+  const weightFrom = sine((1 - along) * angle) * scale;
+  const weightTo = sine(along * angle) * scale;
+  // Winds and traffic move flights to the side of the direct way.
+  const swell = sine(Math.PI * Math.min(1, flown / flownKm));
+  const side = swell * scale * (plans[at + 5]! * (0.7 + 0.3 * sine(6.28 * along + phase)) + sine(18 * along + plans[at + 7]!) * 9 + sine(47 * along + plans[at + 8]!) * 2.5
+    + (turnKm !== 0 && !isFirstHalf ? 60 : 0));
+  const vx = plans[at + 9]! * weightFrom + plans[at + 12]! * weightTo + plans[at + 15]! * side;
+  const vy = plans[at + 10]! * weightFrom + plans[at + 13]! * weightTo + plans[at + 16]! * side;
+  const vz = plans[at + 11]! * weightFrom + plans[at + 14]! * weightTo + plans[at + 17]! * side;
+  place.x = arctangent(vy, vx) / DEGREES;
+  place.y = arctangent(vz, Math.sqrt(vx * vx + vy * vy)) / DEGREES;
+
+  const toGo = flownKm - flown;
+  if (toGo < ARRIVAL.far) alignWithRunway(place, landing, toGo, ARRIVAL, -1);
+  else if (flown < DEPARTURE.far) alignWithRunway(place, from, flown, DEPARTURE, 1);
+  const low = Math.max(0, 1 - flown / plans[at + 18]!);
+  const late = Math.max(0, 1 - toGo / 240);
+  const ground = GROUNDS[isFirstHalf ? from : landing]!;
+  place.altitude = ground + (plans[at + 19]! - ground) * (1 - Math.max(low * Math.sqrt(low), late * Math.sqrt(late)));
+  if (circling >= 0) {
+    const turn = circling * 5 * 2 * Math.PI + phase;
+    shift(place, HOLD_RADIUS_KM * (cosine(turn) - cosine(phase)), HOLD_RADIUS_KM * 0.6 * (sine(turn) - sine(phase)));
+  }
+  place.x = wrapDegrees(place.x);
+}
+
+/** Positions in order of time, so the paths of all flights grow together. */
+export const flightRowMaker: RowMaker<FlightRequest, FlightRows> = {
+  countRows: ({ rows }) => rows,
+  getColumns: ({ columns }) => Object.fromEntries(columns.map((key) => [key, FLIGHT_COLUMN_TYPES[key]])),
+  kind: 'flights',
+  start({ rows }) {
+    const unordered = Array.from({ length: countFlights(rows) }, (_, index) => createPlan(index));
+    const flights = unordered.length;
+    const stepHours = unordered.reduce((sum, { hours }) => sum + hours, 0) / Math.max(1, rows);
+    /** Positions of each flight. */
+    const counts = Uint32Array.from(unordered, ({ hours }) => Math.max(2, Math.floor(hours / stepHours)));
+    let rest = rows - counts.reduce((sum, count) => sum + count, 0);
+    for (let index = 0; rest > 0; index = (index + 1) % flights, rest -= 1) counts[index]! += 1;
+    // A flight to the other side of the earth can take longer than a day.
+    const steps = counts.reduce((most, count) => Math.max(most, count), Math.ceil(24 / stepHours));
+    // From here on the flights stand in the order in which they start, like their rows.
+    const starting = Uint32Array.from(unordered, ({ start }, index) => Math.floor(start * Math.max(1, steps - counts[index]!)));
+    /** How many flights start before each step. */
+    const startsBefore = new Uint32Array(steps + 2);
+    for (const step of starting) startsBefore[step + 1]! += 1;
+    for (let step = 0; step <= steps; step += 1) startsBefore[step + 1]! += startsBefore[step]!;
+    const places = startsBefore.slice();
+    const [numbers, first, end] = [new Uint32Array(flights), new Uint32Array(flights), new Uint32Array(flights)];
+    const [plans, hours, holds, turns] = [new Float64Array(flights * PLAN_NUMBERS), new Float64Array(flights), new Float64Array(flights), new Float64Array(flights)];
+    /** Positions from one exact one to the next. */
+    const curveSteps = new Uint8Array(flights);
+    unordered.forEach((plan, index) => {
+      const place = places[starting[index]!]++;
+      const { holdAt, turnKm } = writePlan(plans, place * PLAN_NUMBERS, index, plan);
+      numbers[place] = index;
+      first[place] = starting[index]!;
+      end[place] = starting[index]! + counts[index]!;
+      hours[place] = plan.hours / (counts[index]! - 1);
+      holds[place] = holdAt;
+      turns[place] = turnKm;
+      if (index > TURNING_FLIGHT) curveSteps[place] = chooseCurve(counts[index]!);
+    });
+
+    // Chunks hold whole steps, so that they need nothing from the ones before.
+    const changes = new Int32Array(steps + 2);
+    for (let place = 0; place < flights; place += 1) {
+      changes[first[place]!]! += 1;
+      changes[end[place]!]! -= 1;
+    }
+    const chunkLength = chooseCurve(rows / flights) * CURVES_PER_CHUNK;
+    /** First row of each step. */
+    const stepRows = new Uint32Array(steps + 2);
+    const starts = [0];
+    const chunkSteps = [0];
+    for (let step = 0, flying = 0, row = 0; row < rows; step += 1) {
+      flying += changes[step]!;
+      row += flying;
+      stepRows[step + 1] = row;
+      if ((row - starts.at(-1)! < CHUNK_ROWS || step + 1 - chunkSteps.at(-1)! < chunkLength) && row < rows) continue;
+      starts.push(row);
+      chunkSteps.push(step + 1);
+    }
+
+    const position: Place = { altitude: 0, speed: 0, x: 0, y: 0 };
+    const move = (place: number, step: number) =>
+      locate(plans, place * PLAN_NUMBERS, (step - first[place]!) * hours[place]!, holds[place]!, turns[place]!, position);
+    /** Four exact positions, each with its longitude, latitude, altitude and speed, and the curve between the middle ones. */
+    const [knots, curve] = [new Float64Array(16), new Float64Array(16)];
+    const setKnot = (knot: number, place: number, step: number) => {
+      move(place, step);
+      knots[knot * 4] = position.x;
+      knots[knot * 4 + 1] = position.y;
+      knots[knot * 4 + 2] = position.altitude;
+      knots[knot * 4 + 3] = position.speed;
+    };
+    /** False where the way has corners. `isNext` when the last curve ended here. */
+    const startCurve = (place: number, step: number, isNext: boolean) => {
+      const time = (step - first[place]!) * hours[place]!;
+      const length = curveSteps[place]!;
+      const duration = length * hours[place]!;
+      if (length < 2 || time - duration < RUNWAY_HOURS || time + 2 * duration > plans[place * PLAN_NUMBERS + 3]! - RUNWAY_HOURS) return false;
+      if (isNext) knots.copyWithin(0, 4);
+      else for (let knot = 0; knot < 3; knot += 1) setKnot(knot, place, step + (knot - 1) * length);
+      setKnot(3, place, step + 2 * length);
+      if (Math.max(Math.abs(knots[5]!), Math.abs(knots[9]!)) > MAX_CURVE_LATITUDE) return false;
+      // The way may cross the date line.
+      for (const knot of [0, 8, 12]) knots[knot] = knots[4]! + wrapDegrees(knots[knot]! - knots[4]!);
+      for (let at = 0; at < 4; at += 1) {
+        const before = knots[at]!;
+        const from = knots[at + 4]!;
+        const to = knots[at + 8]!;
+        const after = knots[at + 12]!;
+        const square = (before + to) / 2 - from;
+        const cube = (after - before) / 6 + (from - to) / 2;
+        curve[at] = from;
+        curve[at + 4] = to - from - square - cube;
+        curve[at + 8] = square;
+        curve[at + 12] = cube;
+      }
+      return true;
+    };
+    /** The direction of the curve, from 0 at its start to 1 at its end. */
+    const getAngle = (share: number) => arctangent(
+      (curve[4]! + (2 * curve[8]! + 3 * curve[12]! * share) * share) * cosine((share === 0 ? knots[5]! : knots[9]!) * DEGREES),
+      curve[5]! + (2 * curve[9]! + 3 * curve[13]! * share) * share,
+    ) / DEGREES;
+    const follow = (at: number, share: number) => ((curve[at + 12]! * share + curve[at + 8]!) * share + curve[at + 4]!) * share + curve[at]!;
+
+    return {
+      starts,
+      fill(chunk, { altitude, altitudeMeters, color, heading, hour, latitude, longitude, phase, raised, series, speed, toLatitude, toLongitude }) {
+        const firstStep = chunkSteps[chunk]!;
+        const endStep = chunkSteps[chunk + 1]!;
+        toLatitude?.fill(Number.NaN);
+        toLongitude?.fill(Number.NaN);
+        /** The next row of each step. The flights of a step come in the order in which they started. */
+        const next = stepRows.slice(firstStep, endStep);
+        const needsLast = heading !== undefined || phase !== undefined;
+        for (let place = 0; place < startsBefore[endStep]!; place += 1) {
+          const [start, stop] = [Math.max(first[place]!, firstStep), Math.min(end[place]!, endStep)];
+          if (start >= stop) continue;
+          if (needsLast && start > first[place]!) move(place, start - 1);
+          let [lastX, lastY, lastAltitude] = [position.x, position.y, position.altitude];
+          let curveStart = -1;
+          let [angle, turn] = [0, 0];
+          for (let step = start; step < stop; step += 1) {
+            if (curveStart < 0 || step === curveStart + curveSteps[place]!) {
+              curveStart = startCurve(place, step, curveStart >= 0) ? step : -1;
+              if (heading !== undefined && curveStart >= 0) {
+                angle = getAngle(0);
+                turn = wrapDegrees(getAngle(1) - angle);
+              }
+            }
+            if (curveStart < 0) move(place, step);
+            else {
+              const share = (step - curveStart) / curveSteps[place]!;
+              position.x = wrapDegrees(follow(0, share));
+              position.y = follow(1, share);
+              position.altitude = follow(2, share);
+              position.speed = follow(3, share);
+            }
+            const index = next[step - firstStep]!++ - starts[chunk]!;
+            const isFirst = step === first[place];
+            const x = position.x;
+            const y = position.y;
+            if (longitude !== undefined) longitude[index] = x;
+            if (latitude !== undefined) latitude[index] = y;
+            if (altitude !== undefined) altitude[index] = position.altitude;
+            if (altitudeMeters !== undefined) altitudeMeters[index] = Math.max(0, Math.round(position.altitude));
+            if (raised !== undefined) raised[index] = position.altitude * RAISED_FACTOR;
+            if (color !== undefined) color[index] = RAMP[Math.min(255, Math.max(0, Math.round(position.altitude / MAX_ALTITUDE_METERS * 255)))]!;
+            if (speed !== undefined) speed[index] = position.speed;
+            if (hour !== undefined) hour[index] = step * stepHours;
+            if (series !== undefined) series[index] = numbers[place]!;
+            if (heading !== undefined) {
+              const direction = isFirst ? AIRPORTS[plans[place * PLAN_NUMBERS + 20]!]![4]
+                : curveStart >= 0 ? wrapDegrees(angle + turn * (step - curveStart) / curveSteps[place]!)
+                  : arctangent(wrapDegrees(x - lastX) * cosine(y * DEGREES), y - lastY) / DEGREES;
+              heading[index] = direction < 0 ? direction + 360 : direction;
+            }
+            if (phase !== undefined) {
+              const change = isFirst ? LEVEL_METERS * 2 : position.altitude - lastAltitude;
+              phase[index] = change > LEVEL_METERS ? 0 : change < -LEVEL_METERS ? 2 : 1;
+            }
+            if (isFirst) {
+              const [, toX, toY] = AIRPORTS[plans[place * PLAN_NUMBERS + 21]!]!;
+              if (toLongitude !== undefined) toLongitude[index] = toX;
+              if (toLatitude !== undefined) toLatitude[index] = toY;
+            }
+            lastX = x;
+            lastY = y;
+            lastAltitude = position.altitude;
+          }
+        }
+      },
+    };
+  },
 };
 
+const PHASE_NAMES = ['Climb', 'Cruise', 'Descent'];
+
 /** The positions of the flights for the explorer. */
-export function createFlightTable(count: number): ExplorerTable {
-  const rows = count === 0 ? null : createFlightGenerator(count)(count);
-  const none = new Float32Array();
-  const { altitude = none, heading = none, latitude = none, speed = none, time = none } = rows?.y ?? {};
-  const series = rows?.series ?? [];
-  const phases = new Uint8Array(count);
-  const last = new Map<number, number>();
-  for (let row = 0; row < count; row += 1) {
-    const change = altitude[row]! - (last.get(series[row]!) ?? altitude[row]! - LEVEL_METERS * 2);
-    phases[row] = change > LEVEL_METERS ? 0 : change < -LEVEL_METERS ? 2 : 1;
-    last.set(series[row]!, altitude[row]!);
-  }
-  const phaseNames = ['Climb', 'Cruise', 'Descent'];
-  const number = (key: string, label: string, unit: string, min: number, max: number, values: Float32Array | Float64Array, decimals = 0): TableColumn =>
-    ({ decimals, domain: { max, min }, key, kind: 'number', label, unit, values });
-  return {
-    columns: [
-      number('longitude', 'Longitude', '°', -180, 180, rows?.x ?? none, 3),
-      number('latitude', 'Latitude', '°', -90, 90, latitude, 3),
-      number('altitude', 'Altitude', 'm', 0, 12_000, altitude),
-      number('speed', 'Speed', 'km/h', 0, 1000, speed),
-      number('heading', 'Heading', '°', 0, 360, heading),
-      number('hour', 'Hour', 'h', 0, 24, Float32Array.from(time, (value) => (value - START_MS) / 3_600_000), 1),
-      { categories: phaseNames, domain: categoryDomain(phaseNames.length), key: 'phase', kind: 'category', label: 'Phase', values: phases },
-    ],
-    name: 'Flights', rowCount: count, rowsLabel: 'simulated positions',
-  };
-}
+export const FLIGHT_SAMPLE: SampleTable<FlightRequest, FlightRows> = {
+  charts: {
+    axes: ['hour', 'altitude', 'speed', 'heading', 'latitude', 'longitude'],
+    color: 'altitude',
+    histograms: ['altitude', 'speed', 'hour'],
+    x: 'longitude',
+    y: 'latitude',
+  },
+  describe({ altitude, heading, hour, latitude, longitude, phase, speed }) {
+    const number = (key: string, label: string, unit: string, min: number, max: number, values: Float32Array, decimals = 0): TableColumn =>
+      ({ decimals, domain: { max, min }, key, kind: 'number', label, missing: 0, unit, values });
+    return {
+      columns: [
+        number('longitude', 'Longitude', '°', -180, 180, longitude!, 3),
+        number('latitude', 'Latitude', '°', -90, 90, latitude!, 3),
+        number('altitude', 'Altitude', 'm', 0, 12_000, altitude!),
+        number('speed', 'Speed', 'km/h', 0, 1000, speed!),
+        number('heading', 'Heading', '°', 0, 360, heading!),
+        number('hour', 'Hour', 'h', 0, 24, hour!, 1),
+        { categories: PHASE_NAMES, domain: categoryDomain(PHASE_NAMES.length), key: 'phase', kind: 'category', label: 'Phase', values: phase! },
+      ],
+      name: 'Flights', rowCount: phase!.length, rowsLabel: 'simulated positions',
+    };
+  },
+  getRequest: (rows) => ({ columns: ['altitude', 'heading', 'hour', 'latitude', 'longitude', 'phase', 'speed'], rows }),
+  maker: flightRowMaker,
+};

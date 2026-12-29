@@ -61,12 +61,12 @@ test('the pages are English until the visitor picks German, and links keep the c
 
 for (const [name, path, texts, axis] of [
   ['explorer', '/explorer?renderer=webgl2&points=5000', getExplorerTexts, ['Distance (km)', 'Strecke (km)']],
-  ['scatter plot', '/m-scatter?renderer=webgl2&points=10000&webgpuData=http', getScatterTexts, ['Process phase', 'Prozessphase']],
+  ['scatter plot', '/m-scatter?renderer=webgl2&points=10000', getScatterTexts, ['Process phase', 'Prozessphase']],
   ['line chart', '/m-line?renderer=webgl2&points=10000', getLineTexts, null],
   ['map', '/m-map?renderer=webgl2&points=10000', getMapTexts, null],
-  ['histogram', '/m-histogram?renderer=webgl2&points=10000&webgpuData=http', getHistogramTexts, ['Process phase', 'Prozessphase']],
+  ['histogram', '/m-histogram?renderer=webgl2&points=10000', getHistogramTexts, ['Process phase', 'Prozessphase']],
   ['table', '/m-table?points=1000000', getTableTexts, null],
-  ['parallel coordinates', '/m-parallel?renderer=webgl2&points=10000&webgpuData=http', getParallelTexts, ['Process phase', 'Prozessphase']],
+  ['parallel coordinates', '/m-parallel?renderer=webgl2&points=10000', getParallelTexts, ['Process phase', 'Prozessphase']],
 ] as const) {
   test(`switching the language of the ${name} keeps the chart and its view`, async ({ page }) => {
     await page.setViewportSize({ height: 900, width: 1280 });
@@ -112,7 +112,7 @@ for (const [name, path, texts, axis] of [
 }
 
 test('the histogram keeps its selection in the language menu, and the language in later zooms', async ({ page }) => {
-  await page.goto('/m-histogram?renderer=webgl2&points=10000&webgpuData=http');
+  await page.goto('/m-histogram?renderer=webgl2&points=10000');
   await expect(page.getByTestId('histogram-fast-route-host')).toHaveAttribute('data-render-state', 'ready');
   const frame = (await page.locator('.histogram-fast-overlay-plot-frame').last().boundingBox())!;
   const drag = async (button: 'left' | 'right') => {
@@ -143,4 +143,39 @@ test('the histogram keeps its selection in the language menu, and the language i
   await expect.poll(() => page.url()).not.toBe(before);
   await expect(page).toHaveURL(/[?&]lang=de/u);
   await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+});
+
+test('messages about too many rows are in the language of the page', async ({ page }) => {
+  await page.addInitScript(() => {
+    const { getParameter } = WebGL2RenderingContext.prototype;
+    WebGL2RenderingContext.prototype.getParameter = function (key) { return key === this.MAX_TEXTURE_SIZE ? 2048 : getParameter.call(this, key); };
+  });
+  for (const chart of ['m-scatter', 'm-parallel']) {
+    await page.goto(`/${chart}?renderer=webgl2&points=5000000&lang=de`);
+    await expect(page.getByRole('alert')).toContainText('Dieses Gerät schafft mit WebGL2 höchstens 4.194.304 Zeilen.');
+  }
+});
+
+test('the header shows its long sentence only where all of it fits', async ({ page }) => {
+  const sentence = page.getByTestId('explorer-sentence');
+  for (const [path, long] of [
+    ['/explorer?renderer=webgl2&points=5000', /Alles andere bestimmt deine App/u], ['/lab?renderer=webgl2&experiment=words', /wie weit dieses Gerät kommt/u],
+  ] as const) {
+    await page.goto(`${path}&lang=de`);
+    const seen = new Set<boolean>();
+    for (const width of [640, 1024, 1280, 1440, 1600, 1920]) {
+      await page.setViewportSize({ height: 900, width });
+      const { hasLong, isCut } = await sentence.evaluate((element) => {
+        const [short, , full] = [...element.children] as HTMLElement[];
+        const box = element.getBoundingClientRect();
+        const isShown = full!.getBoundingClientRect().top < box.bottom - 1;
+        const shown = isShown ? full! : short!;
+        return { hasLong: isShown, isCut: shown.scrollWidth > shown.clientWidth || shown.getBoundingClientRect().right > box.right + 0.5 };
+      });
+      expect(isCut, `${path} ${width}`).toBe(false);
+      seen.add(hasLong);
+    }
+    await expect(sentence).toContainText(long);
+    expect(seen).toEqual(new Set([false, true]));
+  }
 });

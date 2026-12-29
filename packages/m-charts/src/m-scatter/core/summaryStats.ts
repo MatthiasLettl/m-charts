@@ -1,5 +1,7 @@
-import { getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
-import { createSourceSelection } from './sourceSelection.js';
+import { getKnownXOrder } from '../../xy-plot/core/xOrder.js';
+import { getPointIndexAtXOrder, getXScanRange } from './xOrder.js';
+import { createSelectionBits } from './selectionBits.js';
+import { hasRowNumbers } from '../../plot-engine/core/rowNumbers.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type {
   FastScatterPointColumns,
@@ -21,11 +23,107 @@ export interface FastScatterCompareSummaries {
   visible: FastScatterCompareSummary;
 }
 
-interface MetricAccumulator {
-  count: number;
-  max: number;
-  min: number;
-  sum: number;
+/** Numbers from this size on could add up to infinity. They are added as smaller ones. */
+const HUGE = 2 ** 900;
+const SHRINK = 2 ** -128;
+/** A sum of smaller ones that is below this fits without them. */
+const FITS = 2 ** 1000 * SHRINK;
+
+/**
+ * Adds numbers without any rounding error, so that the order of the rows does not matter. What one step rounds away is added on its own,
+ * and what that rounds away is kept as a few numbers whose digits do not overlap, after Shewchuk, "Adaptive Precision Floating-Point
+ * Arithmetic and Fast Robust Geometric Predicates", Discrete & Computational Geometry 18, 1997, https://doi.org/10.1007/PL00009321.
+ */
+class ExactSum {
+  private error = 0;
+  /** Mostly empty. The smallest one comes first. */
+  private readonly parts: number[] = [];
+  private sum = 0;
+
+  add(value: number): void {
+    const sum = this.sum + value;
+    const added = sum - this.sum;
+    const lost = this.sum - (sum - added) + (value - added);
+    this.sum = sum;
+    const error = this.error + lost;
+    const addedError = error - this.error;
+    const rest = this.error - (error - addedError) + (lost - addedError);
+    this.error = error;
+    if (rest !== 0) addPart(this.parts, rest);
+  }
+
+  /** Adds another sum, `scale` times as large. Such a power of two does not round. */
+  addSum(other: ExactSum, scale: number): void {
+    for (const part of other.getParts()) this.add(part * scale);
+  }
+
+  /** Numbers whose digits do not overlap. The largest one comes last and is about as large as the sum. */
+  private getParts(): number[] {
+    const parts = [...this.parts];
+    addPart(parts, this.error);
+    addPart(parts, this.sum);
+    return parts;
+  }
+
+  /** The nearest number. */
+  get value(): number {
+    const parts = this.getParts();
+    let sum = parts.pop()!;
+    let error = 0;
+    while (parts.length > 0 && error === 0) {
+      const part = parts.pop()!;
+      const next = sum + part;
+      error = part - (next - sum);
+      sum = next;
+    }
+    // Halfway between two numbers, the others decide.
+    const isAbove = parts.length > 0 && Math.sign(parts.at(-1)!) === Math.sign(error);
+    const other = sum + error * 2;
+    return isAbove && other - sum === error * 2 ? other : sum;
+  }
+}
+
+function addPart(parts: number[], value: number): void {
+  let sum = value;
+  let count = 0;
+  for (const part of parts) {
+    const next = sum + part;
+    const added = next - sum;
+    const error = sum - (next - added) + (part - added);
+    if (error !== 0) parts[count++] = error;
+    sum = next;
+  }
+  parts.length = count;
+  parts.push(sum);
+}
+
+class MetricAccumulator {
+  private count = 0;
+  private readonly huge = new ExactSum();
+  private max = -Infinity;
+  private min = Infinity;
+  private readonly sum = new ExactSum();
+
+  add(value: number): void {
+    if (!Number.isFinite(value)) return;
+    this.count += 1;
+    this.max = Math.max(this.max, value);
+    this.min = Math.min(this.min, value);
+    if (Math.abs(value) < HUGE) this.sum.add(value);
+    else this.huge.add(value * SHRINK);
+  }
+
+  finish(): FastScatterMetricSummary {
+    const { count, huge, max, min, sum } = this;
+    if (count === 0) return { count, max: null, mean: null, min: null };
+    // Large numbers can cancel out, so that the small ones decide.
+    const scale = Math.abs(huge.value) < FITS ? 1 : SHRINK;
+    const total = new ExactSum();
+    total.addSum(huge, scale / SHRINK);
+    total.addSum(sum, scale);
+    const mean = total.value / count / scale;
+    return { count, max, mean: mean > max ? max : mean < min ? min : mean, min };
+  }
 }
 
 export function createFastScatterCompareSummaries(
@@ -49,27 +147,24 @@ export function createFastScatterSelectedCompareSummary(
   spec: FastScatterPlotSpec,
   selectedSourceIndices: Uint32Array,
 ): FastScatterCompareSummary {
-  const accumulators = createMetricAccumulators(spec);
+  const metrics = spec.plots.map(({ id, yKey }) => ({ accumulator: new MetricAccumulator(), id, y: columns.y[yKey] }));
+
+  const addRow = (row: number): void => {
+    if (!clientRowIsActive(columns.activeMask, row)) return;
+    for (const { accumulator, y } of metrics) if (y !== undefined && row < y.length) accumulator.add(y[row]!);
+  };
 
   const source = columns.sourceIndex;
-  const selected = source && selectedSourceIndices.length
-    ? createSourceSelection(selectedSourceIndices, source.length)
-    : undefined;
-  const count = selected ? source!.length : selectedSourceIndices.length;
-  for (let i = 0; i < count; i++) {
-    if (selected && !selected.has(source![i]!)) continue;
-    const pointIndex = selected ? i : selectedSourceIndices[i]!;
-    if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-    for (const plot of spec.plots) {
-      const y = columns.y[plot.yKey];
-
-      if (y !== undefined && pointIndex < y.length) {
-        addMetricValue(accumulators[plot.id], y[pointIndex]);
-      }
+  if (source === undefined) selectedSourceIndices.forEach(addRow);
+  else if (selectedSourceIndices.length > 0) {
+    // Each row counts once. An application can fill the source index again at any time, so its numbers are looked at every time.
+    const { bitset } = createSelectionBits(selectedSourceIndices, source.length, hasRowNumbers(source) ? undefined : source);
+    for (let word = 0; word < bitset.length; word += 1) {
+      for (let rest = bitset[word]!; rest !== 0; rest &= rest - 1) addRow(word * 32 + 31 - Math.clz32(rest & -rest));
     }
   }
 
-  return finalizeMetricAccumulators(accumulators);
+  return finishMetrics(metrics);
 }
 
 export function createFastScatterVisibleCompareSummary(
@@ -77,93 +172,31 @@ export function createFastScatterVisibleCompareSummary(
   spec: FastScatterPlotSpec,
   viewport: FastScatterViewport,
 ): FastScatterCompareSummary {
-  const accumulators = createMetricAccumulators(spec);
+  const metrics = spec.plots.map(({ id, yKey }) => {
+    const range = viewport.yByPlot[id];
+    return { accumulator: new MetricAccumulator(), id, range: range && normalizeRange(range), y: columns.y[yKey] };
+  });
   const xRange = normalizeRange(viewport.x);
-  columns = withScatterXOrder(columns);
-  const { startIndex, endIndex } = getXScanRange(columns, xRange);
+  // Rows without a known order are looked at one by one, as sorting them takes far longer.
+  const ordered = getKnownXOrder(columns);
+  const { startIndex, endIndex } = ordered === null ? { endIndex: columns.x.length, startIndex: 0 } : getXScanRange(ordered, xRange);
 
   for (let i = startIndex; i < endIndex; i++) {
-    const pointIndex = getPointIndexAtXOrder(columns, i);
+    const pointIndex = ordered === null ? i : getPointIndexAtXOrder(ordered, i);
+    if (ordered === null && !(columns.x[i]! >= xRange.min && columns.x[i]! <= xRange.max)) continue;
     if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-    for (const plot of spec.plots) {
-      const y = columns.y[plot.yKey];
-      const yRange = viewport.yByPlot[plot.id];
-
-      if (y === undefined || yRange === undefined) {
-        continue;
-      }
-
-      const value = y[pointIndex];
-      const normalizedYRange = normalizeRange(yRange);
-
-      if (value >= normalizedYRange.min && value <= normalizedYRange.max) {
-        addMetricValue(accumulators[plot.id], value);
-      }
+    for (const { accumulator, range, y } of metrics) {
+      if (y === undefined || range === undefined) continue;
+      const value = y[pointIndex]!;
+      if (value >= range.min && value <= range.max) accumulator.add(value);
     }
   }
 
-  return finalizeMetricAccumulators(accumulators);
+  return finishMetrics(metrics);
 }
 
-function createMetricAccumulators(
-  spec: FastScatterPlotSpec,
-): Record<string, MetricAccumulator> {
-  const accumulators: Record<string, MetricAccumulator> = {};
-
-  for (const plot of spec.plots) {
-    accumulators[plot.id] = {
-      count: 0,
-      max: Number.NEGATIVE_INFINITY,
-      min: Number.POSITIVE_INFINITY,
-      sum: 0,
-    };
-  }
-
-  return accumulators;
-}
-
-function addMetricValue(accumulator: MetricAccumulator, value: number): void {
-  if (!Number.isFinite(value)) {
-    return;
-  }
-
-  accumulator.count += 1;
-  accumulator.max = Math.max(accumulator.max, value);
-  accumulator.min = Math.min(accumulator.min, value);
-  accumulator.sum += value;
-}
-
-function finalizeMetricAccumulators(
-  accumulators: Record<string, MetricAccumulator>,
-): FastScatterCompareSummary {
-  const summaries: FastScatterCompareSummary = {};
-
-  for (const [plotId, accumulator] of Object.entries(accumulators)) {
-    summaries[plotId] = finalizeMetricAccumulator(accumulator);
-  }
-
-  return summaries;
-}
-
-function finalizeMetricAccumulator(
-  accumulator: MetricAccumulator,
-): FastScatterMetricSummary {
-  if (accumulator.count === 0) {
-    return {
-      count: 0,
-      max: null,
-      mean: null,
-      min: null,
-    };
-  }
-
-  return {
-    count: accumulator.count,
-    max: accumulator.max,
-    mean: accumulator.sum / accumulator.count,
-    min: accumulator.min,
-  };
-}
+const finishMetrics = (metrics: readonly { readonly accumulator: MetricAccumulator; readonly id: string }[]): FastScatterCompareSummary =>
+  Object.fromEntries(metrics.map(({ accumulator, id }) => [id, accumulator.finish()]));
 
 function normalizeRange(range: { readonly min: number; readonly max: number }): {
   max: number;

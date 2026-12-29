@@ -2,15 +2,16 @@ import { X } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  countRowMask, createDefaultTableBindings, createPlotLink, createRowMask, createSharedGpu, createTablePlot, createTableStreamingPlot,
+  countRowMask, createDefaultTableBindings, createPlotLink, createSharedGpu, createTablePlot, createTableStreamingPlot, getSelectedRowMask,
   type ClientDataViewInstance, type RowMask, type StreamingViewportController, type TableCell, type TableColumnState, type TableGesturePreset, type TablePlotInstance, type TableViewport,
 } from '@matthiaslettl/m-charts';
 
 import { ClientViewControls, type ClientPipelineAction } from '../components/ClientViewControls.tsx';
+import { FormulaLimit, FormulaPanel } from '../components/FormulaPanel.tsx';
+import { LastFrameTime } from '../components/LastFrameNumbers.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { Button } from '../components/ui/button.tsx';
-import { RIDE_DRIVERS, RIDE_ZONES, type RideRows } from '../data/rideTable.ts';
-import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
+import { MAX_ROWS_WITH_DRIVERS, RIDE_ZONES, type RideRows } from '../data/rideTable.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
 import { createRideBatches, createRideColumns, createRideSpec, loadRides } from '../data/tableDemoData.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -18,7 +19,11 @@ import { getTableTexts } from '../intl/texts/table.ts';
 import { translateAll } from '../intl/translateAll.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
+import { getDemoSizes, isLargeSize, loadLargeRows, parseDemoRows, useLargeSizes } from '../state/demoRows.ts';
 import { getRuleId } from '../state/ruleIds.ts';
+import { listRows, narrowRows } from '../state/selectedRows.ts';
+import { createLastFrame } from '../state/lastFrame.ts';
+import { noteDrawing } from '../state/liveNumbers.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -31,13 +36,14 @@ import { RideHistogram, type HistogramGroup } from './table/RideHistograms.tsx';
 import { RideInfo } from './table/RideInfo.tsx';
 import { createInfoRenderer, type RideInfoTarget, type RideNumbers } from './table/rideInfoButton.ts';
 import { createRideView } from './table/rideView.ts';
+import { SHORTCUT_GROUPS } from './table/shortcuts.ts';
+import { TableDatasetChoices } from './table/TableDataset.tsx';
 import {
-  readCheckboxes, readColumns, readGestures, readIsOverview, readRowColor, readSort, ROW_COLORS, writeCheckboxes, writeColumns, writeGestures, writeIsOverview,
+  readCheckboxes, readColumns, readGestures, readIsOverview, readRowColor, readSort, readTableDataset, ROW_COLORS, writeCheckboxes, writeColumns, writeGestures, writeIsOverview,
   writeRowColor, writeSort,
   type RowColorChoice,
 } from './table/tableUrl.ts';
 
-const NO_ROWS = new Uint32Array();
 const ROW_HEIGHT = 28;
 /** Bars that mark the selected rows count all rows again. With more of them, a click would have to wait for that. */
 const MAX_MARKED_ROWS = 1_000_000;
@@ -54,72 +60,6 @@ const ZONE_COLORS = {
   textOnLight: { Airport: '#00705a', City: '#1d62b4', Suburbs: '#b4430f' },
 };
 
-const KEY_ITEMS = [
-  { action: 'Move from cell to cell', keys: ['Arrow keys'] },
-  { action: 'Copy the selected rows', keys: ['Ctrl', 'C'] },
-] as const;
-const HEADER_GROUP = {
-  items: [
-    { action: 'Sort by a column', keys: ['Click'] },
-    { action: 'Sort by several columns', keys: ['Shift', 'Click'] },
-    { action: 'Move a column', keys: ['Left drag'] },
-    { action: 'Change the width', keys: ['Drag its edge'] },
-    { action: 'Fit the width', keys: ['Double click on its edge'] },
-  ],
-  label: 'Header',
-} as const;
-const SHORTCUT_GROUPS = {
-  charts: [
-    {
-      items: [
-        { action: 'Scroll', keys: ['Wheel'] },
-        { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
-        { action: 'Zoom into rows', keys: ['Left drag'] },
-        { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
-        { action: 'Undo a zoom', keys: ['Middle click'] },
-      ],
-      label: 'Viewport',
-    },
-    {
-      items: [
-        { action: 'Select rows', keys: ['Right drag'] },
-        { action: 'Add to the selection', keys: ['Ctrl', 'Right drag'] },
-        { action: 'Select a row', keys: ['Click'] },
-        { action: 'Select up to a row', keys: ['Shift', 'Click'] },
-        { action: 'Add or remove a row', keys: ['Ctrl', 'Click'] },
-        { action: 'Clear the selection', keys: ['Esc'] },
-      ],
-      label: 'Selection',
-    },
-    HEADER_GROUP,
-    { items: [{ action: 'Mark the row', keys: ['Shift', 'Move'] }, { action: 'Menu for a cell', keys: ['Right click'] }, ...KEY_ITEMS], label: 'Explore' },
-  ],
-  tables: [
-    {
-      items: [
-        { action: 'Scroll', keys: ['Wheel'] },
-        { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
-        { action: 'Zoom into rows', keys: ['Shift', 'Left drag'] },
-        { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
-        { action: 'Undo a zoom', keys: ['Middle click'] },
-      ],
-      label: 'Viewport',
-    },
-    {
-      items: [
-        { action: 'Select rows', keys: ['Left drag'] },
-        { action: 'Add to the selection', keys: ['Ctrl', 'Left drag'] },
-        { action: 'Select a row', keys: ['Click'] },
-        { action: 'Select up to a row', keys: ['Shift', 'Click'] },
-        { action: 'Add or remove a row', keys: ['Ctrl', 'Click'] },
-        { action: 'Clear the selection', keys: ['Esc'] },
-      ],
-      label: 'Selection',
-    },
-    HEADER_GROUP,
-    { items: [{ action: 'Mark the row', keys: ['Move'] }, { action: 'Menu for a cell', keys: ['Right click'] }, ...KEY_ITEMS], label: 'Explore' },
-  ],
-} as const;
 const OVERVIEW_ITEM = {
   detail: 'Hold Ctrl and turn the wheel until the rows become lines. Then every column shows its values as bars or colors. Sort one, and patterns of the others appear.',
   label: 'See all rows at once',
@@ -142,28 +82,15 @@ const LIVE_ITEMS = [
 /** The page draws again with every frame of the table, and the panel need not. */
 const DataPanel = memo(ClientViewControls);
 
-interface Request { readonly isLive: boolean; readonly rows: number }
-interface Drawn { readonly orderMs?: number; readonly renderMs?: number }
+/** The colors of more rows would need an array that is too large for browsers, for formulas as well. */
+const MAX_COLORED_ROWS = 250_000_000;
+interface Request { readonly isLarge: boolean; readonly isLive: boolean; readonly rows: number }
 
-function readRequest(params: URLSearchParams): Request {
-  const points = Number(params.get('points'));
-  return {
-    isLive: params.get('webgpuData') === 'stream-local',
-    rows: (SCATTER_WEBGPU_DEMO_POINT_COUNTS as readonly number[]).includes(points) ? points : SCATTER_WEBGPU_DEMO_POINT_COUNTS[0],
-  };
-}
+const isLiveRequest = (params: URLSearchParams) => readTableDataset(params) === 'live';
 
-/** Another dataset is another page. The columns, the order and the theme stay. */
-function openRequest(change: (params: URLSearchParams) => void) {
-  const next = new URL(window.location.href);
-  change(next.searchParams);
-  window.location.assign(next.href);
-}
-
-function createMask(values: ArrayLike<number>, test: (value: number) => boolean): Uint32Array {
-  const mask = new Uint32Array(Math.ceil(values.length / 32));
-  for (let row = 0; row < values.length; row += 1) if (test(values[row]!)) mask[row >>> 5]! |= 1 << (row & 31);
-  return mask;
+function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Request {
+  const rows = parseDemoRows(params, largeSizes);
+  return { isLarge: isLargeSize(rows), isLive: isLiveRequest(params), rows };
 }
 
 type ZoneColors = Readonly<Record<string, unknown>>;
@@ -185,22 +112,26 @@ export function MTablePlotRoute() {
   const [searchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
-  const [{ isLive, rows }] = useState(() => readRequest(searchParams));
+  const largeSizes = useLargeSizes(!isLiveRequest(searchParams) && renderer !== 'webgl2');
+  const [{ isLarge, isLive, rows }] = useState(() => readRequest(searchParams, largeSizes));
+  const canColor = rows <= MAX_COLORED_ROWS;
 
   const hostRef = useRef<HTMLDivElement>(null);
   const zoomRef = useRef<ReturnType<typeof trackZoom<TableViewport>> | null>(null);
   const [rides, setRides] = useState<RideRows | null>(null);
+  const [share, setShare] = useState<number | null>(null);
   const [table, setTable] = useState<TablePlotInstance | null>(null);
   const [drawnBy, setDrawnBy] = useState<{ gpu: DemoGpu; renderer: ResolvedDemoRenderer } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gestures, setGestures] = useState<TableGesturePreset>(() => readGestures(searchParams));
   const [checkboxes, setCheckboxes] = useState(() => readCheckboxes(searchParams));
-  const [rowColor, setRowColor] = useState<RowColorChoice>(() => readRowColor(searchParams));
+  const [rowColor, setRowColor] = useState<RowColorChoice>(() => (canColor ? readRowColor(searchParams) : 'none'));
   const [info, setInfo] = useState<{ numbers: RideNumbers; target: RideInfoTarget } | null>(null);
   const [filters, setFilters] = useState<RideFilters>(NO_FILTERS);
   /** What the button "Only selected rows" keeps. */
   const [keptRows, setKeptRows] = useState<RowMask | null>(null);
-  const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
+  const [selected, setSelected] = useState<RowMask | null>(null);
+  const [selectedCount, setSelectedCount] = useState(0);
   const [visibleCount, setVisibleCount] = useState(0);
   const [rowHeight, setRowHeight] = useState(ROW_HEIGHT);
   const [isZoomed, setIsZoomed] = useState(false);
@@ -210,7 +141,8 @@ export function MTablePlotRoute() {
   const [menu, setMenu] = useState<TableCell | null>(null);
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
-  const [drawn, setDrawn] = useState<Drawn>({});
+  const [lastFrame] = useState(createLastFrame);
+  const [lastOrder] = useState(createLastFrame);
   const [goTo, setGoTo] = useState('');
   const [isMissing, setIsMissing] = useState(false);
   const [copied, setCopied] = useState<{ count: number; truncated: boolean } | 'failed' | 'hidden' | null>(null);
@@ -219,17 +151,18 @@ export function MTablePlotRoute() {
   useEffect(() => {
     if (isLive) return;
     const loading = new AbortController();
-    loadRides({ rows }, loading.signal).then((next) => {
-      if (!loading.signal.aborted) setRides(next);
+    const { signal } = loading;
+    (isLarge ? loadLargeRows(rows, [], () => loadRides({ isCompact: true, rows }, signal, setShare)) : loadRides({ rows }, signal)).then((next) => {
+      if (!signal.aborted) setRides(next);
     }, (reason: unknown) => {
-      if (!loading.signal.aborted) setError(String(reason));
+      if (!signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
     });
     return () => loading.abort();
-  }, [isLive, rows]);
+  }, [isLarge, isLive, rows]);
 
   /** The link hides rows in the table and the bars. What is selected in the table only gets marked. */
   const group = useMemo<HistogramGroup | null>(() => (rides === null ? null : {
-    link: createPlotLink({ rowCount: rides.ride.length }), renderer, rides, sharedGpu: createSharedGpu(),
+    link: createPlotLink({ rowCount: rides.pickup.length }), renderer, rides, sharedGpu: createSharedGpu(),
   }), [renderer, rides]);
   const rideView = useMemo(() => (rides === null ? null : createRideView(createRideColumns(rides, firstTexts))), [firstTexts, rides]);
   const view = rideView?.view ?? null;
@@ -247,22 +180,23 @@ export function MTablePlotRoute() {
     let plot: TablePlotInstance | null = null;
     let urlTimer = 0;
     const params = new URLSearchParams(window.location.search);
+    const getRides = () => rides ?? (plot as Awaited<ReturnType<typeof createTableStreamingPlot>>).streaming.getColumns().values as unknown as RideRows;
     const showInfo = (target: RideInfoTarget | null) => {
       if (target === null) {
         setInfo(null);
         return;
       }
-      const values = rides ?? (plot as Awaited<ReturnType<typeof createTableStreamingPlot>>).streaming.getColumns().values as unknown as RideRows;
+      const values = getRides();
       // The numbers of the table, with the transformations of the panel.
       const fields = view?.evaluate().fields;
-      const read = (key: keyof RideNumbers) => Number((fields?.[key]?.values ?? values[key])[target.row]);
+      const read = (key: keyof RideNumbers) => Number((fields?.[key]?.values ?? values[key]!)[target.row]);
       setInfo({ numbers: { distance: read('distance'), duration: read('duration'), fare: read('fare') }, target });
     };
-    const spec = createRideSpec(t, createInfoRenderer(t, showInfo), () => (latest.current.themeMode === 'dark' ? '#94a3b8' : '#64748b'));
+    const spec = createRideSpec(t, createInfoRenderer(t, showInfo), () => (latest.current.themeMode === 'dark' ? '#94a3b8' : '#64748b'), rides);
     const columnIds = spec.columns.map(({ id, key }) => id ?? key!);
     const options = {
       checkboxes: latest.current.checkboxes, columnLayout: readColumns(params, columnIds), label: t('Table of taxi rides'), locale: t.locale,
-      selectAllLabel: t('Select all rows'), selectedSourceIndices: latest.current.selected,
+      selectAllLabel: t('Select all rows'), selectedSourceIndices: listRows(latest.current.selected),
       signal, sort: readSort(params, columnIds),
     };
     const create = (): Promise<TablePlotInstance> => {
@@ -291,8 +225,9 @@ export function MTablePlotRoute() {
         setInfo(null);
       });
       created.on('viewportundorequest', () => zoomRef.current?.undo());
-      created.on('selectionchange', ({ sourceIndices }) => {
-        setSelected(sourceIndices);
+      created.on('selectionchange', (event) => {
+        setSelectedCount(event.selectedCount);
+        if (!isLarge) setSelected(getSelectedRowMask(event, getRides().pickup.length));
         setCopied(null);
       });
       created.on('sortchange', ({ sort }) => {
@@ -313,10 +248,12 @@ export function MTablePlotRoute() {
       created.on('gesture', ({ gesture, point }) => {
         if (gesture === 'right-click' && point !== undefined) setMenu(commands.getCellAtPoint(point));
       });
-      created.on('metrics', ({ durationMs, phase }) => {
+      created.on('metrics', (event) => {
+        const { durationMs, phase } = event;
+        noteDrawing(event, 'table');
         if (durationMs === undefined) return;
-        if (phase === 'render') setDrawn((before) => ({ ...before, renderMs: durationMs }));
-        if (phase === 'order') setDrawn((before) => ({ ...before, orderMs: durationMs }));
+        if (phase === 'render') lastFrame.set({ durationMs });
+        if (phase === 'order') lastOrder.set({ durationMs });
       });
       group?.link.connect('table', created, { filters: false });
       setVisibleCount(commands.getLayout().rowCount);
@@ -337,8 +274,10 @@ export function MTablePlotRoute() {
       setMenu(null);
       setInfo(null);
       setLoaded(0);
+      // Nobody kept the selection of so many rows.
+      if (isLarge) setSelectedCount(0);
     };
-  }, [group, isLive, rides, rows, t, view]);
+  }, [group, isLarge, isLive, lastFrame, lastOrder, rides, rows, t, view]);
 
   useEffect(() => {
     const bindings = table?.use(createDefaultTableBindings({ gestures: { 'right-click': 'event' }, preset: gestures }));
@@ -385,15 +324,16 @@ export function MTablePlotRoute() {
   // Filters of this page join the ones of the bars.
   const { driver, zones } = filters;
   useEffect(() => {
-    if (group === null) return;
-    group.link.setSelection('zone', zones.length === RIDE_ZONES.length ? null : { mask: createMask(group.rides.zone, (zone) => zones.includes(zone)) }, { keepEmpty: true });
-  }, [group, zones]);
+    if (group === null || rideView === null) return;
+    group.link.setSelection('zone', zones.length === RIDE_ZONES.length ? null : {
+      mask: rideView.findRows({ field: 'zone', op: 'in', values: zones.map((code) => RIDE_ZONES[code]!) }),
+    }, { keepEmpty: true });
+  }, [group, rideView, zones]);
   useEffect(() => {
-    if (group === null) return;
-    const text = driver.trim().toLocaleLowerCase(t.locale);
-    const matches = RIDE_DRIVERS.map((name) => name.toLocaleLowerCase(t.locale).includes(text));
-    group.link.setSelection('driver', text === '' ? null : { mask: createMask(group.rides.driver, (code) => matches[code]!) }, { keepEmpty: true });
-  }, [driver, group, t]);
+    if (group === null || rideView === null) return;
+    const value = driver.trim();
+    group.link.setSelection('driver', value === '' ? null : { mask: rideView.findRows({ caseSensitive: false, field: 'driver', op: 'contains', value }) }, { keepEmpty: true });
+  }, [driver, group, rideView]);
   useEffect(() => { group?.link.setSelection('rows', keptRows === null ? null : { mask: keptRows }, { keepEmpty: true }); }, [group, keptRows]);
   // The bars know nothing about the filters of the panel, so they join the link too.
   useEffect(() => {
@@ -410,13 +350,13 @@ export function MTablePlotRoute() {
   }, [group, rideView]);
   useEffect(() => group?.link.on('change', () => setIsFiltered(group.link.getRowMask() !== null)), [group]);
 
-  const selectRange = useCallback((values: Float32Array, { max, min }: { readonly max: number; readonly min: number }, isAppended: boolean) => {
-    if (table === null || group === null) return;
+  const selectRange = useCallback((field: string, { max, min }: { readonly max: number; readonly min: number }, isAppended: boolean) => {
+    if (table === null || group === null || rideView === null) return;
     const visible = group.link.getRowMask();
-    const mask = createMask(values, (value) => value >= min && value <= max);
-    if (visible !== null) for (let word = 0; word < mask.length; word += 1) mask[word]! &= visible[word]!;
+    const found = rideView.findRows({ field, max, min, op: 'between' });
+    const mask = visible === null ? found : found.map((bits, word) => bits & visible[word]!);
     table.commands.selectRows({ kind: isAppended ? 'append' : 'replace', rows: { count: countRowMask(mask), mask } });
-  }, [group, table]);
+  }, [group, rideView, table]);
 
   const clearFilters = () => {
     for (const { key } of HISTOGRAMS) group?.link.clear(key);
@@ -437,10 +377,13 @@ export function MTablePlotRoute() {
     if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
     if (action === 'import') setImportCount((count) => count + 1);
   }, [clearSelection]);
-  const homeColumns = createRideSpec(t, () => undefined, () => '').columns;
-  const rowCount = isLive ? loaded : rides?.ride.length ?? 0;
+  const keepSelected = useCallback((rows: RowMask, isInside: boolean) => {
+    if (rides !== null) setKeptRows((before) => narrowRows(before, rows, rides.pickup.length, isInside));
+  }, [rides]);
+  const homeColumns = createRideSpec(t, () => undefined, () => '', rides).columns;
+  const rowCount = isLive ? loaded : rides?.pickup.length ?? 0;
   const isOverview = rowHeight < TEXT_ROW_HEIGHT;
-  const shownHistograms = isNarrow ? HISTOGRAMS.slice(2) : HISTOGRAMS;
+  const shownHistograms = (isNarrow ? HISTOGRAMS.slice(2) : HISTOGRAMS).filter(({ key }) => !isLarge || key !== 'duration');
 
   return (
     <main className="prototype-shell">
@@ -448,6 +391,7 @@ export function MTablePlotRoute() {
         gpu={drawnBy?.gpu.software === true ? drawnBy.gpu : null}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer="canvas2d"
+        rows={rowCount || null}
         title="m-table"
         variant={isLive ? t('Streaming') : t('One table')}
       />
@@ -456,26 +400,26 @@ export function MTablePlotRoute() {
           <section aria-label={t('Table panel')} className="parallel-main-panel">
             <div className="chart-region gap-2!">
               {isLive ? null : (
-                <div className="grid shrink-0 gap-2 min-[701px]:grid-cols-3">
+                <div className="grid shrink-0 auto-cols-fr gap-2 min-[701px]:grid-flow-col">
                   {shownHistograms.map((column) => (group === null ? <div className="h-32 rounded-lg border border-border bg-card" key={column.key} /> : (
                     <RideHistogram
                       column={column} group={group} key={column.key}
                       onReady={(plot) => setDrawnBy({ gpu: plot.getDiagnostics(), renderer: plot.renderer })}
-                      onSelect={selectRange} selected={rowCount <= MAX_MARKED_ROWS ? selected : NO_ROWS}
+                      onSelect={selectRange} selected={rowCount <= MAX_MARKED_ROWS ? selected : null}
                     />
                   )))}
                 </div>
               )}
               <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 text-[0.8125rem]">
                 <p aria-live="polite" className="m-0 tabular-nums" data-testid="table-visible-count">
-                  {rowCount === 0 ? t('Loading {$count :number} rows', { count: rows }) : t('{$count :number} of {$total :number} rides', { count: visibleCount, total: rowCount })}
+                  {rowCount === 0 ? `${t('Loading {$count :number} rows', { count: rows })}${share === null ? '' : ` · ${t.number(share, { maximumFractionDigits: 0, style: 'percent' })}`}` : t('{$count :number} of {$total :number} rides', { count: visibleCount, total: rowCount })}
                 </p>
                 {isSorting ? <span className="text-muted-foreground" role="status">{t('Sorting…')}</span> : null}
-                {isLive ? null : (
+                {isLive || isLarge ? null : (
                   <Button
-                    className="h-7 px-2.5" disabled={selected.length === 0}
+                    className="h-7 px-2.5" disabled={selectedCount === 0}
                     onClick={() => {
-                      setKeptRows(createRowMask(selected, rowCount));
+                      setKeptRows(selected);
                       clearSelection();
                     }}
                     size="sm" variant="outline"
@@ -490,7 +434,7 @@ export function MTablePlotRoute() {
                 )}
                 {isFiltered ? <Button className="h-7 px-2" onClick={clearFilters} size="sm" variant="ghost">{t('Clear all filters')}</Button> : null}
                 <Button
-                  aria-pressed={isOverview} className="ml-auto h-7 px-2.5 aria-pressed:border-primary" disabled={table === null}
+                  aria-pressed={isOverview} className="h-7 px-2.5 aria-pressed:border-primary sm:ml-auto" disabled={table === null}
                   onClick={() => (isOverview ? table?.commands.setViewport({ rowHeight: ROW_HEIGHT }, 'zoom') : table?.commands.showOverview())}
                   size="sm" variant="outline"
                 >
@@ -502,7 +446,7 @@ export function MTablePlotRoute() {
                   className="histogram-fast-webgl-host"
                   data-record-count={rowCount}
                   data-render-state={error !== null ? 'error' : table === null ? 'loading' : 'ready'}
-                  data-selected-count={selected.length}
+                  data-selected-count={selectedCount}
                   data-testid="table-route-host"
                   ref={hostRef}
                 />
@@ -519,36 +463,21 @@ export function MTablePlotRoute() {
                 )}
                 {info === null ? null : <RideInfo numbers={info.numbers} target={info.target} />}
                 {table === null && error === null ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: rows })}</div> : null}
-                {error === null ? null : <div className="histogram-fast-render-error" role="alert">{t('The table could not start.')} {error}</div>}
+                {error === null ? null : <div className="histogram-fast-render-error" role="alert">{t('The table could not start.')} {t.known(error)}</div>}
               </div>
             </div>
           </section>
           <aside className="control-panel">
             <section className="control-section">
               <h2>{t('Dataset')}</h2>
-              <Choice
-                label={t('Dataset')}
-                onChange={(value) => openRequest((params) => {
-                  if (value === 'live') params.set('webgpuData', 'stream-local');
-                  else params.delete('webgpuData');
-                })}
-                options={[['rides', t('Rides')], ['live', t('Live rides')]]}
-                testId="table-dataset"
-                value={isLive ? 'live' : 'rides'}
-              />
-              <Choice
-                label={t('Rows')}
-                onChange={(value) => openRequest((params) => params.set('points', value))}
-                options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), t.compact(count)])}
-                testId="table-rows"
-                value={String(rows)}
-              />
+              <TableDatasetChoices rows={rows} sizes={[...getDemoSizes(), ...largeSizes]} />
               <dl className="metrics-grid">
                 <div><dt>{t('Rows')}</dt><dd data-testid="table-row-count">{rowCount === 0 ? t('loading') : t.number(rowCount)}</dd></div>
                 <div><dt>{t('Visible')}</dt><dd>{rowCount === 0 ? t('loading') : t.number(visibleCount)}</dd></div>
               </dl>
-              <p className="compact-note">{t('Made-up taxi rides of one month.')} {isLive ? t('The stored rides arrive first, then a few new ones at a time.') : null}</p>
+              <p className="compact-note">{t('Made-up taxi rides of one month.')} {isLive ? t('The stored rides arrive first, then a few new ones at a time.') : null}{isLarge ? t('Compact columns: {$bytes :number} bytes per ride, with the pickup in whole minutes.', { bytes: rows <= MAX_ROWS_WITH_DRIVERS ? 8 : 7 }) : null}</p>
             </section>
+            {!canColor ? <FormulaLimit rows={MAX_COLORED_ROWS} /> : view === null ? null : <FormulaPanel chart="table" rows={rows} view={view} />}
             <section className="control-section">
               <h2>{t('Mouse and keys')}</h2>
               <Choice
@@ -562,7 +491,7 @@ export function MTablePlotRoute() {
                 <input checked={checkboxes} data-testid="table-checkboxes" onChange={({ target }) => setCheckboxes(target.checked)} type="checkbox" />
                 {t('Checkboxes')}
               </label>
-              {isLive ? null : (
+              {isLive || !canColor ? null : (
                 <div className="grid gap-1.5">
                   <span className="text-[0.8125rem] text-muted-foreground">{t('Color by zone')}</span>
                   <Choice
@@ -625,10 +554,10 @@ export function MTablePlotRoute() {
             <section className="control-section">
               <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
-                <div><dt>{t('Selected rows')}</dt><dd data-testid="table-selected-count">{selected.length === 0 ? t('none') : t.number(selected.length)}</dd></div>
+                <div><dt>{t('Selected rows')}</dt><dd data-testid="table-selected-count">{selectedCount === 0 ? t('none') : t.number(selectedCount)}</dd></div>
               </dl>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={() => void table?.commands.copySelection({ headers: true })} type="button">{t('Copy selected rows')}</button>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
+              <button className="secondary-link" disabled={selectedCount === 0} onClick={() => void table?.commands.copySelection({ headers: true })} type="button">{t('Copy selected rows')}</button>
+              <button className="secondary-link" disabled={selectedCount === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
               <p className="histogram-fast-export-status" role="status">
                 {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
                   : copied === 'hidden' ? t('A filter hides the selected rows.')
@@ -636,7 +565,7 @@ export function MTablePlotRoute() {
                     : t('Copied {$count :number} rows. Paste them into a spreadsheet.', { count: copied.count })}
               </p>
             </section>
-            {view === null ? null : <DataPanel chart="table" onApplied={finishRule} selectedSourceIndices={selected} view={view} />}
+            {view === null || isLarge ? null : <DataPanel chart="table" onApplied={finishRule} onKeepRows={keepSelected} selectedCount={selectedCount} selection={selected} view={view} />}
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
                 <summary><h2>{t('Advanced diagnostics')}</h2></summary>
@@ -650,8 +579,8 @@ export function MTablePlotRoute() {
                       </>
                     )}
                     <div><dt>{t('Row height')}</dt><dd>{`${t.number(rowHeight, { maximumSignificantDigits: 3 })} px`}</dd></div>
-                    <div><dt>{t('Time per frame')}</dt><dd data-testid="table-render-ms">{drawn.renderMs === undefined ? t('pending') : `${t.fixed(drawn.renderMs, 1)} ms`}</dd></div>
-                    <div><dt>{t('Time for the last order')}</dt><dd data-testid="table-order-ms">{drawn.orderMs === undefined ? t('pending') : `${t.fixed(drawn.orderMs, 0)} ms`}</dd></div>
+                    <LastFrameTime frame={lastFrame} label={t('Time per frame')} testId="table-render-ms" />
+                    <LastFrameTime digits={0} frame={lastOrder} label={t('Time for the last order')} testId="table-order-ms" />
                   </dl>
                 </div>
               </details>

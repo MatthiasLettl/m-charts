@@ -1,3 +1,5 @@
+import { LINE_END_STEPS, THIN_LINE_PX } from '../../m-line/core/shaders.js';
+
 /** The same drawing as the WebGL2 shaders in `m-line/core/shaders.ts`. */
 export const LINE_WEBGPU_SHADER = `
 struct Uniforms {
@@ -56,7 +58,7 @@ fn toClip(pixel: vec2f, style: u32, layer: f32) -> vec4f {
   let station = i32(vertex / 2u);
   let isEnd = station > uniforms.steps;
   var corner = vec2f(-1.0, 1.0);
-  if (uniforms.steps > 0) {
+  if (width > ${THIN_LINE_PX}.0 || uniforms.steps > ${LINE_END_STEPS}) {
     let angle = f32(select(station, 2 * uniforms.steps + 1 - station, isEnd)) / f32(uniforms.steps) * 1.57079633;
     corner = vec2f(-cos(angle), sin(angle));
   }
@@ -135,5 +137,18 @@ struct AreaOutput {
 
 @fragment fn areaFragment(input: AreaOutput) -> @location(0) vec4f {
   return vec4f(input.color.rgb, input.color.a * uniforms.opacity);
+}
+`;
+
+/** What a frame showed before, under something new. */
+export const PICTURE_WEBGPU_SHADER = `
+@group(0) @binding(0) var picture: texture_2d<f32>;
+
+@vertex fn pictureVertex(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4f {
+  return vec4f(vec2f(f32(vertex & 1u), f32(vertex >> 1u)) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment fn pictureFragment(@builtin(position) position: vec4f) -> @location(0) vec4f {
+  return textureLoad(picture, vec2i(position.xy), 0);
 }
 `;

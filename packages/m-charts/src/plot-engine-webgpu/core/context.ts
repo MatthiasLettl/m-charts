@@ -60,6 +60,9 @@ export async function leaseWebgpuContext(options: WebgpuContextOptions): Promise
       throw new Error('The canvas could not create a WebGPU context.');
     }
 
+    // The host of a plot can still be hidden. Browsers refuse a canvas without a size.
+    options.canvas.width ||= 1;
+    options.canvas.height ||= 1;
     const format = gpu.getPreferredCanvasFormat();
     canvasContext.configure({
       alphaMode: options.alphaMode ?? 'opaque',
@@ -124,16 +127,16 @@ export function selectWebgpuFeatures(adapter: GPUAdapter, timestampQuery: boolea
 }
 
 function requestDevice(adapter: GPUAdapter, options: WebgpuContextOptions): Promise<GPUDevice> {
-  const { requiredBufferSize, requiredStorageBufferBindingSize } = options;
   return adapter.requestDevice({
     requiredFeatures: selectWebgpuFeatures(adapter, options.requestTimestampQuery === true),
-    requiredLimits: {
-      ...(requiredBufferSize === undefined ? {} : { maxBufferSize: requiredBufferSize }),
-      ...(requiredStorageBufferBindingSize === undefined
-        ? {}
-        : { maxStorageBufferBindingSize: requiredStorageBufferBindingSize }),
-    },
+    requiredLimits: selectWebgpuLimits(adapter),
   });
+}
+
+/** Later data may have more rows than the first, and a plot more pixels. */
+export function selectWebgpuLimits({ limits }: GPUAdapter): Record<string, number> {
+  const { maxBufferSize, maxStorageBufferBindingSize, maxTextureDimension2D } = limits;
+  return { maxBufferSize, maxStorageBufferBindingSize, maxTextureDimension2D };
 }
 
 export async function diagnoseWebgpuSupport(): Promise<WebgpuSupportDiagnostic> {

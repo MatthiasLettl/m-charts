@@ -1,15 +1,21 @@
 import assert from 'node:assert/strict';
 
-import { BrushSelection, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
+import { addBrushedRows, BrushSelection, getMarkedRows, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
 import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
-import { CpuLineCount, countActiveRows, gatherLines, lineRowTotal, normalizeLineRows, sampleLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import { boundParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.ts';
+import { MarkedRows } from '../../packages/m-charts/src/m-parallel/core/markedRows.ts';
+import { CpuLineCount, countActiveRows, createMarkedLayer, gatherLines, lineRowTotal, normalizeLineRows, sampleLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import {
   countLines, createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineColorShift, lineDisplayValue, lineTableSize, heavyCellLimit, resolveLineRange, stepsCover, stepsMatch,
   writeEntryRows, writeRowEdges,
   type AxisSteps, type LineRange, type RowGrid,
 } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
-import { copyMaskBits, maskOffset, packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
+import { getRowMaskCount, rowMaskToIndices, type RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
+import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
+import { mixBits } from '../../packages/m-charts/src/plot-engine/core/mixBits.ts';
+import { createColumnPacker, packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 
 let seed = 11;
 const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
@@ -321,18 +327,124 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   assert.equal(countActiveRows(activeMask, 131), all.slice(0, 131).filter(visible).length);
 }
 
-// Brushes find the same rows as a check of each row, in one go or in slices.
+// Brushes find the same rows as a check of each row, in one go or in steps, and list them once somebody reads the list.
 {
   const brushes = { a: [{ max: 25, min: 10 }, { max: 50, min: 75 }], b: { max: 100, min: 50 } };
   const inside = (row: number) => ((a[row]! >= 10 && a[row]! <= 25) || (a[row]! >= 50 && a[row]! <= 75)) && b[row]! >= 50 && b[row]! <= 100;
   assert.deepEqual([...selectParallelRecordIdsByBrushes(buffers, brushes).sourceIndices], all.filter(inside));
-  const sliced = new BrushSelection({ ...buffers, activeMask }, brushes);
-  let slices = 1;
-  while (!sliced.run(-Infinity)) slices++;
-  assert.equal(slices, Math.ceil(count / 16_384));
-  assert.deepEqual([...sliced.result.sourceIndices], all.filter((row) => visible(row) && inside(row)));
-  assert.equal(sliced.result.selectedCount, sliced.result.sourceIndices.length);
   assert.equal(selectParallelRecordIdsByBrushes(buffers, {}).selectedCount, count);
+
+  const others = Uint32Array.from({ length: activeMask.length }, (_, word) => mixBits(word));
+  others[others.length - 1]! &= 0xffff_ffff >>> (32 - count % 32);
+  const views = [activeMask, others].map((mask) => ({ ...buffers, activeMask: mask }));
+  for (const isBound of [false, true]) {
+    if (isBound) for (const view of views) boundParallelBuffers.add(view);
+    // The second view has other visible rows of the same values.
+    for (const view of views) {
+      const isVisible = (row: number) => (view.activeMask[row >>> 5]! >>> (row & 31) & 1) === 1;
+      const result = selectParallelRecordIdsByBrushes(view, brushes);
+      const expected = all.filter((row) => isVisible(row) && inside(row));
+      assert.equal(result.selectedCount, expected.length);
+      const marked = getMarkedRows(result);
+      const layer = createMarkedLayer(view, marked)!;
+      assert.equal(layer.count, expected.length);
+      assert.deepEqual([...layer.rows!], expected);
+      assert.deepEqual([...result.sourceIndices], expected);
+      assert.equal(result.sourceIndices, result.sourceIndices);
+      // The rows of a brush in the other view.
+      const [next] = views.filter((other) => other !== view);
+      assert.deepEqual([...createMarkedLayer(next!, marked)!.rows!], expected.filter((row) => (next!.activeMask[row >>> 5]! >>> (row & 31) & 1) === 1));
+      assert.equal(selectParallelRecordIdsByBrushes(view, brushes) === result, isBound);
+    }
+  }
+  assert.equal(createMarkedLayer(buffers, getMarkedRows(selectParallelRecordIdsByBrushes(buffers, { a: { max: -5, min: -6 } }))), null);
+}
+
+// Many marked rows stay a mask, which more rows of a stream leave as it is.
+{
+  const recordCount = 2 ** 22 + 1_000;
+  const values = Float32Array.from({ length: recordCount }, (_, row) => mixBits(row) / 2 ** 32);
+  const large = { ...buffers, activeMask: undefined, recordCount, rawValuesByAxis: { a: values, b: values } };
+  const first = { ...large, recordCount: recordCount - 500 };
+  markAppended(large, first);
+  const selection = new BrushSelection(first, { a: { max: 0.75, min: 0.25 } });
+  assert.equal(selection.run(-Infinity), false);
+  assert.equal(selection.run(-Infinity), true);
+  const { selectedCount } = selection.result;
+  const marked = getMarkedRows(selection.result);
+  const expected = Array.from(values.keys()).filter((row) => row < recordCount - 500 && values[row]! >= 0.25 && values[row]! <= 0.75);
+  assert.equal(selectedCount, expected.length);
+  for (const rows of [marked, MarkedRows.list(Uint32Array.from(expected))]) {
+    const more = addBrushedRows(large, { a: { max: 0.75, min: 0.25 } }, first, rows)!;
+    assert.deepEqual([...more.sourceIndices], Array.from(values.keys()).filter((row) => values[row]! >= 0.25 && values[row]! <= 0.75));
+    const layer = createMarkedLayer(large, rows)!;
+    assert.equal(layer.rows, undefined);
+    assert.equal(layer.count, expected.length);
+    assert.deepEqual(rowMaskToIndices(layer.buffers.activeMask!), Uint32Array.from(expected));
+  }
+}
+
+// A brush only looks at the new rows of a stream, and what it has found before stays the same.
+for (const [most, share] of [[40, 0.3], [300_000, 0.3], [300_000, 0.9], [40, 0.001]] as const) {
+  const total = most === 40 ? 6_000 : 1_500_000;
+  const values = Float32Array.from({ length: total }, (_, row) => mixBits(row + 7) / 2 ** 32);
+  const brush = { a: { max: share, min: 0 } };
+  for (const isFiltered of [false, true]) {
+    let activeMask: RowMask | undefined;
+    const until = (recordCount: number) => {
+      if (isFiltered) {
+        const next = new Uint32Array(Math.ceil(recordCount / 32)).fill(0x7bdf_7bdf);
+        if (recordCount % 32 !== 0) next[next.length - 1]! &= 2 ** (recordCount % 32) - 1;
+        if (activeMask !== undefined) markAppended(next, activeMask);
+        activeMask = next;
+      }
+      const looked = { from: Infinity };
+      const read = values.subarray(0, recordCount);
+      const watched = { __parallelCompactGetValue: (row: number) => { looked.from = Math.min(looked.from, row); return read[row]!; }, length: recordCount };
+      return { buffers: { ...buffers, activeMask, rawValuesByAxis: { a: most === 40 ? watched as unknown as Float32Array : read, b: read }, recordCount } as ParallelBuffers, looked };
+    };
+    let rowCount = 100;
+    const { buffers: start } = until(rowCount);
+    let known = { buffers: start, rows: getMarkedRows(selectParallelRecordIdsByBrushes(start, brush)) };
+    const earlier: { count: number; rows: MarkedRows }[] = [];
+    for (let step = 0; rowCount < total; step++) {
+      rowCount = Math.min(total, rowCount + 1 + mixBits(step) % (step % 3 === 0 ? 3 : most));
+      const { buffers: next, looked } = until(rowCount);
+      markAppended(next, known.buffers);
+      const result = addBrushedRows(next, brush, known.buffers, known.rows);
+      if (most === 40) assert.ok(looked.from >= (known.buffers.recordCount & ~31), `${looked.from} of ${known.buffers.recordCount}`);
+      const expected = Array.from(values.subarray(0, rowCount).keys()).filter((row) => values[row]! <= Math.fround(share) && (!isFiltered || (0x7bdf_7bdf >>> (row & 31) & 1) === 1));
+      assert.equal(result?.selectedCount ?? known.rows.count, expected.length);
+      known = { buffers: next, rows: result === null ? known.rows : getMarkedRows(result) };
+      if (result === null) continue;
+      assert.equal(getRowMaskCount(known.rows.mask!), expected.length);
+      if (step % 4 === 0) assert.deepEqual(known.rows.rows, Uint32Array.from(expected));
+      else earlier.push({ count: expected.length, rows: known.rows });
+      if (step % 7 === 0) assert.deepEqual(rowMaskToIndices(known.rows.mask!), Uint32Array.from(expected));
+      const layer = createMarkedLayer(next, known.rows)!;
+      assert.equal(layer.count, expected.length);
+      if (layer.rows !== undefined) assert.deepEqual(layer.rows, Uint32Array.from(expected));
+    }
+    const all = known.rows.rows;
+    for (const { count, rows } of earlier) assert.deepEqual(rows.rows, all.subarray(0, count));
+    // Another filter also changes earlier rows.
+    const { buffers: next } = until(total);
+    const other = { ...next, activeMask: new Uint32Array(Math.ceil(total / 32)).fill(3) };
+    const expected = Array.from(values.keys()).filter((row) => values[row]! <= Math.fround(share) && (row & 31) < 2);
+    if (isFiltered) assert.deepEqual([...addBrushedRows(other, brush, known.buffers, known.rows)!.sourceIndices], expected);
+  }
+}
+
+// The difference to the next row is another one once there is a next row, also when the brush has as many rows as before.
+{
+  const after = (...change: number[]) => ({ ...buffers, activeMask: undefined, rawValuesByAxis: { a: Float64Array.from(change), b: new Float64Array(change.length) }, recordCount: change.length });
+  const brush = { a: { max: 0, min: 0 } };
+  const [first, next] = [after(2, 0), after(2, 3, 0)];
+  const rows = getMarkedRows(selectParallelRecordIdsByBrushes(first, brush));
+  assert.deepEqual([...rows.rows], [1]);
+  assert.deepEqual([...addBrushedRows(next, brush, first, rows)!.sourceIndices], [2]);
+  assert.deepEqual([...addBrushedRows(after(2, 0, 0), brush, first, rows)!.sourceIndices], [1, 2]);
+  assert.equal(addBrushedRows(after(2, 0, 3), brush, first, rows), null);
 }
 
 // Pages hold shares of the domain in 16 bits. Missing values and values outside of it stand out.
@@ -350,16 +462,127 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   source.domainsByAxis.x = { max: 9, min: 0, span: 9 };
   assert.equal(packValues(source, 1, 3, values), true);
   assert.equal(values[3], 65_534);
-  const target = new Uint32Array(3);
-  copyMaskBits(activeMask, 45, 70, target);
-  for (let bit = 0; bit < 70; bit++) assert.equal((target[bit >>> 5]! >>> (bit & 31)) & 1, Number(visible(45 + bit)));
-  assert.equal(maskOffset(5, 3), 32);
+  // Columns for the graphics card have the same values as rows, for views, for typed columns and for constant ones.
+  const long = 40_005;
+  const mixed = Float64Array.from({ length: long }, (_, row) => [Number.NaN, Infinity, -Infinity, -1, 0, 9, 9.00007, 9.00008][row % 97] ?? random() * 9);
+  const wide = {
+    axisCount: 4, axisOrder: ['a', 'b', 'c', 'd'],
+    domainsByAxis: { a: { max: 9, min: 0, span: 9 }, b: { max: 9, min: 0, span: 9 }, c: { max: 4, min: 4, span: 0 }, d: { max: 255, min: 0, span: 255 } },
+    rawValuesByAxis: {
+      a: mixed, b: { __parallelCompactGetValue: (row: number) => mixed[row]!, length: long } as unknown as Float64Array, c: Float32Array.from(mixed),
+      d: Uint8Array.from({ length: long }, () => random() * 256) as unknown as Float32Array,
+    },
+  };
+  for (const [from, to] of [[0, long], [32, 33], [7, 20_000]] as const) {
+    const rowByRow = new Uint16Array((to - from) * 4);
+    const clamped = packValues(wide, from, to - from, rowByRow);
+    const packed = wide.axisOrder.map((axis) => {
+      const words = new Uint32Array(Math.ceil((to - from) / 2));
+      return { clamped: createColumnPacker(wide.rawValuesByAxis[axis], wide.domainsByAxis[axis]!)(from, to, words), values: new Uint16Array(words.buffer, 0, to - from) };
+    });
+    assert.equal(packed.some((column) => column.clamped), clamped);
+    packed.forEach(({ values }, axis) => assert.deepEqual(values, rowByRow.filter((_, index) => index % 4 === axis), `axis ${axis}`));
+  }
+}
+
+// The kernel counts the same lines as the loops, for all types of columns and steps, also when it stops in between.
+{
+  const count = 100_003;
+  const far = 1.7e15;
+  const values = {
+    a: Float32Array.from({ length: count }, () => random() < 0.05 ? special[Math.floor(random() * special.length)]! : random() * 100),
+    b: Float64Array.from({ length: count }, () => random() < 0.05 ? NaN : far + Math.floor(random() * 100)),
+    c: Uint8Array.from({ length: count }, () => random() * 100),
+    d: Int16Array.from({ length: count }, () => random() * 200 - 100),
+    e: Uint32Array.from({ length: count }, () => random() * 100),
+  };
+  const styles = createParallelWebgpuBuffers({
+    axisOrder: ['a', 'b', 'c', 'd', 'e'], color: new Uint8Array(count * 4).map((_, index) => index % 28 === 3 ? 0 : random() * 256),
+    colorFormat: 'rgba8', ids: { length: count } as unknown as string[], valuesByAxis: values,
+  });
+  const mask = new Uint32Array(Math.ceil(count / 32)).map((_, word) => word % 9 < 3 ? 0xffff_ffff : word % 9 < 5 ? 0 : random() * 2 ** 32);
+  const lineCounter = createLineCounter()!;
+  const domains = { a: [0, 100], b: [far, far + 100], c: [0, 100], d: [-100, 100], e: [0, 100] } as const;
+  const pairs = [['a', 'b'], ['b', 'c'], ['c', 'd'], ['d', 'e'], ['e', 'a']] as const;
+  for (const [axisA, axisB] of pairs) {
+    for (const motion of [false, true]) {
+      const [stepsA, stepsB] = ([axisA, axisB] as const).map((axis, index) => {
+        const [min, max] = domains[axis];
+        const [grid, range] = [createRowGrid(120 + index * 70), { max: max - (max - min) * 0.2, min: min + (max - min) * 0.3 }];
+        return motion ? createMotionSteps(range, { max, min }, grid, 700) : createRowSteps(range, grid);
+      }) as [AxisSteps, AxisSteps];
+      for (const styled of [false, true]) {
+        for (const activeMask of [undefined, mask]) {
+          const layer = { buffers: { ...styles, activeMask }, count: countActiveRows(activeMask, count), styled, version: 1 };
+          const request = { a: stepsA, axisA, axisB, b: stepsB, layer, motion };
+          const [kernel, loop] = [new CpuLineCount(request, lineCounter), new CpuLineCount(request)];
+          while (!kernel.run(0)) assert.ok(kernel.started);
+          assert.ok(loop.run(Infinity));
+          const name = `${axisA} to ${axisB}, colors ${styled}, some rows ${activeMask !== undefined}`;
+          assert.ok(kernel.table.length === loop.table.length && kernel.table.every((sum, cell) => sum === loop.table[cell]), name);
+          assert.deepEqual(kernel.heavy, loop.heavy, name);
+        }
+      }
+    }
+  }
+  // So many opaque rows in each cell that their sums need more than 16 bits, also when they come in parts.
+  const many = 700_000;
+  const crowd = createParallelWebgpuBuffers({
+    axisOrder: ['a', 'b'], color: new Uint8Array(many * 4).fill(255).map((part, index) => index % 4 === 3 && random() < 0.1 ? random() * 256 : part - index % 3),
+    colorFormat: 'rgba8', ids: { length: many } as unknown as string[],
+    valuesByAxis: { a: Float32Array.from({ length: many }, random), b: Float32Array.from({ length: many }, random) },
+  });
+  const steps = createRowSteps({ max: 1, min: 0 }, createRowGrid(46));
+  const request = { a: steps, axisA: 'a', axisB: 'b', b: steps, layer: { buffers: crowd, count: many, styled: true, version: 1 }, motion: false };
+  const [kernel, loop] = [new CpuLineCount(request, lineCounter), new CpuLineCount(request)];
+  while (!kernel.run(0));
+  assert.ok(loop.run(Infinity));
+  assert.ok(loop.heavy.cells.some((sum) => sum > 65_535));
+  assert.deepEqual(kernel.heavy, loop.heavy);
+}
+
+// A sample has runs of rows from everywhere, and each of its lines stands for as many as the unit says.
+{
+  const count = 3_000_017;
+  const values = {
+    a: Float32Array.from({ length: count }, (_, row) => row / count), b: Float32Array.from({ length: count }, () => random()),
+  };
+  const all = createParallelWebgpuBuffers({ axisOrder: ['a', 'b'], ids: { length: count } as unknown as string[], valuesByAxis: values });
+  const steps = createRowSteps({ max: 1, min: 0 }, createRowGrid(20));
+  const lineCounter = createLineCounter();
+  for (const activeMask of [undefined, new Uint32Array(Math.ceil(count / 32)).fill(0x1111_1111)]) {
+    const layer = { buffers: { ...all, activeMask }, count: countActiveRows(activeMask, count), styled: false, version: 1 };
+    const tables = [undefined, lineCounter].map((memory) => {
+      const counter = new CpuLineCount({ a: steps, axisA: 'a', axisB: 'b', b: steps, layer, motion: false, share: 0.1 }, memory);
+      assert.ok(counter.run(Infinity));
+      assert.ok(counter.unit > 0.09 && counter.unit <= 0.1);
+      const lines = counter.heavy.cells.reduce((sum, value, index) => index % 2 === 1 ? sum + value : sum, counter.table.at(-1)!);
+      assert.ok(Math.abs(lines / counter.unit / layer.count - 1) < 1e-3, 'the lines of the sample stand for all rows');
+      return counter;
+    });
+    assert.deepEqual(tables[0]!.table, tables[1]!.table);
+    const rowSums = new Float64Array(lineTableSize(steps));
+    const { cells } = tables[0]!.heavy;
+    for (let index = 0; index < cells.length; index += 2) rowSums[cells[index]! % rowSums.length]! += cells[index + 1]!;
+    const used = rowSums.slice(4, -2);
+    assert.ok(Math.min(...used) > Math.max(...used) * 0.5, 'no part of the data is left out');
+  }
 }
 
 // The range of a typed column skips missing values and leaves infinite ones to the slow path with its error.
 assert.deepEqual(readColumnRange(Float32Array.of(3, Number.NaN, -2, 8, 1)), { max: 8, min: -2, missing: 1 });
 assert.deepEqual(readColumnRange(Uint8Array.of(3, 1)), { max: 3, min: 1, missing: 0 });
 assert.equal(readColumnRange(Float64Array.of(3, Number.POSITIVE_INFINITY)), null);
+// Long columns of small whole numbers are read in parts, until there is nothing smaller or larger to find.
+for (const values of [new Uint16Array(9_000_000).fill(500), new Int8Array(9_000_000).fill(5)]) {
+  assert.deepEqual(readColumnRange(values), { max: values[0], min: values[0], missing: 0 });
+  values[8_999_999] = 100;
+  values[4_500_000] = 1;
+  assert.deepEqual(readColumnRange(values), { max: Math.max(100, values[0]!), min: 1, missing: 0 });
+  values[7] = values instanceof Int8Array ? -128 : 0;
+  values[5_000_000] = values instanceof Int8Array ? 127 : 65_535;
+  assert.deepEqual(readColumnRange(values), { max: values[5_000_000], min: values[7], missing: 0 });
+}
 assert.throws(() => createParallelWebgpuBuffers({
   axisOrder: ['a'], ids: ['x'], valuesByAxis: { a: Float32Array.of(Number.NEGATIVE_INFINITY) },
 }), /finite number or missing/);

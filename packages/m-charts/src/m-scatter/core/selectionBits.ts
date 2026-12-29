@@ -1,5 +1,7 @@
+import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { countBits } from '../../client-data-view/core/rowMask.js';
 import { createSourceSelectionInSteps, type SourceSelection } from '../../client-data-view/core/sourceSelection.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
 import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import type { FastScatterPointColumns } from './types.js';
 
@@ -66,24 +68,57 @@ function markRows(
   return count;
 }
 
+/** The bits of rows that are a mask already, with room for rows that arrive later. */
+export function getKnownBits(
+  rows: Rows, columns: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>, capacity = columns.x.length,
+): SelectionBits | null {
+  if (getRowsCount(rows) === 0) return { bitset: new Uint32Array(0), count: 0, pending: false };
+  if (!(rows instanceof RowList) || rows.rowCount > columns.x.length || !hasOwnSource(columns)) return null;
+  const { count, mask } = rows;
+  const words = Math.ceil(capacity / 32);
+  if (words <= mask.length) return { bitset: mask, count, pending: false };
+  const bitset = new Uint32Array(words);
+  bitset.set(mask);
+  return { bitset, count, pending: false };
+}
+
+/** Stays the same object as long as the same rows are selected. */
+export type SelectionKey = object | null;
+
 /**
  * Finds the rows of a selection once for all who ask, also while they still wait
  * for it. The IDs must not change until `forget`.
  */
 export class SelectedRows {
   private lookup: {
-    readonly ids: Uint32Array; result?: SelectionBits; readonly rowCount: number;
+    readonly ids: Rows; result?: SelectionBits; readonly rowCount: number;
     readonly sourceIndex: Uint32Array | undefined; readonly work: RowWork<SelectionBits>;
   } | null = null;
+  private key: { readonly ids: Rows } | null = null;
+
+  /** Without `isKept`, an application can fill the array of the source index again at any time. */
+  constructor(private readonly isKept = false) {}
 
   forget(): void {
     this.lookup = null;
+    this.key = null;
   }
 
-  *find(ids: Uint32Array, { sourceIndex, x: { length: rowCount } }: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {
+  /** Counts with the same key have the same selected rows. */
+  getKey(ids: Rows | undefined): SelectionKey {
+    if (ids === undefined || getRowsCount(ids) === 0) return null;
+    if (this.key?.ids !== ids) this.key = { ids };
+    return this.key;
+  }
+
+  *find(ids: Rows, columns: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {
+    const sourceIndex = this.isKept && hasOwnSource(columns) ? undefined : columns.sourceIndex;
+    const { x, x: { length: rowCount } } = columns;
+    const known = sourceIndex === undefined ? getKnownBits(ids, { x }) : null;
+    if (known !== null) return known;
     let { lookup } = this;
     if (lookup?.ids !== ids || lookup.sourceIndex !== sourceIndex || lookup.rowCount !== rowCount) {
-      lookup = { ids, rowCount, sourceIndex, work: createSelectionBitsInSteps(ids, rowCount, sourceIndex) };
+      lookup = { ids, rowCount, sourceIndex, work: createSelectionBitsInSteps(listRows(ids), rowCount, sourceIndex) };
       this.lookup = lookup;
     }
     while (lookup.result === undefined) {

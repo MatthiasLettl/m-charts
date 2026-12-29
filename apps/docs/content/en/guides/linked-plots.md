@@ -25,10 +25,13 @@ link.on('change', () => console.log(`${link.getCount()} rows match`));
 `connect` returns a disposable that unlinks the chart. Disposing a chart unlinks it
 too. Both also remove its selection.
 
+Without `rowCount`, the link takes the number of rows from its charts and grows with
+[live charts](/guides/streaming/#link-live-charts).
+
 `connect` throws for charts without a client view, with another number of rows, with a
-`sourceIndex` column that reorders the rows, for live streams and for bars that were
-counted before. It also throws when a `validateWith` check of a view refuses the rows,
-and then changes nothing.
+`sourceIndex` column that reorders the rows and for bars that were counted before. It also throws when
+a `validateWith` check of a view refuses the rows, and then changes nothing. Without `rowCount`, the number of
+rows may differ as long as a linked live chart is still loading.
 
 ## How selections combine
 
@@ -64,7 +67,8 @@ column when they should filter each other.
 
 `getCount()` and `getRowMask()` without an id combine all selections. With an
 id they answer for that plot. `getSelection(id)` returns the rows of one
-selection.
+selection. If you only want to know whether there is one, `hasSelection(id)`
+does not list its rows.
 
 ## Select from your application
 
@@ -98,14 +102,19 @@ Rows are row numbers or `{ mask }` with one bit per row. Always wrap a mask: on
 its own, its words would count as row numbers. `createRowMask` and
 `rowMaskToIndices` convert between the two.
 
+With millions of selected rows, a mask is much faster than a list. `getSelectedRowMask(event, rowCount)`
+reads one from `selectionchange`, and `plot.update(selectRowMask(mask, rowCount))` marks its rows in a
+plot without a link.
+
 ## Previews
 
 Linked plots follow a gesture while it runs. Histograms count ranges on one
 column (a parallel axis or a histogram brush) from prepared tables, so each
 step costs well under a millisecond at any size. Plots that draw single rows
-follow up to `previewRowLimit` rows, 10,000,000 by default, and change at the
-end of the gesture above it. With many rows they can be a few frames behind the
-gesture, and plots that are out of view follow later. The same limit applies to histograms with more than
+follow at any size as well. With many rows they can be a few frames behind the
+gesture, and plots that are out of view follow later. To let them change only at
+the end of a gesture, set `previewRowLimit` to the number of rows from which that
+should happen. The limit also applies to histograms with more than
 64 colors, or with so many bins that a table would need more than 8 million cells.
 
 A gesture prepares the tables with its start, on parallel coordinates with its
@@ -176,7 +185,8 @@ If the device is lost, all of its plots are affected.
 
 Measured times are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
-The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows.
+The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows, and for up to 100 million
+if your computer allows it. Its button "Play through" moves a filter with every picture.
 
 The ways to combine selections (crossfilter, intersect, union and single) and the
 counts prepared in advance for instant previews follow ideas from

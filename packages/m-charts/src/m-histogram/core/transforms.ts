@@ -1,5 +1,6 @@
 import { collectSourceIndices } from './sourceIndices.js';
-import { readHistogramBinRows } from './aggregation.js';
+import { listHistogramBins, readHistogramBinRows } from './aggregation.js';
+import { copyFields, once } from './lazyFields.js';
 import type {
   HistogramAggregationSet,
   HistogramBin,
@@ -490,10 +491,7 @@ export function createHistogramMeasurementReference(
     return null;
   }
 
-  return {
-    ...hit.binRef,
-    canvasPoint: hit.canvasPoint,
-  };
+  return copyFields(hit.binRef, { canvasPoint: hit.canvasPoint });
 }
 
 export function createHistogramMeasurementEvent(
@@ -919,8 +917,9 @@ function normalizeSubplotViewport(
   fallback: HistogramSubplotViewport,
 ): HistogramSubplotViewport {
   return {
-    x: normalizeRange(viewport?.x, fallback.x),
-    y: normalizeRange(viewport?.y, fallback.y),
+    // The fallback can wait for counts, so it is only read when it is needed.
+    x: isRange(viewport?.x) ? normalizeRange(viewport.x, viewport.x) : normalizeRange(fallback.x, { max: 1, min: 0 }),
+    y: isRange(viewport?.y) ? normalizeRange(viewport.y, viewport.y) : normalizeRange(fallback.y, { max: 1, min: 0 }),
   };
 }
 
@@ -931,12 +930,14 @@ function createBinRef(
   ids: readonly string[] | undefined,
   sampleSize: number | undefined,
 ): HistogramBinRef {
+  // Finding the first rows of a bar can mean a look at all rows.
+  const getSampleIds = once(() => materializeSampleIds(subplot, binIndex, ids, sampleSize));
   return {
     bin: bin.descriptor,
     count: bin.totalCount,
     membership: bin.membership,
-    sampleIds: materializeSampleIds(subplot, binIndex, ids, sampleSize),
-    stack: bin.stack,
+    get sampleIds() { return getSampleIds(); },
+    get stack() { return bin.stack; },
   };
 }
 
@@ -980,6 +981,7 @@ function createSelectionResult(input: {
   const binDescriptors = input.selectedBins.map(
     (selectedBin) => selectedBin.bin.descriptor,
   );
+  const binsBySubplot = new Map<HistogramSubplotBins, Set<number>>();
   let sourceIndicesAvailable = true;
   let pendingMembership = false;
   let selectedSourceCount = 0;
@@ -997,16 +999,14 @@ function createSelectionResult(input: {
       continue;
     }
 
-    if (materializeSourceIndices) {
-      const binSourceIndices = readHistogramBinRows(
-        selectedBin.subplot,
-        selectedBin.binIndex,
-        { isOrdered: false, limit: Infinity },
-      );
-      if (binSourceIndices.length < membership.count) {
-        sourceIndicesAvailable = false;
-      }
-      sourceIndices.push(binSourceIndices);
+    const bins = binsBySubplot.get(selectedBin.subplot) ?? new Set();
+    binsBySubplot.set(selectedBin.subplot, bins.add(selectedBin.binIndex));
+  }
+  if (materializeSourceIndices && sourceIndicesAvailable && !pendingMembership) {
+    for (const [subplot, bins] of binsBySubplot) {
+      const lists = listHistogramBins(subplot, bins);
+      if (lists === null) sourceIndicesAvailable = false;
+      else sourceIndices.push(...lists);
     }
   }
 
@@ -1530,15 +1530,15 @@ function rangesIntersect(left: HistogramRange, right: HistogramRange): boolean {
   return left.min <= right.max && left.max >= right.min;
 }
 
+function isRange(range: HistogramRange | undefined): range is HistogramRange {
+  return range !== undefined && Number.isFinite(range.min) && Number.isFinite(range.max);
+}
+
 function normalizeRange(
   range: HistogramRange | undefined,
   fallback: HistogramRange,
 ): HistogramRange {
-  if (
-    range === undefined ||
-    !Number.isFinite(range.min) ||
-    !Number.isFinite(range.max)
-  ) {
+  if (!isRange(range)) {
     return normalizeRange(fallback, { max: 1, min: 0 });
   }
 

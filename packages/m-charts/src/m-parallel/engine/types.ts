@@ -1,5 +1,6 @@
 import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import type { ParallelInspectionQuery } from '../core/inspection.js';
+import type { MarkedRows } from '../core/markedRows.js';
 import type { ParallelClientViewBinding } from '../core/clientView.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
@@ -16,6 +17,7 @@ import type {
   ParallelWebgl2RendererSetupMetrics,
   ParallelWebgl2SegmentRendererOptions,
   ParallelWebgl2SelectedUpdateMetrics,
+  ParallelWebgpuPackedPage,
 } from '../core/index.js';
 import type { ParallelFastTheme, ParallelWebgl2DensityDiagnostics } from '../core/webglSegmentRenderer.js';
 import type { ParallelRenderMode } from '../core/density.js';
@@ -57,11 +59,17 @@ export interface ParallelFastRendererLike {
   updateTheme(theme: ParallelFastTheme | undefined): void;
   /** @internal Optional resident-buffer update for creation-bound client views. */
   updateClientViewBuffers?(buffers: ParallelBuffers): Promise<void>;
+  /** @internal Shows rows that a stream has added at the end. Returns false if they need a call of `draw`. */
+  appendRows?(buffers: ParallelBuffers, packedPages: readonly ParallelWebgpuPackedPage[]): boolean;
+  /** @internal Resolves when the picture shows all rows. */
+  settle?(): Promise<void>;
   updateAxisViewports?(
     axisViewports: ParallelAxisViewports,
     options?: { phase: 'commit' | 'preview' },
   ): void;
   updateBrushIntervals?(brushIntervals: ParallelBrushIntervals): void;
+  /** @internal Shows the rows inside of brushes that are still being dragged instead of the selected ones, until it gets null. */
+  previewBrushes?(brushIntervals: ParallelBrushIntervals | null): void;
   selectByBrushes?(
     buffers: ParallelBuffers,
     brushIntervals: ParallelBrushIntervals,
@@ -83,6 +91,8 @@ export interface ParallelFastHoverRendererLike {
     buffers: ParallelBuffers,
     sourceIndices: Uint32Array,
   ): ParallelWebgl2HoverUpdateMetrics;
+  /** @internal The same for rows that nothing has listed yet. */
+  setHoverRows?(buffers: ParallelBuffers, rows: MarkedRows): ParallelWebgl2HoverUpdateMetrics;
   updateTheme(theme: ParallelFastTheme | undefined): void;
   updateAxisViewports?(axisViewports: ParallelAxisViewports): void;
 }
@@ -110,7 +120,7 @@ export type ParallelFastHoverRendererFactory = (
 export interface ParallelFastPlotOptions {
   /** Creation-only preference. Unsupported inputs retain exact TypeScript computation. */
   aggregationBackend?: AggregationBackend;
-  /** Creation-only pipeline over resident source rows. */
+  /** Creation-only pipeline over resident source rows. Of the buffers, only the order of the axes can change afterwards. */
   clientView?: ParallelClientViewBinding;
   /** Visible range per axis. An axis without one shows all of its data. */
   axisViewports?: ParallelAxisViewports;
@@ -155,7 +165,7 @@ export interface ParallelFastPlotOptions {
   representativeRecordLimit?: number;
   /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
-  /** Waits this long before drawing a new selection, so fast changes are drawn once. */
+  /** Waits this long before drawing a new selection, so fast changes are drawn once. Default: 0. */
   selectedVisualUpdateDelayMs?: number;
   skipWebglContextLifecycle?: boolean;
   /** Defers initial brush selection until an asynchronous renderer is ready. */

@@ -15,7 +15,7 @@ function findRow(x: ArrayLike<number>, isPast: (value: number) => boolean): numb
   let low = 0;
   let high = x.length;
   while (low < high) {
-    const middle = (low + high) >>> 1;
+    const middle = low + Math.floor((high - low) / 2);
     const value = x[middle]!;
     if (!Number.isFinite(value) || isPast(value)) high = middle;
     else low = middle + 1;

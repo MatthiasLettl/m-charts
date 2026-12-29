@@ -265,6 +265,9 @@ const wasmSession = FastScatterWebgpuWasmAggregationSession.create(
   true,
 );
 assert.notEqual(wasmSession, null);
+assert.equal(FastScatterWebgpuWasmAggregationSession.create(
+  { ...wasmColumns, y: { value: Int32Array.of(-1, -1, 2, 3, 4, 5) } }, { xLabel: 'x', plots: [{ id: 'value', label: 'Value', yKey: 'value' }] }, true,
+), null, 'its kernel does not know numbers below zero');
 const heatRequest = {
   heatBinPx: 20,
   hoverSourceIndex: 1,
@@ -379,7 +382,9 @@ assert.doesNotMatch(rendererSource, /MAX_RENDERED_POINTS/u, 'All points are draw
 assert.doesNotMatch(rendererSource, /SETTLED_LOD_POINTS_PER_PIXEL/u);
 assert.doesNotMatch(rendererSource, /TARGET_EXACT_CHUNK_GPU_MS/u);
 assert.match(rendererSource, /workTexture/u);
-assert.match(rendererSource, /createRenderPipelineAsync/u);
+assert.match(readFileSync(
+  new URL('../../packages/m-charts/src/m-scatter-webgpu/core/pipelines.ts', import.meta.url), 'utf8',
+), /createRenderPipelineAsync/u);
 assert.match(rendererSource, /sourceUploadBytes: 0/u);
 assert.match(rendererSource, /visibleBuffer/u);
 // Draw projection correctness is exercised by real-GPU pixel comparisons in

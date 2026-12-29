@@ -1,8 +1,11 @@
+import type { Rows } from '../../client-data-view/core/rowList.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
 import type {
   XyAxisMode, XyColumns, XyDataDomain, XyHoverEvent, XyInteractionMode, XyMeasurementEvent, XyMetricsEvent, XyPlotRect,
   XyPlotSpec, XyRange, XySelectionEvent, XySelectionPoint, XyViewport, XyViewportChangePhase, XyViewportChangeReason,
 } from '../core/index.js';
+import type { XyClientViewEvaluation } from '../core/clientView.js';
 import type { XyPlotCommands } from './commands.js';
 import type { XyEngineEventName, XyEngineEvents } from './events.js';
 import type {
@@ -70,10 +73,14 @@ export interface XyRendererOptions extends XyControllerOptions {
 
 export interface XyRendererAppendOptions {
   readonly capacity: number;
+  /** The view of all rows. `columns` are the ones that it shows. */
+  readonly clientView?: XyClientViewEvaluation;
   readonly columns: XyColumns;
   readonly maxPointSize?: number;
   /** Packed style words for only the appended `[startPoint, columns.length)` range. */
   readonly packedStyles?: Uint32Array;
+  /** The columns behind `clientView`. */
+  readonly sourceColumns?: XyColumns;
   readonly startPoint: number;
 }
 
@@ -83,6 +90,8 @@ export interface XyRendererLike {
   finishDataAppend?(): Promise<void> | void;
   render(): void;
   resize(widthCssPx: number, heightCssPx: number, devicePixelRatio: number): void;
+  /** Work on a change of the rows so far, which more rows have to wait for. Null without any. */
+  settle?(): Promise<void> | null;
   update(options: Partial<XyControllerOptions>): void;
   updateViewport?(viewport: XyViewport, context: {
     generation: number; phase: XyViewportChangePhase; reason: XyViewportChangeReason;
@@ -153,7 +162,9 @@ export type XyChartShape =
 export interface XyChartSelection {
   readonly candidateCount: number;
   readonly mode: string;
-  readonly sourceIndices: Uint32Array;
+  readonly rows: Rows;
+  /** Also the rows that a client view hides. */
+  readonly shapeRows?: RowMask;
 }
 
 /** What one chart type adds to the shared engine. */
@@ -163,7 +174,6 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   readonly overlayClassName: string;
   /** Starts the test ids of the canvas and the overlay. */
   readonly testId: string;
-  calculateDomain(columns: XyColumns, spec: XyPlotSpec): XyDataDomain;
   /** False while no single points are drawn that could get a marker. */
   canMarkPoints?(options: Options): boolean;
   /** Commands that only this chart has. */
@@ -184,9 +194,17 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   /** Describes a row that the app chose. By default the first column with a value in it. */
   hoverAtRow?(row: number, plotId: string, context: XyChartContext<Options, Renderer>): XyHoverEvent | null;
   /** Builds what a fast hover needs, or returns null when it is there. */
-  prepareHover?(plotId: string, context: XyChartContext<Options, Renderer>): Promise<unknown> | null;
+  prepareHover?(
+    plotId: string, context: XyChartContext<Options, Renderer>, pointer: { pointerCssX: number; pointerCssY: number },
+  ): Promise<unknown> | null;
   /** Selects what is drawn instead of single rows. Null means the rows inside the shape. */
   selectAggregates?(shape: XyChartShape, context: XyChartContext<Options, Renderer>): XyChartSelection | null;
+  /** The same without blocking the page. Null once `isCurrent` is false. */
+  selectAggregatesAsync?(
+    shape: XyChartShape, context: XyChartContext<Options, Renderer>, isCurrent: () => boolean,
+  ): Promise<XyChartSelection | null>;
+  /** Another one means that a selection of the same shape can have other rows. */
+  selectionMode?(options: Options): string;
   showsAggregates?(context: XyChartContext<Options, Renderer>): boolean;
   /** Additional fields of `getRenderSnapshot` and `getStateSnapshot`. */
   renderSnapshot?(context: XyChartContext<Options, Renderer>): object;

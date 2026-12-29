@@ -1,15 +1,22 @@
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
+import { getStreamGate } from '../../client-data-view/core/streamGate.js';
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { findRowsInRanges } from '../../client-data-view/core/columnScan.js';
-import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createLinkSteps, NO_STEP } from '../../client-data-view/core/linkSteps.js';
+import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
+import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import {
-  createLinkHistory, equalRows, getVisibleLinkedRows, isVisibleLinkedRows, objectKey, registerLinkAdapter,
+  createLinkHistory, equalRows, isVisibleLinkedRows, limitRows, objectKey, registerLinkAdapter,
   type LinkGesture, type LinkRange,
 } from '../../client-data-view/core/linkAdapter.js';
 import {
   normalizeParallelBrushIntervals, type ParallelActiveBrushInterval, type ParallelBrushIntervals, type ParallelBuffers,
 } from '../core/index.js';
-import { isExplicitParallelSelection } from './createParallelEngine.js';
+import { BrushSelection, findNewBrushedRows } from '../core/brushSelection.js';
+import { isNumericColumn } from '../core/columnRange.js';
+import { MarkedRows } from '../core/markedRows.js';
+import { getParallelInternals, isExplicitParallelSelection } from './createParallelEngine.js';
 import type { ParallelFastPlotInstance } from './types.js';
 
 /** Previews snap to this many steps of the axis. The committed brush is exact. */
@@ -23,46 +30,44 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   repeatsBrushes(): boolean;
   setHighlight(rows: RowMask | null): void;
 }): { selectBrushesAgain(): void } {
-  const rowCount = getBuffers().recordCount;
+  const getRowCount = () => getBuffers().recordCount;
 
   const normalize = (intervals: ParallelBrushIntervals) =>
     normalizeParallelBrushIntervals(intervals, getBuffers().axisOrder);
 
+  /** The rows that have a value on all of these axes. */
+  const getRows = (axes: readonly string[], buffers = getBuffers()) => getValueRows(buffers, axes.map((axis) => buffers.rawValuesByAxis[axis]));
+
   /** Rows inside a brush on every brushed axis, also rows that are hidden at the moment. */
   function findRows(brushes: readonly ParallelActiveBrushInterval[]): RowMask {
-    let result: RowMask | null = null;
-    for (const axis of new Set(brushes.map((brush) => brush.parameter))) {
-      const mask = findRowsInRanges(getBuffers().rawValuesByAxis[axis]!, rowCount, brushes.filter(({ parameter }) => parameter === axis));
-      result = result === null ? mask : combineRowMasks(result, mask, 'intersect');
-    }
-    return result ?? new Uint32Array(Math.ceil(rowCount / 32));
+    if (brushes.length === 0) return new Uint32Array(Math.ceil(getRowCount() / 32));
+    const intervals: Record<string, ParallelActiveBrushInterval[]> = {};
+    for (const brush of brushes) (intervals[brush.parameter] ??= []).push(brush);
+    const selection = new BrushSelection(getBuffers(), intervals);
+    selection.run(Infinity);
+    return limitRows(selection.rows, getRows(Object.keys(intervals)));
   }
 
-  function getSteps(axis: string) {
-    const { max, min } = getBuffers().domainsByAxis[axis]!;
-    const scale = max > min ? AXIS_STEP_COUNT / (max - min) : 0;
-    const toStep = (value: number) =>
-      Math.max(0, Math.min(AXIS_STEP_COUNT - 1, Math.floor((value - min) * scale)));
-    return { max, min, toStep };
+  const getSteps = (axis: string) => cutAxis(getBuffers().domainsByAxis[axis]!);
+
+  function findNewRows(brushes: readonly ParallelActiveBrushInterval[], first: number, rowCount: number): RowMask {
+    const buffers = getStreamGate<ParallelBuffers>(plot)!.readRows(rowCount);
+    const shown = getRows(brushes.map(({ parameter }) => parameter), buffers);
+    return limitRows(findNewBrushedRows(buffers, brushes, first), shown && shown.subarray(first >>> 5));
   }
 
   /** A range along one axis. The brushes on the other axes stay as they are. */
   function getRange(axis: string, brushes: readonly ParallelActiveBrushInterval[]): LinkRange {
     const values = getBuffers().rawValuesByAxis[axis]!;
-    const { max, min, toStep } = getSteps(axis);
+    const steps = getSteps(axis);
+    const shown = getRows([axis]);
     const others = brushes.filter((brush) => brush.parameter !== axis);
     return {
       dimension: {
-        createSteps() {
-          const steps = new Int16Array(rowCount);
-          for (let row = 0; row < rowCount; row += 1) {
-            const value = values[row]!;
-            steps[row] = value >= min && value <= max ? toStep(value) : -1;
-          }
-          return steps;
-        },
-        key: JSON.stringify([axis, objectKey(values), min, max]),
+        createSteps: () => createAxisSteps(values, steps, shown),
+        key: JSON.stringify([axis, objectKey(values), objectKey(shown), steps.min, steps.max]),
         stepCount: AXIS_STEP_COUNT,
+        values,
       },
       ...(others.length === 0 ? {} : {
         required: { key: JSON.stringify(others), rows: () => findRows(others) },
@@ -96,6 +101,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
         ? undefined
         : { ...getRange(axis, brushes), exact: createExactTest(axis, dragged), steps: mergeSteps(dragged, getSteps(axis)) },
       rows: () => findRows(brushes),
+      selectNew: (first, rowCount) => findNewRows(brushes, first, rowCount),
     };
   }
 
@@ -114,11 +120,11 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   }
 
   /** Rows replace the brushes, as a plot has one selection. */
-  function showRows(rows: Uint32Array): void {
+  function showRows(rows: MarkedRows): void {
     replacing = true;
     try {
       if (hasBrushes()) plot.commands.clearBrushes();
-      plot.commands.setSelectedSourceIndices(rows);
+      getParallelInternals(plot).selectRows(rows);
     } finally { replacing = false; }
   }
 
@@ -132,11 +138,12 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     else selectBrushes();
   });
   plot.on('selectionchange', (event) => {
-    if (replacing) return;
+    // Reading the rows of a brush lists them.
+    if (replacing || (commandRows === undefined && !isExplicitParallelSelection(event))) return;
     const { sourceIndices } = event;
     if (isExplicitParallelSelection(event)) {
       commandRows = sourceIndices;
-      history.add({ kind: 'replace', known: true, rows: () => createRowMask(sourceIndices, rowCount) }, false);
+      history.add({ kind: 'replace', known: true, rows: () => createRowMask(sourceIndices, getRowCount()) }, false);
     } else if (commandRows !== undefined && !isVisibleLinkedRows(sourceIndices) && !equalRows(sourceIndices, commandRows)) {
       commandRows = undefined;
       history.reset();
@@ -148,9 +155,9 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   registerLinkAdapter(plot, {
     clear() {
       const own = history.get();
-      const { brush, selectedSourceIndices } = plot.commands.getStateSnapshot();
+      const { brush, selection } = plot.commands.getStateSnapshot();
       // Also brushes of a preview, and rows that other plots hide.
-      if (selectedSourceIndices.length > 0 || normalize(brush.brushIntervals).length > 0 || own?.keepEmpty ||
+      if (selection.selectedCount > 0 || normalize(brush.brushIntervals).length > 0 || own?.keepEmpty ||
         own?.rows().some((word) => word !== 0)) plot.commands.clearBrushes();
     },
     getRanges: (name) => getBuffers().axisOrder
@@ -158,7 +165,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
       .map((axis) => getRange(axis, normalize(committed))),
     getSelection: () => history.get(),
     observe(listener) {
-      if (commandRows !== undefined && hasBrushes()) showRows(commandRows);
+      if (commandRows !== undefined && hasBrushes()) showRows(MarkedRows.list(commandRows));
       const subscriptions = [
         plot.on('brushpreview', (event) => {
           if (event.defaultAction === 'select') listener.preview(createGesture(event.brushIntervals, committed));
@@ -168,17 +175,17 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
         }),
         // A command does not remove the brushes of a plot without a link.
         history.listen({ ...listener, commit(gesture) {
-          if (commandRows !== undefined && hasBrushes()) showRows(commandRows);
+          if (commandRows !== undefined && hasBrushes()) showRows(MarkedRows.list(commandRows));
           listener.commit(gesture);
         } }),
         plot.use(() => toDisposable(() => listener.dispose())),
       ];
       return toDisposable(() => disposeAll(subscriptions));
     },
-    rowCount,
+    get rowCount() { return getRowCount(); },
     setHighlight,
     showSelection(rows) {
-      showRows(getVisibleLinkedRows(rows, view.evaluate().activeMask));
+      showRows(MarkedRows.linked(rows, view.evaluate().activeMask, getRowCount()));
       commandRows = undefined;
       history.reset();
     },
@@ -191,10 +198,40 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   };
 }
 
-function mergeSteps(
-  brushes: readonly ParallelActiveBrushInterval[],
-  { max, min, toStep }: { max: number; min: number; toStep(value: number): number },
-): (readonly [number, number])[] {
+interface AxisSteps {
+  readonly max: number;
+  readonly min: number;
+  readonly scale: number;
+  toStep(value: number): number;
+}
+
+/** @internal */
+export function cutAxis({ max, min }: { readonly max: number; readonly min: number }): AxisSteps {
+  const scale = max > min ? AXIS_STEP_COUNT / (max - min) : 0;
+  return { max, min, scale, toStep: (value) => Math.max(0, Math.min(AXIS_STEP_COUNT - 1, Math.floor((value - min) * scale))) };
+}
+
+/** @internal */
+export function createAxisSteps(values: ArrayLike<number>, axis: AxisSteps, shown: RowMask | null = null): RowWork<Int16Array> {
+  const { max, min, toStep } = axis;
+  return createLinkSteps(Int16Array, values, getStepNumber(values, axis), (steps, from, to) => {
+    for (let row = from; row < to; row += 1) {
+      const value = values[row]!;
+      steps[row] = value >= min && value <= max ? toStep(value) : -1;
+    }
+  }, shown);
+}
+
+/** The calculation of `toStep`, with `NO_STEP` outside of the axis. Null when only a loop can read the column. */
+function getStepNumber(values: ArrayLike<number>, { max, min, scale }: AxisSteps): NumberKernel | null {
+  if (!isNumericColumn(values)) return null;
+  const number = (value: number): NumberKernel => ({ op: 'number', value });
+  const position: NumberKernel = { numbers: [{ numbers: [{ op: 'column', values }, number(min)], op: 'subtract' }, number(scale)], op: 'multiply' };
+  const step: NumberKernel = { numbers: [{ numbers: [{ number: position, op: 'floor' }, number(AXIS_STEP_COUNT - 1)], op: 'min' }, number(0)], op: 'max' };
+  return { number: step, op: 'pick', otherwise: number(NO_STEP), rows: { max, min, op: 'range', values } };
+}
+
+function mergeSteps(brushes: readonly ParallelActiveBrushInterval[], { max, min, toStep }: AxisSteps): (readonly [number, number])[] {
   const runs: [number, number][] = [];
   const ranges = brushes
     .filter((brush) => brush.max >= min && brush.min <= max)

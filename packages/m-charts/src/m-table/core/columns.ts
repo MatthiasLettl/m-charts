@@ -1,5 +1,9 @@
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { datetimeBigInt } from '../../client-data-view/core/expressions.js';
+import { createCategoryFinder } from '../../client-data-view/core/fieldDecoding.js';
+import { isRowMarked, type RowMask } from '../../client-data-view/core/rowMask.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
+import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import type { XyDatetimeNsAxis, XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
 import type { TableAlign, TableColumnKind, TableColumns, TableColumnSpec, TableColumnValues, TablePlotSpec } from './types.js';
 
@@ -17,6 +21,10 @@ export interface TableColumnSource {
   read(row: number): ClientDataValue;
   /** For bars and statistics. Not a number for a missing value, null for text. */
   readonly readNumber: ((row: number) => number) | null;
+  /** The rows that a formula has a value for, unless it has one for all of them. The others have a number here that nobody should see. */
+  readonly valueRows?: RowMask;
+  /** The number in `values` that stands for no value, when a formula has such rows. */
+  readonly missingCode?: number;
 }
 
 export interface ResolvedTableColumn {
@@ -29,6 +37,8 @@ export interface ResolvedTableColumn {
   readonly source: TableColumnSource;
   readonly spec: TableColumnSpec;
   readonly unit?: string;
+  /** The ones of now. `source` can be older, as its values stay the same when a filter changes. */
+  readonly valueRows?: RowMask;
   format(row: number): string;
 }
 
@@ -81,12 +91,11 @@ export function createColumnSource(
   const data = values as ArrayLike<ClientDataValue>;
   const base = { axis, kind, length, values: data };
   if (kind === 'categorical') {
-    const categories = axis?.kind === 'categorical' || axis?.kind === 'boolean'
-      ? new Map(axis.categories.map(({ encoded, value }) => [encoded, value])) : null;
+    const findCategory = axis?.kind === 'categorical' || axis?.kind === 'boolean' ? createCategoryFinder({ count: axis.categories.length, list: axis.categories }) : null;
     return { ...base, read: (row) => {
       const value = data[row];
       if (isMissing(value)) return null;
-      return categories !== null && typeof value === 'number' ? categories.get(value) ?? null : value;
+      return findCategory !== null && typeof value === 'number' ? findCategory(value)?.value ?? null : value;
     }, readNumber: null };
   }
   if (kind === 'boolean') {
@@ -106,9 +115,13 @@ export function createColumnSource(
       if (isMissing(value)) return null;
       if (time === undefined || typeof value !== 'number') return datetimeBigInt(value);
       const exact = time.epochNsValues?.[row];
-      return exact === undefined || exact === '' ? decodeTime(time, value) : BigInt(exact);
+      return exact === undefined || exact === '' ? Number.isFinite(value) ? decodeTime(time, value) : null : BigInt(exact);
     };
-    if (time !== undefined && ArrayBuffer.isView(values)) return { ...base, read, readNumber: (row) => data[row] as number };
+    if (time !== undefined && isNumberArray(values)) {
+      // An infinite number is no time.
+      const readNumber = (row: number) => Number.isFinite(data[row]) ? data[row] as number : Number.NaN;
+      return { ...base, read, readNumber };
+    }
     // A number has no room for the nanoseconds of a full date.
     let origin: bigint | null = null;
     for (let row = 0; origin === null && row < length; row += 1) origin = read(row);
@@ -137,6 +150,27 @@ export function createColumnSource(
   }, readNumber };
 }
 
+/** Calculates the same as `readNumber` for all rows at once. Null for values that no kernel reads. */
+export function getNumberKernel({ axis, kind, values }: TableColumnSource): NumberKernel | null {
+  if (!(isNumberArray(values) || values instanceof BigInt64Array)) return null;
+  const column: NumberKernel = { op: 'column', values };
+  if (kind === 'boolean') return { number: column, op: 'lookup', table: Float64Array.of(0, 1) };
+  if (kind === 'datetime-ns') {
+    if (axis?.kind === 'datetime-ns') {
+      if (!(values instanceof Float32Array || values instanceof Float64Array)) return values instanceof BigInt64Array ? null : column;
+      // An infinite number is no time, and zero times infinity is no number.
+      return { numbers: [column, { numbers: [column, { op: 'number', value: 0 }], op: 'multiply' }], op: 'add' };
+    }
+    if (!(values instanceof BigInt64Array) || values.length === 0) return null;
+    const elapsed: NumberKernel = { op: 'elapsed', times: [{ number: { op: 'number', value: 0 }, origin: values[0]! }, { epochs: values }] };
+    return { numbers: [elapsed, { op: 'number', value: 1_000_000 }], op: 'divide' };
+  }
+  if (kind !== 'numeric') return null;
+  const { encodedOffset: offset = 0, encodedScale: scale = 1 } = axis?.kind === 'numeric' ? axis : {};
+  const scaled: NumberKernel = scale === 1 ? column : { numbers: [column, { op: 'number', value: scale }], op: 'multiply' };
+  return offset === 0 ? scaled : { numbers: [scaled, { op: 'number', value: offset }], op: 'add' };
+}
+
 /** What a column shows. Row numbers on an axis stand for the values of another column. */
 export function resolveIndexDisplay(values: TableColumnValues, axis: XyEncodedAxis | undefined): { readonly axis?: XyEncodedAxis; readonly values: TableColumnValues } {
   const shown = axis?.kind === 'numeric' ? axis.indexDisplay : undefined;
@@ -150,6 +184,22 @@ export function sampleRows(length: number, count = SAMPLE_ROWS): number[] {
     : Array.from({ length: count }, (_, index) => Math.floor((index + 0.5) * length / count));
 }
 
+/** Whether a formula or an application has a value for the row, which can still be missing. */
+export const hasValue = (valueRows: RowMask | undefined, row: number): boolean => valueRows === undefined || isRowMarked(valueRows, row);
+
+/** Whether both have a value for the same ones of the first rows. */
+export function hasSameValueRows(left: RowMask | undefined, right: RowMask | undefined, rowCount: number): boolean {
+  if (left === right) return true;
+  for (let word = 0; word * 32 < rowCount; word += 1) {
+    const different = (left?.[word] ?? -1) ^ (right?.[word] ?? -1);
+    if (different !== 0 && (rowCount - word * 32 >= 32 || different << (32 - rowCount % 32) !== 0)) return false;
+  }
+  return true;
+}
+
+const sampleValues = <Value>({ length, valueRows }: TableColumnSource, read: (row: number) => Value): Value[] =>
+  sampleRows(length).filter((row) => hasValue(valueRows, row)).map(read);
+
 /** Decimals that show all of the numbers without noise, or null when there are too many. */
 function findDecimals(numbers: readonly number[], getNoise: (value: number) => number, from = 0): number | null {
   for (let decimals = from; decimals <= MAX_DECIMALS; decimals += 1) {
@@ -160,7 +210,7 @@ function findDecimals(numbers: readonly number[], getNoise: (value: number) => n
 }
 
 function createNumberFormat(source: TableColumnSource, locale: string): (row: number) => string {
-  const numbers = sampleRows(source.length).map((row) => source.readNumber!(row)).filter(Number.isFinite);
+  const numbers = sampleValues(source, source.readNumber!).filter(Number.isFinite);
   const largest = numbers.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
   const isTiny = largest > 0 && largest < 1e-4;
   // Identifiers have many digits, and all of them count.
@@ -218,21 +268,18 @@ export function createTimeFormat(sample: readonly bigint[]): (time: bigint) => s
 }
 
 function createFormat(source: TableColumnSource, { format }: TableColumnSpec, locale: string): (row: number) => string {
-  if (format !== undefined) return (row) => format(source.read(row), row);
+  if (format !== undefined) return (row) => format(hasValue(source.valueRows, row) ? source.read(row) : null, row);
   if (source.kind === 'numeric') return createNumberFormat(source, locale);
   if (source.kind === 'datetime-ns') {
-    const formatTime = createTimeFormat(sampleRows(source.length).map((row) => source.read(row) as bigint | null).filter((time) => time !== null));
+    const formatTime = createTimeFormat(sampleValues(source, (row) => source.read(row) as bigint | null).filter((time) => time !== null));
     return (row) => {
       const time = source.read(row) as bigint | null;
       return time === null ? '' : formatTime(time);
     };
   }
   const { axis } = source;
-  const labels = axis?.kind === 'categorical' ? new Map(axis.categories.map(({ encoded, label }) => [encoded, label])) : null;
-  return (row) => {
-    const label = labels?.get(source.values[row] as number);
-    return label ?? String(source.read(row) ?? '');
-  };
+  const findCategory = axis?.kind === 'categorical' ? createCategoryFinder({ count: axis.categories.length, list: axis.categories }) : null;
+  return (row) => findCategory?.(source.values[row])?.label ?? String(source.read(row) ?? '');
 }
 
 /** Checks the columns of a table and finds out how to show them. */
@@ -248,10 +295,14 @@ export function resolveTableColumns(
     const axis = spec.key === undefined ? undefined : columns.axisByColumn?.[spec.key];
     const { minWidth = spec.key === undefined ? 32 : 48, maxWidth = 1200 } = spec;
     const isRight = source.kind === 'numeric';
+    const { valueRows } = source;
+    const format = createFormat(source, spec, locale);
     return {
-      align: spec.align ?? (isRight ? 'right' : 'left'), format: createFormat(source, spec, locale), id,
+      align: spec.align ?? (isRight ? 'right' : 'left'),
+      format: valueRows === undefined || spec.format !== undefined ? format : (row) => isRowMarked(valueRows, row) ? format(row) : '', id,
       label: spec.label ?? axis?.title ?? spec.key ?? '', maxWidth: Math.max(minWidth, maxWidth), minWidth, sortable: spec.sortable !== false && spec.key !== undefined, source, spec,
       unit: spec.unit ?? axis?.unit ?? (source.kind === 'datetime-ns' && spec.format === undefined ? 'UTC' : undefined),
+      valueRows,
     };
   });
 }

@@ -1,6 +1,9 @@
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
+import { readWebglGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
-import { viewportNormalizedValue } from './inspection.js';
+import { getListedRows, InspectionColumn } from './inspection.js';
+import { markLine, markOf, MAX_MARKS } from './lineMarks.js';
+import { hasSameHover, type MarkedRows } from './markedRows.js';
 import {
   type ParallelAxisViewports,
   parallelRenderedNormalizedValueToDisplayValue,
@@ -31,17 +34,20 @@ export interface ParallelWebgl2HoverOverlayRendererOptions {
   theme?: ParallelFastTheme;
 }
 
-// Stream large overlap groups in bounded batches instead of expanding the
-// Cartesian product of axes and records in host and graphics memory.
-const MAX_BATCH_SEGMENTS = 65_536;
+/** Large groups go to the graphics card in parts with this many heights. */
+const MAX_BATCH_PLACES = 2 ** 22;
+const PLACES = 65_535;
 const VERTEX_SHADER_SOURCE = `#version 300 es
-in vec2 a_position;
+layout(location = 0) in vec2 a_axes;
+layout(location = 1) in float a_start;
+layout(location = 2) in float a_end;
 
 uniform float u_axisSpan;
 
 void main() {
-  float x = u_axisSpan <= 0.0 ? 0.0 : (a_position.x / u_axisSpan) * 2.0 - 1.0;
-  float y = a_position.y * 2.0 - 1.0;
+  bool isStart = gl_VertexID == 0;
+  float x = (isStart ? a_axes.x : a_axes.y) / u_axisSpan * 2.0 - 1.0;
+  float y = (isStart ? a_start : a_end) * 2.0 - 1.0;
   gl_Position = vec4(x, y, 0.0, 1.0);
 }
 `;
@@ -58,6 +64,29 @@ void main() {
 }
 `;
 
+/** Pixels of lines from which marking them is faster than drawing each line, without a graphics card. */
+const MIN_MARKED_PIXELS = 2 ** 16;
+const MARKS_VERTEX_SOURCE = `#version 300 es
+void main() {
+  gl_Position = vec4(float((gl_VertexID << 1) & 2) * 2.0 - 1.0, float(gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+/** The pixels that have at least this mark, see `markOf`. */
+const MARKS_FRAGMENT_SOURCE = `#version 300 es
+precision highp float;
+uniform highp usampler2D u_marks;
+uniform uint u_mark;
+uniform vec4 u_color;
+out vec4 outColor;
+void main() {
+  if (texelFetch(u_marks, ivec2(gl_FragCoord.xy), 0).r < u_mark) discard;
+  outColor = u_color;
+}
+`;
+
+const NO_ROWS = new Uint32Array(0);
+
 const DEFAULT_THEME: ParallelFastTheme = {
   backgroundColor: [1, 1, 1, 1],
   lineColor: [25 / 255, 95 / 255, 170 / 255, 1],
@@ -70,16 +99,16 @@ export class ParallelWebgl2HoverOverlayRenderer {
   private readonly expandedRouting: boolean;
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
-  private hoverRecordIndex: number | null = null;
-  private hoverSegmentCount = 0;
-  private hoverVertexCount = 0;
   private readonly positionBuffer: WebGLBuffer;
-  private readonly positionLocation: number;
-  private positionsScratch: Float32Array;
-  private sourceIndices: Uint32Array = new Uint32Array(0);
+  /** The rows in the buffer, or null if they come in several parts. */
+  private uploaded: { readonly count: number; readonly isExpanded: boolean } | null = null;
+  private rows: MarkedRows = getListedRows(NO_ROWS);
   private viewports: ParallelAxisViewports = {};
   private buffers: ParallelBuffers;
   private dirty = false;
+  private readonly isSoftware: boolean;
+  /** For lines whose pixels are marked by the CPU. */
+  private marks: { readonly program: WebGLProgram; readonly texture: WebGLTexture } | null = null;
   private readonly program: WebGLProgram;
   private theme: ParallelFastTheme;
   private readonly uniforms: {
@@ -97,13 +126,14 @@ export class ParallelWebgl2HoverOverlayRenderer {
     this.canvas = canvas;
     this.buffers = buffers;
     this.theme = options.theme ?? DEFAULT_THEME;
-    this.positionsScratch = new Float32Array(Math.max(0, buffers.axisCount - 1) * 4);
 
     const gl = acquireWebgl2(canvas, {
       alpha: true,
       antialias: false,
+      depth: false,
       powerPreference: 'high-performance',
       preserveDrawingBuffer: options.preserveDrawingBuffer === true,
+      stencil: true,
     });
 
     if (!gl) {
@@ -111,12 +141,11 @@ export class ParallelWebgl2HoverOverlayRenderer {
     }
 
     const program = createProgram(gl, VERTEX_SHADER_SOURCE, FRAGMENT_SHADER_SOURCE);
-    const positionLocation = gl.getAttribLocation(program, 'a_position');
     const axisSpanLocation = gl.getUniformLocation(program, 'u_axisSpan');
     const colorLocation = gl.getUniformLocation(program, 'u_color');
     const positionBuffer = gl.createBuffer();
 
-    if (positionLocation < 0 || !axisSpanLocation || !colorLocation) {
+    if (!axisSpanLocation || !colorLocation) {
       gl.deleteProgram(program);
       throw new Error('WebGL2 hover overlay shader bindings could not be resolved.');
     }
@@ -125,17 +154,10 @@ export class ParallelWebgl2HoverOverlayRenderer {
       throw new Error('WebGL2 hover overlay buffers could not be allocated.');
     }
 
-    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      this.positionsScratch.byteLength,
-      gl.DYNAMIC_DRAW,
-    );
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
+    for (const attribute of [0, 1, 2]) gl.vertexAttribDivisor(attribute, 1);
     this.gl = gl;
+    this.isSoftware = readWebglGpuInfo(gl).software === true;
     this.positionBuffer = positionBuffer;
-    this.positionLocation = positionLocation;
     this.program = program;
     this.uniforms = {
       axisSpan: axisSpanLocation,
@@ -144,16 +166,15 @@ export class ParallelWebgl2HoverOverlayRenderer {
   }
 
   clear(): ParallelWebgl2HoverDrawMetrics | null {
-    this.sourceIndices = new Uint32Array(0);
-    this.hoverRecordIndex = null;
-    this.hoverSegmentCount = 0;
-    this.hoverVertexCount = 0;
+    this.rows = getListedRows(NO_ROWS);
     return this.draw();
   }
 
   dispose(): void {
     this.gl.deleteBuffer(this.positionBuffer);
     this.gl.deleteProgram(this.program);
+    this.gl.deleteProgram(this.marks?.program ?? null);
+    this.gl.deleteTexture(this.marks?.texture ?? null);
   }
 
   draw(): ParallelWebgl2HoverDrawMetrics | null {
@@ -176,9 +197,9 @@ export class ParallelWebgl2HoverOverlayRenderer {
 
     gl.viewport(0, 0, width, height);
     gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
-    if (this.sourceIndices.length === 0 || !this.axisSpan) {
+    if (this.rows.count === 0 || !this.axisSpan) {
       gl.flush();
       return {
         drawCallCount: 0,
@@ -186,31 +207,26 @@ export class ParallelWebgl2HoverOverlayRenderer {
       };
     }
 
-    gl.useProgram(this.program);
-    gl.uniform1f(this.uniforms.axisSpan, this.axisSpan);
-    gl.uniform4f(
-      this.uniforms.color,
-      this.theme.selectedColor[0],
-      this.theme.selectedColor[1],
-      this.theme.selectedColor[2],
-      0.95,
-    );
+    const [red, green, blue] = this.theme.selectedColor;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-    gl.enableVertexAttribArray(this.positionLocation);
-    gl.vertexAttribPointer(this.positionLocation, 2, gl.FLOAT, false, 0, 0);
-    gl.lineWidth(this.sourceIndices.length > 1 ? 1 : 2);
-    let drawCallCount = 0;
-    const capacity = Math.max(1, Math.floor(MAX_BATCH_SEGMENTS / this.axisSpan));
-    const batched = this.sourceIndices.length > capacity;
-    for (let start = 0; start < this.sourceIndices.length; start += capacity) {
-      if (batched || this.dirty) this.upload(start, Math.min(this.sourceIndices.length, start + capacity));
-      if (this.hoverVertexCount > 0) {
-        gl.drawArrays(gl.LINES, 0, this.hoverVertexCount);
-        drawCallCount++;
-      }
+    if (this.isSoftware && this.rows.count * width >= MIN_MARKED_PIXELS) {
+      this.drawMarks(width, height, [red, green, blue, 0.95]);
+      gl.flush();
+      return { drawCallCount: MAX_MARKS, redrawMs: performance.now() - redrawStartedAt };
     }
+    gl.useProgram(this.program);
+    gl.uniform1f(this.uniforms.axisSpan, this.axisSpan);
+    gl.uniform4f(this.uniforms.color, red, green, blue, 0.95);
+    // Two lines hide all but 1/400 of what is below, so more of them on a pixel cost time and change nothing.
+    gl.enable(gl.STENCIL_TEST);
+    gl.stencilFunc(gl.GREATER, MAX_MARKS, 255);
+    gl.stencilOp(gl.KEEP, gl.KEEP, gl.INCR);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    gl.lineWidth(this.rows.count > 1 ? 1 : 2);
+    let drawCallCount = 0;
+    if (this.uploaded !== null && !this.dirty) drawCallCount = this.drawUploaded(this.uploaded);
+    else this.uploadParts((part) => { drawCallCount += this.drawUploaded(part); });
     gl.lineWidth(1);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.flush();
@@ -223,50 +239,96 @@ export class ParallelWebgl2HoverOverlayRenderer {
     this.dirty = true;
   }
 
-  private upload(start: number, end: number) {
-    const gl = this.gl;
-    const { axisOrder, recordCount, activeMask } = this.buffers;
-    const required = (end - start) * this.axisSpan * 4;
+  private drawUploaded({ count, isExpanded }: { readonly count: number; readonly isExpanded: boolean }): number {
+    const { axisSpan, gl } = this;
+    if (count === 0) return 0;
+    gl.enableVertexAttribArray(1);
+    gl.enableVertexAttribArray(2);
+    if (isExpanded) {
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+      gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 16, 8);
+      gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 16, 12);
+      gl.drawArraysInstanced(gl.LINES, 0, 2, count);
+      return 1;
+    }
+    // The heights of one axis follow those of the axis before.
+    gl.disableVertexAttribArray(0);
+    for (let axis = 0; axis < axisSpan; axis++) {
+      gl.vertexAttrib2f(0, axis, axis + 1);
+      gl.vertexAttribPointer(1, 1, gl.UNSIGNED_SHORT, true, 0, axis * count * 2);
+      gl.vertexAttribPointer(2, 1, gl.UNSIGNED_SHORT, true, 0, (axis + 1) * count * 2);
+      gl.drawArraysInstanced(gl.LINES, 0, 2, count);
+    }
+    return axisSpan;
+  }
+
+  /** Draws the pixels of all lines at once, as a computer without a graphics card takes long for each single line. */
+  private drawMarks(width: number, height: number, color: readonly [number, number, number, number]): void {
+    const { axisSpan, gl } = this;
+    const target = { height, marks: new Uint8Array(width * height), width };
+    this.forEachPart((data, count, isExpanded) => {
+      if (isExpanded) {
+        for (let at = 0; at < data.length; at += 4) {
+          markLine(target, data[at]! / axisSpan * width, data[at + 2]! * height, data[at + 1]! / axisSpan * width, data[at + 3]! * height);
+        }
+        return;
+      }
+      for (let axis = 0; axis < axisSpan; axis++) for (let at = axis * count; at < (axis + 1) * count; at++) {
+        markLine(target, axis / axisSpan * width, data[at]! / PLACES * height, (axis + 1) / axisSpan * width, data[at + count]! / PLACES * height);
+      }
+    });
+    this.marks ??= { program: createProgram(gl, MARKS_VERTEX_SOURCE, MARKS_FRAGMENT_SOURCE), texture: gl.createTexture()! };
+    const { program, texture } = this.marks;
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8UI, width, height, 0, gl.RED_INTEGER, gl.UNSIGNED_BYTE, target.marks);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.useProgram(program);
+    gl.uniform4f(gl.getUniformLocation(program, 'u_color'), ...color);
+    for (const attribute of [0, 1, 2]) gl.disableVertexAttribArray(attribute);
+    gl.disable(gl.STENCIL_TEST);
+    for (let lines = 1; lines <= MAX_MARKS; lines++) {
+      gl.uniform1ui(gl.getUniformLocation(program, 'u_mark'), markOf(lines));
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+  }
+
+  /** The places of all rows, or the segments of `writeExpanded`, one part after the other. */
+  private forEachPart(run: (data: Float32Array | Uint16Array, count: number, isExpanded: boolean, isAll: boolean) => void): void {
+    const { buffers, viewports } = this;
+    const { activeMask, axisOrder, recordCount } = buffers;
+    let { rows } = this.rows;
+    if (this.rows.activeMask !== activeMask || activeMask === undefined) {
+      rows = rows.filter((row) => row < recordCount && clientRowIsActive(activeMask, row));
+    }
+    // Original full-range segments skip missing endpoints and reconnect
+    // interior gaps via the missing-value rail.
+    const isExpanded = this.expandedRouting && Object.values(viewports).every((viewport) => viewport == null);
+    const columns = axisOrder.map((axis) => new InspectionColumn(buffers, axis, viewports));
+    const partRows = Math.max(1, Math.floor(MAX_BATCH_PLACES / axisOrder.length));
+    for (let from = 0; from < rows.length; from += partRows) {
+      const part = rows.subarray(from, from + partRows);
+      const data = isExpanded ? writeExpanded(buffers, part, this.axisSpan) : writePlaces(columns, part);
+      run(data, isExpanded ? data.length / 4 : part.length, isExpanded, rows.length <= partRows);
+    }
+  }
+
+  /** Writes all rows to the buffer, one part after the other. Returns the number of bytes. */
+  private uploadParts(draw?: (part: { readonly count: number; readonly isExpanded: boolean }) => void): number {
+    const { gl } = this;
+    let bytes = 0;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-    if (required > this.positionsScratch.length) {
-      this.positionsScratch = new Float32Array(required);
-      gl.bufferData(gl.ARRAY_BUFFER, this.positionsScratch.byteLength, gl.DYNAMIC_DRAW);
-    }
-    const target = this.positionsScratch;
-    const expanded = this.expandedRouting && Object.values(this.viewports).every((viewport) => viewport == null);
-    let offset = 0;
-    for (let i = start; i < end; i++) {
-      const row = this.sourceIndices[i]!;
-      if (row >= recordCount || !clientRowIsActive(activeMask, row)) continue;
-      if (expanded) {
-        // Original full-range segments skip missing endpoints and reconnect
-        // interior gaps via the missing-value rail.
-        const count = writeOneRecordSegmentPositions(this.buffers, row, offset ? target.subarray(offset) : target);
-        for (let j = offset + 1; j < offset + count; j += 2) {
-          target[j] = parallelRenderedNormalizedValueToDisplayValue(target[j]!);
-        }
-        offset += count;
-        continue;
-      }
-      let previous = 0;
-      for (let axis = 0; axis < axisOrder.length; axis++) {
-        const y = parallelRenderedNormalizedValueToDisplayValue(
-          viewportNormalizedValue(this.buffers, axisOrder[axis]!, row, this.viewports),
-        );
-        if (axis > 0) {
-          target[offset++] = axis - 1;
-          target[offset++] = previous;
-          target[offset++] = axis;
-          target[offset++] = y;
-        }
-        previous = y;
-      }
-    }
-    if (offset > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, target, 0, offset);
-    this.hoverSegmentCount = offset / 4;
-    this.hoverVertexCount = offset / 2;
+    this.uploaded = null;
+    this.forEachPart((data, count, isExpanded, isAll) => {
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.DYNAMIC_DRAW);
+      bytes += data.byteLength;
+      if (isAll) this.uploaded = { count, isExpanded };
+      draw?.({ count, isExpanded });
+    });
     this.dirty = false;
-    return offset * Float32Array.BYTES_PER_ELEMENT;
+    return bytes;
   }
 
   setHoverSourceIndex(
@@ -281,28 +343,30 @@ export class ParallelWebgl2HoverOverlayRenderer {
     buffers: ParallelBuffers,
     sourceIndices: Uint32Array,
   ): ParallelWebgl2HoverUpdateMetrics {
+    return this.setHoverRows(buffers, getListedRows(sourceIndices));
+  }
+
+  /** @internal */
+  setHoverRows(buffers: ParallelBuffers, rows: MarkedRows): ParallelWebgl2HoverUpdateMetrics {
     const started = performance.now();
-    const changed = this.dirty || this.buffers !== buffers || (this.sourceIndices !== sourceIndices &&
-      (sourceIndices.length !== this.sourceIndices.length || sourceIndices.length >= 4096 ||
-        sourceIndices.some((row, i) => row !== this.sourceIndices[i])));
+    const changed = this.dirty || this.buffers !== buffers || !hasSameHover(this.rows, rows);
     this.buffers = buffers;
-    this.sourceIndices = sourceIndices;
-    this.hoverRecordIndex = sourceIndices[0] ?? null;
+    this.rows = rows;
+    const hoverSegmentCount = rows.count * this.axisSpan;
     let uploadBytes = 0;
     if (changed) {
-      this.hoverSegmentCount = sourceIndices.length * this.axisSpan;
-      this.hoverVertexCount = this.hoverSegmentCount * 2;
-      if (this.hoverSegmentCount > 0 && this.hoverSegmentCount <= MAX_BATCH_SEGMENTS) {
-        uploadBytes = this.upload(0, sourceIndices.length);
+      this.uploaded = null;
+      if (rows.count > 0 && rows.count * buffers.axisCount <= MAX_BATCH_PLACES) {
+        uploadBytes = this.uploadParts();
         this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
       }
     }
     return {
       changed,
       gpuUploadMs: uploadBytes ? performance.now() - started : 0,
-      hoverRecordIndex: this.hoverRecordIndex,
-      hoverSegmentCount: this.hoverSegmentCount,
-      hoverVertexCount: this.hoverVertexCount,
+      hoverRecordIndex: rows.count === 0 ? null : rows.first,
+      hoverSegmentCount,
+      hoverVertexCount: hoverSegmentCount * 2,
       updateMs: performance.now() - started,
       uploadBytes,
     };
@@ -311,6 +375,25 @@ export class ParallelWebgl2HoverOverlayRenderer {
   updateTheme(theme: ParallelFastTheme | undefined): void {
     this.theme = theme ?? DEFAULT_THEME;
   }
+}
+
+/** The heights of the rows on one axis after the other, in steps far below a pixel. */
+function writePlaces(columns: readonly InspectionColumn[], rows: Uint32Array): Uint16Array {
+  const places = new Uint16Array(columns.length * rows.length);
+  columns.forEach((column, axis) => { column.writePlaces(rows, places, axis * rows.length); });
+  return places;
+}
+
+/** Both axes and both heights of each segment, for rows that skip axes without a value. */
+function writeExpanded(buffers: ParallelBuffers, rows: Uint32Array, axisSpan: number): Float32Array {
+  const segments = new Float32Array(rows.length * axisSpan * 4);
+  let length = 0;
+  for (const row of rows) length += writeOneRecordSegmentPositions(buffers, row, segments.subarray(length));
+  for (let at = 0; at < length; at += 4) {
+    const [start, height, end, endHeight] = segments.subarray(at, at + 4) as unknown as [number, number, number, number];
+    segments.set([start, end, parallelRenderedNormalizedValueToDisplayValue(height), parallelRenderedNormalizedValueToDisplayValue(endHeight)], at);
+  }
+  return segments.subarray(0, length);
 }
 
 export function writeOneRecordSegmentPositions(

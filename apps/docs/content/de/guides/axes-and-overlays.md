@@ -1,7 +1,7 @@
 ---
 title: Achsen, Tooltips und Linien
 description: Nutze die Standardachsen, formatiere ihre Werte, zeig Zeiten und Kategorien, und zeichne Tooltips und Linien darüber.
-source: dc2ac48a0012
+source: c56ab996f947
 ---
 
 Die Bibliothek zeichnet die Daten und bietet Achsen an, die du ersetzen kannst. Tooltips, Legenden und
@@ -43,15 +43,27 @@ Ein Diagramm rechnet mit Zahlen. Für eine Kategorie oder eine Zeit auf einer Ac
 Zeiten sind ganze Nanosekunden seit 1970, als Text oder als sichere Ganzzahl. Nimm Millisekunden mal eine
 Million: `` `${BigInt(Date.now()) * 1_000_000n}` ``. Die Achse zeigt sie in UTC.
 
-Für Spalten, die du selbst gebaut hast, gibt es zwei Wege:
+Für Spalten, die du selbst gebaut hast, gibt es drei Wege:
 
 - **Zeiten:** Leg Millisekunden in ein `Float64Array` und formatiere sie mit `formatTick`, wie im Beispiel
   oben. So bekommst du auch jede Zeitzone.
+- **Zeiten auf die Nanosekunde:** Ein `Float64Array` unterscheidet Zeiten seit 1970 nur in Schritten von
+  rund 250 Nanosekunden. Gib stattdessen ein `BigInt64Array` an eine
+  [Datenansicht](/guides/filter-and-style/) und benenne es mit `xKey`:
+
+::code{name="nanoseconds"}
+
+  Die Achse zeigt sie in UTC mit allen Stellen. Das Diagramm selbst zählt Millisekunden seit der ersten
+  Zeile. Das ist bis 49 Tage auf die Nanosekunde genau, bei einem Jahr auf 2 Nanosekunden. Die Zeit des
+  Punkts unter dem Zeiger ist `times[hover.point.sourceIndex]`. Für Linien nimmst du
+  `createLineClientDataView`.
 - **Kategorien:** Leg Codes in die Spalte und übergib ihre Namen in `axisByColumn`:
 
 ::code{name="categories"}
 
-Histogramme und parallele Koordinaten haben dafür eigene Felder, `parameters` und `axes`.
+Histogramme und parallele Koordinaten haben dafür eigene Felder, `parameters` und `axes`. Ein Histogramm
+zählt Zeiten in Millisekunden ab `datetimeOriginNs` des Parameters, ohne diese Angabe ab 1970. Parallele
+Koordinaten nehmen Nanosekunden als `bigint` oder Text.
 
 ## Tooltip
 

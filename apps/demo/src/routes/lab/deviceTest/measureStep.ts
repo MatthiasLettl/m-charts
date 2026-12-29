@@ -1,12 +1,13 @@
 import type { ThemeMode } from '../../../state/themeMode.ts';
 import type { PlotRenderer } from '@matthiaslettl/m-charts';
 
-import { createLazyIndexedArray } from '../../../data/identity.ts';
-import { loadLabRows } from '../../../data/lab/loadLabRows.ts';
+import { loadSwarm } from '../../../data/lab/loadLabRows.ts';
+import { SWARM_GRID } from '../../../data/lab/swarm.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
-import { getGaps, isNewPicture, isPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
+import { getGaps, isNewPicture, isPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../../../state/frameMeter.ts';
 import { AXES, createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
 import type { PlotInfo } from '../useLabRun.ts';
+import { describeSwarm } from './describeSwarm.ts';
 import type { Step, StepResult } from './runDeviceTest.ts';
 
 const WARM_UP_MS = 700;
@@ -123,7 +124,7 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
   themeMode: ThemeMode;
 }): Promise<StepResult> {
   meter.reset();
-  const rows = await loadLabRows({ count, isDark: themeMode === 'dark', kind: 'swarm' }, testSignal);
+  const swarm = describeSwarm(await loadSwarm(count, testSignal), themeMode === 'dark');
   const host = document.createElement('div');
   // Half the width and height, enlarged to the same size. The room for the axes stays as it is, and out of sight.
   host.style.cssText = isSmall ? `width:calc(50% + ${(AXES.left + AXES.right) / 2}px);height:calc(50% + ${(AXES.top + AXES.bottom) / 2}px);transform:translate(${-AXES.left}px,${-AXES.top}px) scale(2);transform-origin:0 0`
@@ -138,8 +139,7 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
   try {
     const startedAt = performance.now();
     sky = await createSky(host, {
-      canvasLabel: '', columns: { color: rows.color, colorFormat: 'rgba32', ids: createLazyIndexedArray(count, String), x: rows.x, y: { y: rows.y } },
-      meter, onMetrics: pictures.metrics, opacityScale: looks === 'points' ? 0.5 : 1, overviewMode: looks, pointSizeScale: 0.35, radius: 1,
+      ...swarm, canvasLabel: '', meter, onMetrics: pictures.metrics, opacityScale: looks === 'points' ? 0.5 : 1, overviewMode: looks, pointSizeScale: 0.35, radius: 1,
       renderer: isOtherRenderer ? (renderer === 'webgpu' ? 'webgl2' : 'webgpu') : renderer, signal, theme: getSkyTheme(themeMode),
     });
     const { plot, plotId, show } = sky;
@@ -181,6 +181,7 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
   } finally {
     testSignal.removeEventListener('abort', stop);
     sky?.dispose();
+    swarm.clientView.view.dispose();
     host.remove();
     await wait(REST_MS, testSignal);
   }
@@ -190,6 +191,7 @@ const getRate = (gaps: readonly number[]) => 1000 * gaps.length / gaps.reduce((s
 
 /** A ring through the arms, with about a third of all points in it. */
 const LASSO = Array.from({ length: 24 }, (_, corner) => {
+  const { middle, steps } = SWARM_GRID;
   const angle = corner / 24 * 2 * Math.PI;
-  return { x: 0.15 + 0.3 * Math.cos(angle), y: 0.1 + 0.3 * Math.sin(angle) };
+  return { x: middle + steps * (0.15 + 0.3 * Math.cos(angle)), y: middle + steps * (0.1 + 0.3 * Math.sin(angle)) };
 });

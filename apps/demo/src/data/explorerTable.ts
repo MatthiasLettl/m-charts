@@ -7,23 +7,31 @@ export interface Range { readonly max: number; readonly min: number }
 export interface TableColumn {
   /** Names for `category` columns, whose values count from 0. */
   readonly categories?: readonly string[];
+  /** How many of them the page made up for a file, such as the one for empty cells. They come last. */
+  readonly madeUp?: number;
   /** Digits after the point, where all values get by with a few. */
   readonly decimals?: number;
   /** What the axes show at first. */
   readonly domain: Range;
+  /** The smallest and largest of `values`, where somebody knows them already. */
+  readonly extent?: Range;
   /** Whole numbers only, also the origin. */
   readonly integer?: boolean;
   readonly key: string;
   readonly kind: ColumnKind;
   readonly label: string;
+  /** How many numbers or times are missing, where somebody knows it already. */
+  readonly missing?: number;
   /**
    * What the values count from: epoch milliseconds for `time`, 0 by default for numbers. Plots draw with single
    * precision, which cannot tell apart large values that are close together.
    */
   readonly origin?: number;
+  /** How much one step of the values is worth, for compact columns. */
+  readonly scale?: number;
   readonly unit?: string;
   /** One value per row. Missing numbers and times are NaN. */
-  readonly values: Float32Array | Float64Array | Uint8Array;
+  readonly values: Float32Array | Float64Array | Uint8Array | Uint32Array;
 }
 
 export interface ExplorerTable {
@@ -32,6 +40,8 @@ export interface ExplorerTable {
   readonly rowCount: number;
   /** What a row is called, in the plural. */
   readonly rowsLabel: string;
+  /** Rows of the whole table for each one here, 1 by default. */
+  readonly step?: number;
 }
 
 /** What each plot shows, as column keys. The visitor can change all of it. */
@@ -47,12 +57,12 @@ export const MAX_AXES = 8;
 const MAX_HISTOGRAMS = 3;
 
 /** Distinct on light and dark plots, also with color blindness. The legend names each one. */
-const CATEGORY_COLORS = [
+export const CATEGORY_COLORS = [
   [37, 99, 235], [5, 150, 105], [234, 88, 12], [124, 92, 240], [202, 138, 4], [219, 39, 119], [8, 145, 178],
 ] as const;
-const OTHER_COLOR = [128, 134, 145] as const;
-const LOW_COLOR = [132, 185, 243] as const;
-const HIGH_COLOR = [23, 87, 172] as const;
+export const OTHER_COLOR = [128, 134, 145] as const;
+export const LOW_COLOR = [132, 185, 243] as const;
+export const HIGH_COLOR = [23, 87, 172] as const;
 
 /** Numbers that end on round steps, so that an axis with five ticks has round labels. */
 export function roundDomain({ max, min }: Range): Range {
@@ -71,6 +81,24 @@ export function roundDomain({ max, min }: Range): Range {
 }
 /** Without the noise of floating-point multiples such as 0.30000000000000004. */
 const clean = (value: number) => Number(value.toPrecision(14));
+
+/** The smallest and largest value. Reads all of them unless the column knows. */
+export function findExtent({ extent, values }: TableColumn): Range {
+  if (extent !== undefined) return extent;
+  let [min, max] = [Infinity, -Infinity];
+  for (const value of values) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return { max, min };
+}
+
+export function countMissing({ kind, missing, values }: TableColumn): number {
+  if (missing !== undefined || kind === 'category') return missing ?? 0;
+  let count = 0;
+  for (const value of values) if (Number.isNaN(value)) count += 1;
+  return count;
+}
 
 export function categoryDomain(count: number): Range {
   return { max: count - 0.5, min: -0.5 };
@@ -114,8 +142,10 @@ function formatTime(epochMs: number, step: number, span: number): string {
 }
 
 /** A tick label with as many digits as the visible range needs. */
-export function formatTick(column: TableColumn, position: number, { max, min }: Range, locale: string): string {
-  if (column.kind === 'category') return column.categories?.[Math.round(position)] ?? '';
+export function formatTick(column: TableColumn, place: number, range: Range, locale: string): string {
+  if (column.kind === 'category') return column.categories?.[Math.round(place)] ?? '';
+  const { scale = 1 } = column;
+  const [position, max, min] = [place * scale, range.max * scale, range.min * scale];
   const step = Math.max((max - min) / 4, Number.MIN_VALUE);
   const origin = column.origin ?? 0;
   const value = origin + position;
@@ -135,7 +165,7 @@ export function formatTick(column: TableColumn, position: number, { max, min }: 
 export function formatValue(column: TableColumn, position: number, locale: string): string | null {
   if (column.kind === 'category') return column.categories?.[position] ?? null;
   if (!Number.isFinite(position)) return null;
-  const value = (column.origin ?? 0) + position;
+  const value = (column.origin ?? 0) + position * (column.scale ?? 1);
   if (column.kind === 'time' && Math.abs(value) <= MAX_DATE_MS) {
     return new Date(value).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$|Z$/u, '');
   }
@@ -197,29 +227,6 @@ export function createLegend(column: TableColumn, locale: string, nameRest: (cou
   return items;
 }
 
-/** One color per row: a hue per category, or light to dark for numbers. */
-export function createRowColors(column: TableColumn, rowCount: number): Uint8Array {
-  const colors = new Uint8Array(rowCount * 4);
-  const packed = new Uint32Array(colors.buffer);
-  const pack = (color: readonly number[]) => new Uint32Array(Uint8Array.of(...color, 255).buffer)[0]!;
-  const other = pack(OTHER_COLOR);
-  const { values } = column;
-  if (column.kind === 'category') {
-    const palette = CATEGORY_COLORS.map(pack);
-    for (let row = 0; row < rowCount; row += 1) packed[row] = palette[values[row]!] ?? other;
-    return colors;
-  }
-  const ramp = Array.from({ length: 256 }, (_, index) =>
-    pack(LOW_COLOR.map((low, channel) => Math.round(low + (HIGH_COLOR[channel]! - low) * index / 255))));
-  const { max, min } = column.domain;
-  const scale = 255 / (max - min || 1);
-  for (let row = 0; row < rowCount; row += 1) {
-    const value = values[row]!;
-    packed[row] = Number.isNaN(value) ? other : ramp[Math.max(0, Math.min(255, Math.round((value - min) * scale)))]!;
-  }
-  return colors;
-}
-
 /** Counts that only number the rows say little, so they come last. */
 function isRowNumber({ integer, kind, values }: TableColumn): boolean {
   if (kind !== 'number' || integer !== true || values.length < 3) return false;
@@ -242,8 +249,10 @@ export function findPlaces(columns: readonly TableColumn[]): PlaceColumns | null
     if (column.kind !== 'number') return [];
     const words = column.label.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
     const at = words.findIndex((word) => names.test(word));
-    const { origin = 0, values } = column;
-    if (at < 0 || !values.every((value) => Number.isNaN(value) || Math.abs(value + origin) <= limit)) return [];
+    if (at < 0) return [];
+    const { max, min } = findExtent(column);
+    const { origin = 0 } = column;
+    if (min + origin < -limit || max + origin > limit) return [];
     // A table can have more than one pair, such as a start and an end.
     return [{ key: column.key, rest: words.filter((_, index) => index !== at).join(' ') }];
   });
@@ -253,6 +262,31 @@ export function findPlaces(columns: readonly TableColumn[]): PlaceColumns | null
     if (latitude !== undefined) return { x: key, y: latitude.key };
   }
   return null;
+}
+
+/** Enough for the look of a chart with many more, and drawn in a moment. */
+const SAMPLE_ROWS = 2_000_000;
+
+export type TableSample = Pick<ExplorerTable, 'columns' | 'rowCount' | 'step'>;
+
+/** Every so many rows of a large table, with the axes of all of them, or null when drawing all of them is quick, too. */
+export function sampleRows(table: TableSample): TableSample | null {
+  const step = Math.floor(table.rowCount / SAMPLE_ROWS);
+  if (step < 3) return null;
+  const rowCount = Math.ceil(table.rowCount / step);
+  const columns = table.columns.map((column): TableColumn => {
+    const Values = column.values.constructor as Float64ArrayConstructor;
+    const values = column.values.buffer instanceof ArrayBuffer ? new Values(rowCount)
+      : new Values(new SharedArrayBuffer(rowCount * Values.BYTES_PER_ELEMENT) as unknown as ArrayBuffer);
+    let missing = 0;
+    for (let row = 0; row < rowCount; row += 1) {
+      const value = column.values[row * step]!;
+      values[row] = value;
+      if (Number.isNaN(value)) missing += 1;
+    }
+    return { ...column, missing, values };
+  });
+  return { columns, rowCount, step };
 }
 
 export function suggestCharts({ columns }: ExplorerTable): ChartColumns {

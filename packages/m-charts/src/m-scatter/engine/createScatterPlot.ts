@@ -25,6 +25,8 @@ export function createScatterGlWithStyles(
   styledColumns: FastScatterPlotOptions['columns'],
 ): FastScatterPlotInstance {
   const binding = prepareScatterBinding(options, styledColumns);
+  // The functions below stay as long as the plot. All options would keep its first rows.
+  const { aggregationBackend, columns } = options;
   let renderer: FastScatterWebglRenderer | undefined;
   const plot = createFastScatterEngine(hostElement, binding ? {
     ...options, columns: binding.initial.interactionColumns, ...binding.initialOptions,
@@ -53,7 +55,7 @@ export function createScatterGlWithStyles(
         ((factoryOptions) => renderer = new FastScatterWebglRenderer(factoryOptions));
       return rendererFactory({
         ...rendererOptions,
-        aggregationBackend: options.aggregationBackend,
+        aggregationBackend,
         preserveDrawingBuffer: webglOptions.preserveDrawingBuffer,
       });
     },
@@ -61,9 +63,10 @@ export function createScatterGlWithStyles(
     setupErrorMessage: 'Unknown scatter-fast WebGL2 renderer setup error.',
   });
   binding?.attach(plot);
-  if (!binding && styledColumns !== options.columns) {
+  if (!binding && styledColumns !== columns) {
     const update = plot.update.bind(plot);
-    plot.update = (next) => update(next.columns === options.columns ? { ...next, columns: styledColumns } : next);
+    const styled = new WeakMap([[columns, styledColumns]]);
+    plot.update = (next) => update(next.columns !== undefined && styled.has(next.columns) ? { ...next, columns: styled.get(next.columns) } : next);
   }
   plot.use(() => () => { renderer = undefined; });
   return Object.assign(plot, {

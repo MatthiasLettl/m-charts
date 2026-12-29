@@ -1,11 +1,12 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import type { ResolvedTableColumn } from './columns.js';
+import type { ResolvedTableColumn, TableColumnSource } from './columns.js';
 import { getBoxRange, getBoxX, MIN_TEXT_ROW_HEIGHT, type TableColumnBox, type TableGeometry } from './layout.js';
 import { BLOCK_ROWS, MAX_CATEGORIES, type TableColumnLevels } from './levels.js';
+import { toCssColor, type TableRowLooks } from './looks.js';
 import { hasRow, type TableRowOrder } from './rows.js';
 import { TableTextFitter } from './text.js';
 import { DEFAULT_FONT_SIZE, toCssFont, type ResolvedTableTheme, type TableFonts } from './theme.js';
-import type { TableCellStyle, TableColumns, TableColumnSpec, TableRowColor, TableViewport } from './types.js';
+import type { TableCellStyle, TableColumnSpec, TableRowColor, TableViewport } from './types.js';
 
 export const CELL_PADDING = 10;
 /** Rows that a line reads until the statistics of all rows are ready. */
@@ -26,13 +27,13 @@ export interface TableColumnLook {
 
 export interface TableFrame {
   readonly brush: { readonly action: 'select' | 'zoom'; readonly from: number; readonly to: number } | null;
-  readonly columns: TableColumns;
   readonly flash: { readonly row: number; readonly strength: number } | null;
   /** Position of the row and index of the column that the keyboard is at. */
   readonly focus: { readonly columnId: string | null; readonly position: number } | null;
   readonly fonts: TableFonts;
   readonly geometry: TableGeometry;
   readonly hoverRow: number;
+  readonly looks: TableRowLooks;
   /** Where a row is, or -1 while it is hidden. */
   getPosition(row: number): number;
   readonly order: TableRowOrder;
@@ -134,18 +135,18 @@ export class TableRenderer {
 
   #drawText(frame: TableFrame): void {
     const context = this.#context;
-    const { columns, flash, focus, fonts, geometry: { bodyHeight, bodyWidth, boxes, checkboxWidth, pinnedWidth }, hoverRow, order, rowColor, selected, theme } = frame;
+    const { flash, focus, fonts, geometry: { bodyHeight, bodyWidth, boxes, checkboxWidth, pinnedWidth }, hoverRow, looks: { readColor, readOpacity }, order, rowColor, selected, theme } = frame;
     const { left, rowHeight, top } = frame.viewport;
     const first = Math.floor(top);
     const last = Math.min(order.count, Math.ceil(top + bodyHeight / rowHeight));
     const rows: { readonly row: number; readonly y: number }[] = [];
     for (let position = first; position < last; position += 1) {
-      rows.push({ row: order.order === null ? position : order.order[position]!, y: this.#snap((position - top) * rowHeight) });
+      rows.push({ row: order.getRow(position), y: this.#snap((position - top) * rowHeight) });
     }
     const line = 1 / this.#ratio;
     const height = this.#snap(rowHeight);
     for (const { row, y } of rows) {
-      if (rowColor === 'background') this.#fillTint(columns, row, y, bodyWidth, height);
+      if (rowColor === 'background') this.#fillTint(readColor, row, y, bodyWidth, height);
       if (selected !== null && hasRow(selected, row)) this.#fillSoftly(theme.selectionColor, getSelectionAlpha(theme), 0, y, bodyWidth, height);
       if (row === hoverRow) this.#fill(theme.hoverColor, 0, y, bodyWidth, height);
       if (flash !== null && row === flash.row) {
@@ -158,7 +159,6 @@ export class TableRenderer {
     context.fill();
     if (pinnedWidth > 0 && left > 0) this.#fill(theme.lineColor, pinnedWidth - 1, 0, 1, bodyHeight);
 
-    const { opacity } = columns;
     this.#forEachColumn(frame, ({ column, width }, x) => {
       const { cellStyle } = column.spec;
       let styles: readonly (TableCellStyle | undefined)[] | null = null;
@@ -182,16 +182,16 @@ export class TableRenderer {
       for (const [index, { row, y }] of rows.entries()) {
         const text = column.format(row);
         if (text === '') continue;
-        if (hasOwnColors) context.fillStyle = styles?.[index]?.color ?? (rowColor === 'text' ? readRowColor(columns, row) : null) ?? theme.textColor;
-        if (opacity !== undefined) context.globalAlpha = Math.max(0.3, opacity[row] ?? 1);
+        if (hasOwnColors) context.fillStyle = styles?.[index]?.color ?? (rowColor === 'text' && readColor ? toCssColor(readColor(row)) : null) ?? theme.textColor;
+        if (readOpacity !== undefined) context.globalAlpha = Math.max(0.3, readOpacity(row));
         context.fillText(this.fitter.fit(text, maxWidth, font), textX, y + height / 2 + 0.5);
       }
       context.globalAlpha = 1;
     });
     if (checkboxWidth > 0) this.#drawCheckboxes(frame, rows, height);
-    if (columns.color !== undefined && rowColor === 'mark') {
+    if (readColor !== undefined && rowColor === 'mark') {
       for (const { row, y } of rows) {
-        const color = readRowColor(columns, row);
+        const color = toCssColor(readColor(row));
         if (color !== null) this.#fill(color, 0, y, MARK_WIDTH, height - line);
       }
     }
@@ -239,9 +239,9 @@ export class TableRenderer {
     context.lineJoin = 'miter';
   }
 
-  #fillTint(columns: TableColumns, row: number, y: number, width: number, height: number): void {
-    const color = readRowColor(columns, row);
-    if (color !== null) this.#fillSoftly(color, TINT_ALPHA, 0, y, width, height);
+  #fillTint(readColor: TableRowLooks['readColor'], row: number, y: number, width: number, height: number): void {
+    const color = readColor && toCssColor(readColor(row));
+    if (color) this.#fillSoftly(color, TINT_ALPHA, 0, y, width, height);
   }
 
   #drawCellBars(
@@ -289,12 +289,13 @@ export class TableRenderer {
 
   #drawOverview(frame: TableFrame): void {
     const { bodyHeight, bodyWidth } = frame.geometry;
-    const { columns, order: { order }, rowColor, selected, selectedCounts, theme } = frame;
+    const { looks: { readColor }, order, rowColor, selected, selectedCounts, theme } = frame;
     const perLine = getRowsPerLine(frame.viewport, this.#ratio);
     const lines = this.#getLines(frame, 1);
-    const toRow = (position: number) => order === null ? position : order[position]!;
-    if (rowColor === 'background' && columns.color !== undefined) {
-      for (const { from, height, to, y } of lines) this.#fillTint(columns, toRow((from + to) >>> 1), y, bodyWidth, height);
+    // Lines of a few rows are close to each other. Many rows are all over a table.
+    const toRow = (position: number) => perLine >= 4 && order.getNearRow ? order.getNearRow(position) : order.getRow(position);
+    if (rowColor === 'background') {
+      for (const { from, height, to, y } of lines) this.#fillTint(readColor, toRow((from + to) >>> 1), y, bodyWidth, height);
     }
     if (selected !== null) {
       const blockLines = selectedCounts !== null && perLine >= BLOCK_ROWS ? this.#getLines(frame, BLOCK_ROWS) : lines;
@@ -317,9 +318,9 @@ export class TableRenderer {
       else if (look.categories != null) this.#drawCategoryLines(frame, column, look.categories, columnLines, level as never, area, toRow);
       else this.#drawTextLines(frame, column, columnLines, area, toRow);
     });
-    if (columns.color !== undefined && rowColor !== 'background') {
+    if (readColor !== undefined && rowColor !== 'background') {
       for (const { from, height, to, y } of lines) {
-        const color = readRowColor(columns, toRow((from + to) >>> 1));
+        const color = toCssColor(readColor(toRow((from + to) >>> 1)));
         if (color !== null) this.#fill(color, 0, y, MARK_WIDTH, height);
       }
     }
@@ -402,7 +403,7 @@ export class TableRenderer {
       } else {
         const step = getStep(from, to);
         for (let position = from + step / 2; position < to; position += step) {
-          const code = getCategoryCode(source.values[toRow(Math.floor(position))], categories);
+          const code = getCategoryCode(source, source.values[toRow(Math.floor(position))], categories);
           if (code < 0) continue;
           counts[code]! += 1;
           count += 1;
@@ -479,8 +480,8 @@ function createBarScale(domain: TableColumnLook['domain'], spec: TableColumnSpec
   return Object.assign(toX, { zero: toX(zero) });
 }
 
-export function getCategoryCode(value: unknown, categories: ReadonlyMap<unknown, number>): number {
-  return categories.get(value) ?? (value == null || Number.isNaN(value) ? -1 : MAX_CATEGORIES);
+export function getCategoryCode({ missingCode }: TableColumnSource, value: unknown, categories: ReadonlyMap<unknown, number>): number {
+  return value == null || value === missingCode ? -1 : categories.get(value) ?? (Number.isNaN(value) ? -1 : MAX_CATEGORIES);
 }
 
 /** The steps to read every row of a line, or some of them while the counts for longer lines are not ready. */
@@ -495,16 +496,4 @@ function getSelectedShare(from: number, to: number, selected: RowMask, counts: U
   const step = getStep(from, to);
   for (let position = from + step / 2; position < to; position += step) if (hasRow(selected, toRow(Math.floor(position)))) count += 1;
   return count * step / (to - from);
-}
-
-/** Null for a row without a color of its own. */
-export function readRowColor({ color, colorFormat }: TableColumns, row: number): string | null {
-  if (color === undefined) return null;
-  if (color instanceof Uint32Array && colorFormat !== 'rgba8') {
-    const value = color[row]!;
-    return (value & 255) === 0 ? null : `rgb(${value >>> 24} ${value >>> 16 & 255} ${value >>> 8 & 255} / ${(value & 255) / 255})`;
-  }
-  const offset = row * 4;
-  const alpha = color[offset + 3]!;
-  return alpha === 0 ? null : `rgb(${color[offset]} ${color[offset + 1]} ${color[offset + 2]} / ${alpha / 255})`;
 }

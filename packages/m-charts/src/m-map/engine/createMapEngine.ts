@@ -1,13 +1,16 @@
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { defineRows, getRows, getRowsCount, hasSameRows, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import {
   brushEventNameForPhase, createEmitter, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
 } from '../../plot-engine/core/index.js';
-import { rowsToSourceIndices } from '../../xy-plot/core/asyncSelection.js';
+import { runInSlices, runNow } from '../../plot-engine/core/rowWork.js';
 import { boundColumns, resetColumnIndexes } from '../../xy-plot/core/columnCache.js';
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
-import { createXySelectionState, mergeXySelectionSourceIndices } from '../../xy-plot/core/selection.js';
+import { findVisibleRows, materializeXySelectedIdSample, mergeRows } from '../../xy-plot/core/selection.js';
 import { normalizeHoverSourceIndex, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
 import type { XyColumns, XySelectionDimension, XySelectionKind } from '../../xy-plot/core/types.js';
 import { normalizeWheelDeltaY, WHEEL_ZOOM_SENSITIVITY } from '../../xy-plot/core/zoom.js';
@@ -38,6 +41,9 @@ import type { MapOverlayDescriptor, MapOverlayKind } from './mapOverlays.js';
 import type { MapCursorState } from './mapState.js';
 import type { MapBinding, MapEngineBackend, MapEngineOptions, MapPlotInstance, MapPlotUpdateOptions } from './types.js';
 
+const NO_ROWS = new Uint32Array(0);
+/** Selected ids that an event has. */
+const SAMPLE_SIZE = 5;
 const MAX_POINT_MARKERS = 100;
 const MAX_ASYNC_SELECTION_ATTEMPTS = 3;
 const MIN_RECTANGLE_CSS_PX = 4;
@@ -89,7 +95,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   validateMapColumns(options.columns, resolveMapSpec(options.spec));
 
   const { basemap } = options;
-  let optionsState: MapEngineOptions = { ...options };
+  let optionsState: Omit<MapEngineOptions, 'selectedSourceIndices'> = withoutSelection(options);
+  let selection = getRows(options, 'selectedSourceIndices') ?? NO_ROWS;
   let disposed = false;
   let renderer: MapRenderer | null = null;
   let rendererGeneration = 0;
@@ -123,7 +130,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   let sentCamera: MapCameraState | null = null;
   let drawnCamera: MapCameraState | null = null;
   let isSettingView = false;
-  let selectedRows: { readonly columns: MapColumns; readonly rows: readonly number[]; readonly source: Uint32Array } | null = null;
+  let selectedRows: { readonly columns: MapColumns; readonly rows: readonly number[]; readonly source: Rows } | null = null;
 
   const previousClassName = hostElement.className;
   const previousPosition = hostElement.style.position;
@@ -293,10 +300,10 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   // Renderer
 
   function getRendererOptions(): MapRendererOptions {
-    const { columns, opacityScale, projection, selectedSourceIndices, sizeScale, spec, theme } = optionsState;
+    const { columns, opacityScale, projection, sizeScale, spec, theme } = optionsState;
     return {
       camera: cameraState, canvas, columns, hoverSourceIndex, onMetrics: emitMetrics, onRender: handleRender, opacityScale, projection,
-      selectedSourceIndices, sizeScale, spec, theme,
+      selectedRows: selection, sizeScale, spec, theme,
     };
   }
 
@@ -441,13 +448,12 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
 
   function getOutOfRangeOverlay(): MapOverlayDescriptor[] {
     const scene = renderer?.scene;
-    const { columns, selectedSourceIndices } = optionsState;
-    if (scene === undefined || !selectedSourceIndices?.length || !hasSize() ||
-        selectedSourceIndices.length > (isPreview ? MAX_PREVIEW_OUT_OF_RANGE_ROWS : MAX_OUT_OF_RANGE_ROWS)) return [];
-    if (selectedRows?.columns !== columns || selectedRows.source !== selectedSourceIndices) {
+    const { columns } = optionsState;
+    const count = getRowsCount(selection);
+    if (scene === undefined || count === 0 || !hasSize() || count > (isPreview ? MAX_PREVIEW_OUT_OF_RANGE_ROWS : MAX_OUT_OF_RANGE_ROWS)) return [];
+    if (selectedRows?.columns !== columns || selectedRows.source !== selection) {
       selectedRows = {
-        columns, rows: Array.from(selectedSourceIndices, (id) => scene.findRow(id)).filter((row) => scene.isRowActive(row)),
-        source: selectedSourceIndices,
+        columns, rows: Array.from(listRows(selection), (id) => scene.findRow(id)).filter((row) => scene.isRowActive(row)), source: selection,
       };
     }
     const found = findOutOfRangeRows(scene, selectedRows.rows, OUT_OF_RANGE_INSET_CSS_PX, (row) => columns.sourceIndex?.[row] ?? row);
@@ -520,10 +526,10 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     const startedAt = performance.now();
     const { columns } = optionsState;
     const filter = createFilter(shape, tool, camera);
-    const rows = selectMapRows(renderer.scene, columns, shape, camera);
+    const shapeRows = selectMapRows(renderer.scene, columns, shape, camera);
     return commitSelection({
-      durationMs: performance.now() - startedAt, filter, kind: kind ?? 'replace', mode: 'source-indices', rows,
-      sourceIndices: rowsToSourceIndices(rows, columns), tool,
+      durationMs: performance.now() - startedAt, filter, kind: kind ?? 'replace', mode: 'source-indices',
+      rows: runNow(findVisibleRows(shapeRows, columns as XyColumns)), shapeRows, tool,
     });
   }
 
@@ -538,7 +544,6 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     const shape = toShape(request);
     // A shape on the screen belongs to the view of this moment.
     const { camera } = renderer.scene;
-    const filter = createFilter(shape, tool, camera);
     // Data that changes meanwhile needs a new pass. The blocking command ends
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
@@ -548,42 +553,50 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       if (rows === null || !isCurrent()) return null;
       const current = optionsState.columns;
       // Only the columns of a client view keep their values. Applications can
-      // refill the same arrays and pass them in a new object.
+      // refill the same arrays and pass them in a new object. Lines only
+      // connect the rows of a series that a filter shows.
       if (optionsState.spec !== spec || (current !== columns && !(
         boundColumns.has(columns as XyColumns) && boundColumns.has(current as XyColumns) &&
-        current.x === columns.x && Object.keys(columns.y).every((key) => current.y[key] === columns.y[key])
+        current.x === columns.x && Object.keys(columns.y).every((key) => current.y[key] === columns.y[key]) &&
+        getValueRows(current, [current.x, ...Object.values(current.y)]) === getValueRows(columns, [columns.x, ...Object.values(columns.y)]) &&
+        ((current.activeMask === columns.activeMask && current.series === columns.series) || spec.layers.every(({ type }) => type !== 'line'))
       ))) continue;
+      const visibleRows = await runInSlices(findVisibleRows(rows, current as XyColumns), isCurrent);
+      if (visibleRows === null || !isCurrent()) return null;
+      if (optionsState.columns !== current || optionsState.spec !== spec) continue;
       return commitSelection({
-        durationMs: performance.now() - startedAt, filter, kind: request.kind ?? 'replace', mode: 'asynchronous', rows,
-        sourceIndices: rowsToSourceIndices(rows, current), tool,
+        durationMs: performance.now() - startedAt, filter: createFilter(shape, tool, camera), kind: request.kind ?? 'replace', mode: 'asynchronous',
+        rows: visibleRows, shapeRows: rows, tool,
       });
     }
     return selectShape(shape, request.kind, tool, camera);
   }
 
-  function commitSelection({ durationMs, filter, kind, mode = 'programmatic', rows, sourceIndices: own, tool }: {
+  function commitSelection({ durationMs, filter, kind, mode = 'programmatic', rows: own, shapeRows, tool }: {
     readonly durationMs: number;
     readonly filter?: MapSelectionFilter;
     readonly kind: XySelectionKind;
     readonly mode?: string;
+    /** Without the selection that they are appended to. */
+    readonly rows: Rows;
     /** The rows of this gesture, also the ones that a client view hides. */
-    readonly rows?: RowMask;
-    readonly sourceIndices: Uint32Array;
+    readonly shapeRows?: RowMask;
     readonly tool: MapSelectionEvent['tool'];
   }): MapSelectionEvent {
     selectionVersion += 1;
-    const { sampleIds, selectedCount, sourceIndices } = createXySelectionState(
-      optionsState.columns as XyColumns,
-      kind === 'append' ? mergeXySelectionSourceIndices(optionsState.selectedSourceIndices ?? new Uint32Array(0), own) : own,
+    const rows = kind === 'append' ? mergeRows(selection, own) : own;
+    const selectedCount = getRowsCount(rows);
+    const sampleIds = materializeXySelectedIdSample(
+      optionsState.columns as XyColumns, rows instanceof RowList ? rows.getFirstRows(SAMPLE_SIZE) : rows, SAMPLE_SIZE,
     );
     selectionFilters = [...(kind === 'append' ? selectionFilters : []), ...(filter === undefined ? [] : [filter])];
-    optionsState = { ...optionsState, selectedSourceIndices: sourceIndices };
-    renderer?.update({ selectedSourceIndices: sourceIndices });
+    selection = rows;
+    renderer?.update({ selectedRows: rows });
     refreshOverlays(true);
-    const event: MapSelectionEvent = {
-      durationMs, filters: selectionFilters, kind, plotId: MAP_PLOT_ID, sampleIds, selectedCount, sourceIndices, tool, viewport: getViewport(),
-    };
-    selectionInputs.set(event, { continues: ownSelections.has(instance), rows, sourceIndices: own });
+    const event: MapSelectionEvent = defineRows({
+      durationMs, filters: selectionFilters, kind, plotId: MAP_PLOT_ID, sampleIds, selectedCount, tool, viewport: getViewport(),
+    }, 'sourceIndices', rows);
+    selectionInputs.set(event, defineRows({ continues: ownSelections.has(instance), rows: shapeRows }, 'sourceIndices', own));
     if (filter !== undefined) ownSelections.add(instance);
     optionsState.onSelectionChange?.(event);
     emitter.emit('selectionchange', event);
@@ -618,14 +631,13 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       selectionVersion += 1;
       selectionFilters = [];
       ownSelections.delete(instance);
-      const none = new Uint32Array(0);
-      if (!optionsState.selectedSourceIndices?.length && !linkedSelections.has(instance)) {
+      if (getRowsCount(selection) === 0 && !linkedSelections.has(instance)) {
         return {
-          durationMs: 0, filters: [], kind, plotId: MAP_PLOT_ID, sampleIds: [], selectedCount: 0, sourceIndices: none, tool: 'programmatic',
-          viewport: getViewport(),
+          durationMs: 0, filters: [], kind, plotId: MAP_PLOT_ID, sampleIds: [], selectedCount: 0, sourceIndices: new Uint32Array(0),
+          tool: 'programmatic', viewport: getViewport(),
         };
       }
-      return commitSelection({ durationMs: 0, kind: 'replace', sourceIndices: none, tool: 'programmatic' });
+      return commitSelection({ durationMs: 0, kind: 'replace', rows: new Uint32Array(0), tool: 'programmatic' });
     },
     emitBrushEvent(event) {
       if (!disposed) emitter.emit(brushEventNameForPhase(event.phase), event as never);
@@ -657,7 +669,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       renderState,
       renderStateMessage,
     }),
-    getStateSnapshot: () => ({
+    getStateSnapshot: () => defineRows({
       cursor: cursorState,
       hoverSourceIndex,
       markers,
@@ -668,11 +680,10 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       pointMarkerSourceIndices: pointMarkers,
       projection: cameraState.projection ?? 'mercator',
       render: commands.getRenderSnapshot(),
-      selectedSourceIndices: optionsState.selectedSourceIndices ?? new Uint32Array(0),
       selectionFilters,
       sizeScale: optionsState.sizeScale ?? 1,
       viewport: getViewport(),
-    }),
+    }, 'selectedSourceIndices', selection),
     getVisibleBounds: () => hasSize() ? getVisibleMapBounds(getCamera()) : null,
     hoverAtPoint({ pointerCssX: x, pointerCssY: y, source }) {
       if (disposed || renderer === null) return null;
@@ -835,9 +846,10 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     },
   };
 
-  function update(changes: MapPlotUpdateOptions): void {
+  function update(allChanges: MapPlotUpdateOptions): void {
     if (disposed) return;
-    const { columns, hoverSourceIndex: nextHover, markers: nextMarkers, selectedSourceIndices, spec, viewport, ...looks } = changes;
+    const changes = withoutSelection(allChanges);
+    const { columns, hoverSourceIndex: nextHover, markers: nextMarkers, spec, viewport, ...looks } = changes;
     const previous = optionsState;
     if (columns !== undefined || spec !== undefined) {
       validateMapColumns(columns ?? previous.columns, resolveMapSpec(spec ?? previous.spec));
@@ -845,13 +857,18 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     if (columns !== undefined && columns !== previous.columns && !boundColumns.has(columns as XyColumns)) {
       resetColumnIndexes(columns as XyColumns);
     }
-    const isRepeated = isVisibleLinkedRows(selectedSourceIndices);
-    if (selectedSourceIndices !== undefined && !isRepeated && selectedSourceIndices !== previous.selectedSourceIndices) {
-      selectionVersion += 1;
-      if (!equalIndices(previous.selectedSourceIndices, selectedSourceIndices)) {
-        selectionFilters = [];
-        ownSelections.delete(instance);
+    let nextSelection = getRows(allChanges, 'selectedSourceIndices');
+    // An app that keeps the state itself returns the list of the event.
+    if (selection instanceof RowList && selection.gave(nextSelection)) nextSelection = selection;
+    if (nextSelection !== undefined && nextSelection !== selection) {
+      if (!isVisibleLinkedRows(nextSelection)) {
+        selectionVersion += 1;
+        if (!hasSameRows(selection, nextSelection)) {
+          selectionFilters = [];
+          ownSelections.delete(instance);
+        }
       }
+      selection = nextSelection;
     }
     optionsState = { ...previous, ...Object.fromEntries(Object.entries(changes).filter(([key, value]) => value !== undefined || key in looks)) };
     if (nextMarkers !== undefined) markers = nextMarkers;
@@ -861,8 +878,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     }
     const { opacityScale, projection, sizeScale, theme } = optionsState;
     renderer?.update({
-      columns: optionsState.columns, hoverSourceIndex, opacityScale, projection, selectedSourceIndices: optionsState.selectedSourceIndices,
-      sizeScale, spec: optionsState.spec, theme,
+      columns: optionsState.columns, hoverSourceIndex, opacityScale, projection, selectedRows: selection, sizeScale, spec: optionsState.spec, theme,
     });
     const view = viewport === undefined ? null : resolveView(viewport);
     if (view !== null) {
@@ -870,7 +886,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       pendingFit = null;
       applyView(view, 'commit');
     } else if (basemap === undefined && projection !== previous.projection) applyView(getViewport(), 'commit');
-    if (columns !== undefined || spec !== undefined || nextMarkers !== undefined || selectedSourceIndices !== undefined) refreshOverlays(true);
+    if (columns !== undefined || spec !== undefined || nextMarkers !== undefined || nextSelection !== undefined) refreshOverlays(true);
     if (columns !== undefined || spec !== undefined || view !== null) emitLayoutChange('update');
   }
 
@@ -879,7 +895,9 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       if (disposed) return;
       const previous = optionsState.columns as MapColumns & { axisByColumn?: unknown };
       optionsState = { ...optionsState, columns };
-      renderer?.appendData({ columns, startPoint });
+      // The rows so far can have other positions, for example after the difference to a row that is new.
+      if (boundColumns.has(columns as unknown as XyColumns) && !continues(columns, previous)) renderer?.update({ columns });
+      else renderer?.appendData({ columns, startPoint });
       if (previous.axisByColumn !== (columns as typeof previous).axisByColumn) emitLayoutChange('data');
     },
     describe: createFilter,
@@ -942,6 +960,9 @@ function splitClassNames(className: string): string[] {
   return className.split(/\s+/u).filter(Boolean);
 }
 
-function equalIndices(first: Uint32Array | undefined, second: Uint32Array): boolean {
-  return first === second || (first !== undefined && first.length === second.length && first.every((value, index) => value === second[index]));
+/** A copy that does not write the list of selected rows. */
+function withoutSelection<T extends MapPlotUpdateOptions>(options: T): Omit<T, 'selectedSourceIndices'> {
+  const properties = Object.getOwnPropertyDescriptors(options as MapPlotUpdateOptions);
+  delete properties.selectedSourceIndices;
+  return Object.defineProperties({}, properties) as Omit<T, 'selectedSourceIndices'>;
 }

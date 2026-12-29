@@ -52,9 +52,12 @@ stands in the array. Replace them in the query as well, for example with
 
 Use a parser that you like, in a [web worker](#large-files) for large files. Then fill the
 arrays as above. The [explorer of the demo](https://m-charts.matthiaslettl.com/explorer)
-opens CSV and Parquet files, and
-[its source](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readTableFile.ts)
-shows how to detect dates, categories and decimal commas.
+opens CSV and Parquet files, also from your server with `/explorer?file=https://…` if the server
+[allows other websites](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS). Its first
+rows appear while the rest is on its way. The source shows how to
+[detect dates, categories and decimal commas](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readings.ts)
+and how to
+[read a large file in several workers](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/loadTable.ts).
 
 ## Which array for which value
 
@@ -62,6 +65,7 @@ shows how to detect dates, categories and decimal commas.
 | --- | --- |
 | Measurements | `Float32Array`. It has about seven digits, which is more than a screen shows. |
 | Times in milliseconds, coordinates | `Float64Array`. `Float32Array` would round times to minutes. |
+| Times in nanoseconds | `BigInt64Array`, see [Categories and dates](/guides/axes-and-overlays/#categories-and-dates). |
 | Categories, up to 256 | `Uint8Array` with codes, and the names separately. |
 | Yes or no | `Uint8Array` with 0 and 1. |
 | Missing | `NaN` in the float arrays. |
@@ -74,7 +78,9 @@ How to name categories and times on an axis is described under
 - **Parse in a [worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker)** and send the arrays
   as [transferable objects](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects),
   which copies nothing:
-  `postMessage(columns, [columns.x.buffer, columns.y.fare.buffer])`.
+  `postMessage(columns, [columns.x.buffer, columns.y.fare.buffer])`. Columns in
+  [shared memory](/guides/speed/#use-all-processor-cores) need no transfer, and several workers can fill
+  them at once.
 - **Send columns, not JSON.** Ten million rows with two `Float32` columns are 80 MB as
   binary data, and several times that as JSON.
 - **Show the first rows early.** With [live data](/guides/streaming/), the chart starts with
@@ -83,9 +89,37 @@ How to name categories and times on an axis is described under
   number is enough, create the ids when you need them, see
   [Speed](/guides/speed/#memory).
 
+## From a server, all rows
+
+The fastest way is one binary file per column, as the browser has nothing to parse then. Write each
+part to its place while it arrives. That needs no second copy of the column, and the memory can be
+shared between the processor cores:
+
+```ts column
+async function loadColumn(url: string, rowCount: number, signal?: AbortSignal) {
+  const { body, ok, status } = await fetch(url, { signal });
+  if (!ok || body === null) throw new Error(`The server answered with ${status}.`);
+  const byteLength = rowCount * Float32Array.BYTES_PER_ELEMENT;
+  const bytes = new Uint8Array(globalThis.crossOriginIsolated ? new SharedArrayBuffer(byteLength) : new ArrayBuffer(byteLength));
+  const reader = body.getReader();
+  let length = 0;
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    bytes.set(part.value, length);
+    length += part.value.length;
+  }
+  if (length !== byteLength) throw new Error(`Expected ${byteLength} bytes and got ${length}.`);
+  return new Float32Array(bytes.buffer);
+}
+const [x, fare] = await Promise.all([loadColumn('/rides/distance.f32', rowCount), loadColumn('/rides/fare.f32', rowCount)]);
+```
+
+To see the first rows before the last ones arrive, send the rows in batches and use
+[live data](/guides/streaming/). CSV and Parquet files from a server work like local ones, since the
+body of a response is a stream as well.
+
 ## From a server, only what is needed
 
-A chart takes tens of millions of rows, and a database may have more. Then load the aggregate or
+A chart takes many millions of rows, and a database may have more. Then load the aggregate or
 the range that people look at. `viewportchange` with `phase: 'commit'` tells you the
 visible range, and the `filters` in `selectionchange` describe a selection as conditions
 for your query:

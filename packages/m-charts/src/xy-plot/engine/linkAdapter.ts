@@ -1,10 +1,11 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { defineRows, RowList } from '../../client-data-view/core/rowList.js';
+import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import { createLinkHistory, hasPositionalRows, registerLinkAdapter, type LinkGesture } from '../../client-data-view/core/linkAdapter.js';
 import type { XyColumns, XySelectionEvent } from '../core/index.js';
 import { createBrushSearch, type BrushSearch } from '../core/brushSearch.js';
-import { createRowSearch, getXySelectionPolygonBounds } from '../core/selection.js';
+import { createRowSearch, getXySelectionPolygonBounds, limitToValues } from '../core/selection.js';
 import { getSelectionInput, hasOwnSelection } from './selectionState.js';
 import type { XyBrushEvent } from './events.js';
 import type { XyPlotInstance } from './types.js';
@@ -26,7 +27,7 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
   readAggregates?(shape: XyLinkShape): (() => RowMask) | null;
   setHighlight(rows: RowMask | null): void;
 }): void {
-  const rowCount = getColumns().x.length;
+  const getRowCount = () => getColumns().x.length;
   if (!hasPositionalRows(getColumns().sourceIndex)) return;
 
   /** For the brush that is moving at the moment. */
@@ -49,12 +50,12 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
       const bounds = points === undefined ? { x, y } : getXySelectionPolygonBounds({ points, yKey });
       if (values === undefined || bounds === null) return [];
       const shape = { points, x: bounds.x, y: bounds.y };
-      if (isMoving && yKeys.length === 1) return [findBrush(columns, plotId, yKey).find(shape)];
+      if (isMoving && yKeys.length === 1) return [limitToValues(findBrush(columns, plotId, yKey).find(shape), columns, yKey)];
       const search = createRowSearch(columns, values, shape);
       search.run(search.start, search.end);
-      return [search.rows];
+      return [limitToValues(search.rows, columns, yKey)];
     });
-    return found.length === 1 ? found[0]! : found.reduce((rows, next) => combineRowMasks(rows, next, 'union'), createRowMask([], rowCount));
+    return found.length === 1 ? found[0]! : found.reduce((rows, next) => combineRowMasks(rows, next, 'union'), createRowMask([], getRowCount()));
   }
 
   function findBrush(columns: XyColumns, plotId: string, yKey: string): BrushSearch {
@@ -70,11 +71,13 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
   function readSelection(event: XySelectionEvent): LinkGesture {
     const { filters, kind } = event;
     const shape = filters.at(-1);
-    const filtered = view.evaluate().metrics.activeRowCount < rowCount;
-    const { rows, sourceIndices = event.sourceIndices } = getSelectionInput(event) ?? {};
+    const filtered = view.evaluate().metrics.activeRowCount < getRowCount();
+    const input = getSelectionInput(event);
+    const rows = input?.rows;
     if (rows !== undefined) return { kind, known: true, rows: () => rows };
     if (!filtered || shape === undefined) {
-      return { kind, known: true, rows: () => createRowMask(sourceIndices, rowCount) };
+      const { sourceIndices } = input ?? event;
+      return { kind, known: true, rows: () => createRowMask(sourceIndices, getRowCount()) };
     }
     const { plotId, points, ranges, yKey, yKeys = [yKey] } = shape;
     return { kind, rows: readShape({ plotId, points, x: ranges.x, y: ranges.y, yKeys }) };
@@ -99,7 +102,8 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
     observe(listener) {
       const subscriptions = [
         plot.on('brushstart', ({ defaultAction, target: { plotId, yKey, yKeys = [yKey] } }) => {
-          if (defaultAction === 'select' && yKeys.length === 1 && getColumns().y[yKeys[0]!] !== undefined) {
+          // Maps share this adapter, but look for the marks on the screen.
+          if (defaultAction === 'select' && 'yByPlot' in plot.commands.getStateSnapshot().viewport && yKeys.length === 1 && getColumns().y[yKeys[0]!] !== undefined) {
             findBrush(getColumns(), plotId, yKeys[0]!).prepare();
           }
         }),
@@ -117,11 +121,11 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
       ];
       return toDisposable(() => disposeAll(subscriptions));
     },
-    rowCount,
+    get rowCount() { return getRowCount(); },
     setHighlight,
     showSelection(rows) {
       const visible = combineRowMasks(rows, view.evaluate().activeMask, 'intersect');
-      plot.update({ selectedSourceIndices: rowMaskToIndices(visible) });
+      plot.update(defineRows({}, 'selectedSourceIndices', new RowList(visible, getRowCount())));
     },
     view,
   });

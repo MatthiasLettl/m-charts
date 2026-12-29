@@ -324,6 +324,8 @@ test('boxes, colors and elements of the application', async ({ page }) => {
   await expect(page.getByRole('button', { exact: true, name: 'i3' })).toBeVisible();
   const owner = page.locator('[role=row][aria-rowindex="5"]');
   await expect(owner).toContainText('Name 3');
+  // Rows for screen readers follow a little later.
+  await expect(owner).toHaveAttribute('aria-owns', /./);
   await expect(page.locator(`[id="${await owner.getAttribute('aria-owns')}"]`)).toHaveText('i3');
   // A finger on a button scrolls the table, and only a tap belongs to the button.
   await call(page, 'takeLog');
@@ -373,10 +375,26 @@ test('rows can be found, marked and updated', async ({ page }) => {
   await call(page, 'close');
 });
 
+test('a source index with the numbers of the rows selects the same rows as any other one', async ({ page }) => {
+  const own = await call(page, 'walkNumbers', 0);
+  await call(page, 'close');
+  const others = await call(page, 'walkNumbers', 1000);
+  await call(page, 'close');
+  expect(own).toEqual(others);
+  expect(new Set(own.map((step) => JSON.stringify(step))).size).toBeGreaterThan(12);
+});
+
 test('marks show selected rows and jumps in every zoom', async ({ page }) => {
   await call(page, 'open', { count: 100 });
   await call(page, 'run', 'selectRows', { sourceIndices: [99] });
   expect((await call(page, 'readMarks'))![0]).toBeGreaterThan(355);
+  // They stay sharp when a scrollbar for the columns takes some of the height.
+  const { widths } = await read(page);
+  const [columnId] = Object.keys(widths);
+  const before = await call(page, 'readMarks');
+  await call(page, 'run', 'setColumnWidth', { columnId: columnId!, width: 5000 });
+  expect(await call(page, 'readMarkHeight')).toBe(1);
+  expect((await call(page, 'readMarks'))![0]).toBeLessThan(before![0]);
   await call(page, 'close');
 
   // The marks also go when the selection and the rows change at once.
@@ -420,6 +438,16 @@ test('a new order keeps the filter, the zoom and new names', async ({ page }) =>
   await call(page, 'close');
 });
 
+test('many sorted rows are right at once, and stay so in the overview and with a filter', async ({ page }) => {
+  for (const hasMemory of [true, false]) {
+    expect(await call(page, 'sortMany', hasMemory)).toEqual({
+      changes: 2, filtered: { count: true, isRight: true }, isReady: true, isRight: true, isSelectionRight: true, later: { isRight: true, text: 2 },
+      refusals: hasMemory ? 0 : 1, rowPosition: 1234,
+    });
+    await call(page, 'close');
+  }
+});
+
 test('a column that somebody unpinned stays so on the next visits', async ({ page }) => {
   expect(await call(page, 'storeUnpinned')).toEqual([0, 0, 0]);
   expect(await call(page, 'restoreLayout')).toEqual(['id!', 'name', 'value', 'zone']);
@@ -440,6 +468,13 @@ test('widths follow formulas and new columns, but not filters', async ({ page })
   expect(await call(page, 'refitView')).toEqual({ grows: true, isStable: true, reasons: ['filter', 'data'], returned: 200 });
   await call(page, 'close');
 });
+
+for (const rowCount of [2000, 40_000]) {
+  test(`${rowCount} rows with formulas only show and measure the rows that a filter in front of them leaves`, async ({ page }) => {
+    expect(await call(page, 'showCalculated', rowCount)).toEqual(Array(12).fill(true));
+    await call(page, 'close');
+  });
+}
 
 test('the selection stays usable when its rows are gone or on another page', async ({ page }) => {
   expect(await call(page, 'deleteSelected')).toEqual({
@@ -569,6 +604,31 @@ test('the focus brings its column into view, together with the rows', async ({ p
   await call(page, 'close');
 });
 
+test('marks of many sorted rows need no list of all of them', async ({ page }) => {
+  const { half, kinds, none, overview, resized, single } = await call(page, 'markMany');
+  // The third quarter of the rows, those of the first kind, and one near the start.
+  const marked = { box: 'some', lists: 0, marks: [181, 273] };
+  expect(half).toEqual(marked);
+  expect(kinds).toEqual({ box: 'some', lists: 0, marks: [0, 122] });
+  expect(resized).toEqual({ box: 'some', lists: 0, marks: [0, 88] });
+  expect(single).toEqual({ box: 'some', lists: 0, marks: [1, 2] });
+  expect(none).toEqual({ box: 'none', lists: 0, marks: null });
+  expect(overview).toEqual({ ...marked, lists: true });
+  await call(page, 'close');
+});
+
+test('sorted times are marked and counted without room for a list of all rows', async ({ page }) => {
+  expect(await call(page, 'markTimes')).toEqual({
+    early: true, few: [0, 1], half: { box: true, marks: [181, 273] }, rows: [1, 2, 0], shrinkLists: 0, triedList: true,
+  });
+  await call(page, 'close');
+});
+
+test('a copy has the rows in the order that shows while another one is sorted', async ({ page }) => {
+  expect(await call(page, 'copyWhileSorting')).toEqual({ isOrdering: true, text: 't4\t1\nt3\t2\nt2\t3' });
+  await call(page, 'close');
+});
+
 test('many rows are sorted in the background', async ({ page }) => {
   await call(page, 'open', { count: 400_000 });
   await page.mouse.click(X.value, 18);
@@ -635,6 +695,12 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   });
   await call(page, 'close');
 
+  // Other labels move the rows before, and so does the first label of a code.
+  expect(await call(page, 'streamLabels', ['a', 'b'], ['b', 'a'])).toEqual([1, 3, 5]);
+  await call(page, 'close');
+  expect(await call(page, 'streamLabels', ['b'], ['b', 'a'])).toEqual([1, 3, 5]);
+  await call(page, 'close');
+
   // New rows that already are in order are there once.
   await call(page, 'openStream', 'preserve', [{ columnId: 'id', direction: 'ascending' }]);
   await call(page, 'takeRowCounts');
@@ -651,6 +717,15 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   expect(await call(page, 'firstRows', 2)).toEqual([49, 48]);
   expect((await read(page)).selected).toEqual([39]);
   await call(page, 'close');
+});
+
+test('the overview of a stream shows the same as that of all its rows', async ({ page }) => {
+  for (const sort of [[], [{ columnId: 'value', direction: 'descending' }]]) {
+    const { colors, different } = await call(page, 'streamOverview', sort);
+    expect(colors).toBeGreaterThan(20);
+    expect(different).toBe(0);
+    await call(page, 'close');
+  }
 });
 
 test('a table leaves nothing behind', async ({ page }) => {

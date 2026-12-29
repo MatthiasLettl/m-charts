@@ -45,18 +45,59 @@ A table draws text on a normal canvas. It needs neither, takes no `renderer`, an
 | Several charts | Can [share one device](LINKED_PLOTS.md#share-one-gpu-device) and their columns | Each has its own |
 | Rectangles and lassos in the background | On the graphics card in scatter plots from 100,000 rows on | In slices on the processor |
 
-All charts look the same with both. Smoothed edges can differ slightly.
+All charts look the same with both. Smoothed edges can differ slightly, and so can colors by a rule, by one of 256
+steps. With more than a million rows that are sorted by X and have their own colors, the points
+[on top](SCATTER.md#what-to-expect-with-many-points) are the same, but others can show between them.
+
+## Who does what
+
+The graphics card draws every chart except tables, and does what it can do with rows that it already has. The
+processor does everything whose result the page needs at once. It works in WebAssembly, with
+[all cores](https://m-charts.matthiaslettl.com/docs/guides/speed/#use-all-processor-cores) from about a million rows on.
+
+| Chart | Graphics card | Processor |
+| --- | --- | --- |
+| Scatter | Leaves out points that others cover, and mixes colors, sizes and shapes from rules. With WebGPU, also rectangles and lassos in the background, from 100,000 rows on | Hover, blocking selections |
+| Density view of a scatter plot | With WebGPU, counts the points of each pixel. With WebGL2, only if not all cores can read the rows | Counts otherwise, and always without a graphics card |
+| Heatmap, bubbles | With WebGPU, counts from about a million rows on | Counts otherwise |
+| Lines | Only draws | Finds the lowest and highest value per pixel column, what other lines cover, and the styles of what shows |
+| Map | Only draws | Finds what is in view and what others cover, and the styles of what shows |
+| Histogram | With WebGPU, counts from about 4 million rows on | Counts otherwise. Also with bars in many colors, or if the column has one or two bytes per value and all cores can read it |
+| Parallel coordinates | With WebGPU, counts lines and their colors from 200,000 rows on, finds the line under the pointer from 100,000 and the rows of a brush from a million | All of that otherwise |
+| Table | Nothing | Everything, on a normal canvas |
+
+These are the reasons:
+
+- **Filters, formulas and sorting** are always on the processor. Hover, selections, tables and your own code need the
+  visible rows at once, and an answer from the graphics card only comes with one of the next pictures. Shaders also
+  calculate with [32-bit numbers](https://www.w3.org/TR/WGSL/#floating-point-types) at most, while formulas use 64 bits,
+  as JavaScript does. Colors from rules are the exception. They only have 256 steps, so the graphics card works them
+  out itself where that is exact enough.
+- **Counting** pays off on the graphics card when the rows are there already and only a few numbers come back. With
+  fewer rows, the processor is done before the answer would arrive.
+- **Lines and maps** need only a few of the rows for a picture. Summaries and a spatial order lead the processor to
+  them in a few milliseconds, while a graphics card would have to read all rows each time.
+
+If something is missing, the numbers stay the same, and only the speed changes:
+
+| Without | What happens |
+| --- | --- |
+| WebGPU | WebGL2 draws the same, and the processor counts and selects |
+| A graphics card | The browser draws with the processor. The charts notice that and draw less at a time, see [speed](https://m-charts.matthiaslettl.com/docs/guides/speed/#is-the-graphics-card-used-at-all) |
+| Shared memory | One core does the work of the processor, in slices between two pictures |
+| WebAssembly | JavaScript does it |
 
 ## Who counts
 
 Independent of the renderer, `aggregationBackend` decides who counts the bars of a histogram:
 
 - `'auto'`, the default, takes [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly)
-  and otherwise JavaScript.
+  and otherwise JavaScript. With WebGPU, the graphics card counts from about 4 million rows on.
+- `'rust-wasm'` always stays on the processor, with WebAssembly.
 - `'typescript'` always takes JavaScript, for example if your security rules forbid WebAssembly.
 
-Both give the same numbers. `plot.getDiagnostics().aggregationBackend` tells which one worked.
-Bubbles and heatmaps count in JavaScript, which is as fast for them.
+All give the same numbers. `plot.getDiagnostics().aggregationBackend` tells whether WebAssembly works
+in this browser.
 
 ## Lost graphics card
 
@@ -67,6 +108,9 @@ charts report that with `contextlost`, and draw again after `contextrestored`:
 plot.on('contextlost', () => { element.textContent = 'The graphics card is busy. One moment, please.'; });
 plot.on('contextrestored', () => { element.textContent = ''; });
 ```
+
+If the graphics card goes away again before the chart has a picture, the chart tries it three times in a row. Then
+`renderstatechange` reports `error`.
 
 ## What it needs
 

@@ -1,16 +1,20 @@
+import { nextNumber } from '../../plot-engine/core/nextNumber.js';
 import {
-  BLOCK_ROWS, createAllTest, createAnyTest, createRangeTest, createRowwiseTest, createShapeTest, invertBlock, writeCodes,
+  BLOCK_ROWS, createAllTest, createAnyTest, createNotTest, createRangeTest, createRowwiseTest, createShapeTest, withKernel, writeCodes,
   writeLess, writeMembers, type BlockReader, type BlockTest,
 } from './columnScan.js';
+import { compileCodeTest, type CodeContext } from './codeFormula.js';
 import { compileDataExpression, datetimeBigInt, finiteNumeric, validFieldValue } from './expressions.js';
 import {
-  createEpochRangeTest, createNumberReader, createRangeColumn, getColumnCodes, getColumnKey, getTimeNumbers, nextNumber,
+  createEpochRangeTest, createNumberReader, createRangeColumn, getColumnCodes, getColumnKey, getTimeNumbers,
   type ColumnCache, type RangeColumn,
 } from './fieldAccess.js';
-import { createFieldReader, getFieldDecoding, getFieldLength } from './fieldDecoding.js';
-import { compileNumberBlocks, markMissing, type NumberBlockContext } from './numberBlocks.js';
-import { createOutlineTest, createPolygonGrid, resolvePolygonGridSize } from './polygonGrid.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
+import { compileNumberBlocks, getElapsed, markMissing } from './numberBlocks.js';
+import { createMaskTest } from './filterRows.js';
+import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, resolvePolygonGridSize } from './polygonGrid.js';
 import { createSourceSelection } from './sourceSelection.js';
+import { findTexts, type TextPredicate } from './textColumn.js';
 import type { ClientDataField, ClientDataPredicate, ClientDataValue } from './types.js';
 
 type Fields = Readonly<Record<string, ClientDataField>>;
@@ -119,7 +123,7 @@ export function compileBlockTest(
   if (predicate.op === 'or') return createAnyTest(predicate.args.map(compile));
   if (predicate.op === 'not') return createNotTest(compile(predicate.arg));
   const test = predicate.op === 'compare'
-    ? compileComparison(predicate, { compileBlocks: compile, compileRows: compileNested, fields })
+    ? compileComparison(predicate, { cache, compileBlocks: compile, compileRows: compileNested, fields, rowCount: getRowCount(fields) })
     : predicate.op === 'pointInPolygon' ? compilePolygon(predicate, fields, cache)
       : compileFieldTest(predicate, requireField(fields, predicate.field), cache);
   return test ?? createRowwiseTest(compilePredicate(predicate, fields, compileNested));
@@ -128,14 +132,15 @@ export function compileBlockTest(
 function compileFieldTest(predicate: ValuePredicate, field: ClientDataField, cache: ColumnCache): BlockTest | null {
   if (field.kind === 'numeric') return compileNumberTest(predicate, field, cache);
   if (field.kind === 'datetime-ns') return compileTimeTest(predicate, field, cache);
-  return createCodeTest(field, compileValueTest(predicate, field), cache);
+  return createCodeTest(predicate, field, compileValueTest(predicate, field), cache) ?? createTextTest(predicate, field, cache);
 }
 
-function createNotTest(test: BlockTest): BlockTest {
-  return (start, count, out, at) => {
-    test(start, count, out, at);
-    invertBlock(count, out, at);
-  };
+/** For a column with many different texts. */
+function createTextTest(predicate: ValuePredicate, field: ClientDataField, { texts }: ColumnCache): BlockTest | null {
+  const isText = predicate.op === 'contains' || predicate.op === 'startsWith' || predicate.op === 'endsWith' ||
+    ((predicate.op === 'eq' || predicate.op === 'ne') && typeof predicate.value === 'string');
+  const mask = isText && field.kind === 'categorical' && !isFieldDecoded(field) ? findTexts(texts, field.values, predicate as TextPredicate) : null;
+  return mask && createMaskTest(mask);
 }
 
 const MAX = Number.MAX_VALUE;
@@ -158,7 +163,7 @@ function compileNumberTest(predicate: ValuePredicate, field: ClientDataField, ca
     }
     case 'in':
     case 'notIn': {
-      const isIn = createMemberTest(predicate.values as readonly number[], field, read, range, cache);
+      const isIn = createMemberTest(predicate, field, read, range, cache);
       return isIn === null || predicate.op === 'in' ? isIn : createAllTest([isValid, createNotTest(isIn)]);
     }
     case 'eq': case 'gt': case 'gte': case 'lt': case 'lte': case 'ne':
@@ -187,13 +192,14 @@ function compareNumbers(comparison: Comparison, value: number, range: (min: numb
 }
 
 function createMemberTest(
-  values: readonly number[], field: ClientDataField, read: BlockReader, range: (min: number, max: number) => BlockTest,
+  predicate: Extract<ValuePredicate, { readonly op: 'in' | 'notIn' }>, field: ClientDataField, read: BlockReader, range: (min: number, max: number) => BlockTest,
   cache: ColumnCache,
 ): BlockTest | null {
+  const values = predicate.values as readonly number[];
   const column = getColumnKey(field);
   if (values.length > 1 && (column instanceof Uint8Array || column instanceof Uint16Array)) {
     const members = new Set(values);
-    return createCodeTest(field, (value) => members.has(value as number), cache);
+    return createCodeTest(predicate, field, (value) => members.has(value as number), cache);
   }
   if (values.length <= MAX_COMPARED_VALUES) return createAnyTest(values.map((value) => range(value, value)));
   let highest = 0;
@@ -204,10 +210,10 @@ function createMemberTest(
   const members = new Uint32Array((highest >>> 5) + 1);
   for (const value of values) members[value >>> 5]! |= 1 << (value & 31);
   const block = new Float64Array(BLOCK_ROWS);
-  return (start, count, out, at) => {
+  return withKernel((start, count, out, at) => {
     read(start, count, block);
     writeMembers(block, count, members, out, at);
-  };
+  }, read.values && { members, op: 'members', values: read.values });
 }
 
 function compileTimeTest(predicate: ValuePredicate, field: ClientDataField, cache: ColumnCache): BlockTest | null {
@@ -260,31 +266,56 @@ function toNumber(value: bigint, direction: -1 | 1): number {
   return isBeyond ? result : nextNumber(result, direction);
 }
 
-/** Tests each different value once. Null for a column with too many of them. */
+/** Tests each different value once, also when more rows come. Null for a column with too many of them. */
 function createCodeTest(
-  field: ClientDataField, matches: (value: ClientDataValue) => boolean, cache: ColumnCache,
+  predicate: ValuePredicate, field: ClientDataField, matches: (value: ClientDataValue) => boolean, cache: ColumnCache,
 ): BlockTest | null {
   const columnCodes = getColumnCodes(field, cache);
   if (columnCodes === null) return null;
   const { codes, values } = columnCodes;
-  const marks = Uint8Array.from(values, (value) => Number(matches(value)));
+  const { kind } = field;
+  const known = cache.tests.get(predicate);
+  const before = known?.kind === kind ? known : undefined;
+  let marks = before?.marks;
+  if (marks === undefined || before!.values !== values) {
+    marks = new Uint8Array(values.length);
+    const count = before?.values.length ?? 0;
+    for (let code = 0; code < values.length; code += 1) {
+      const value = values[code];
+      marks[code] = code < count && value === before!.values[code] ? before!.marks[code]! : Number(matches(value));
+    }
+  }
+  cache.tests.set(predicate, { kind, marks, values });
   const block = new Uint16Array(BLOCK_ROWS);
-  return (start, count, out, at) => {
+  return withKernel((start, count, out, at) => {
     block.set(codes.subarray(start, start + count));
     writeCodes(block, count, marks, out, at);
-  };
+  }, { marks, op: 'codes', values: codes });
 }
 
+const MIRRORED = { eq: 'eq', gt: 'lt', gte: 'lte', lt: 'gt', lte: 'gte', ne: 'ne' } as const;
+
 function compileComparison(
-  { comparison, left, right }: Extract<ClientDataPredicate, { readonly op: 'compare' }>, context: NumberBlockContext,
+  predicate: Extract<ClientDataPredicate, { readonly op: 'compare' }>, context: CodeContext,
 ): BlockTest | null {
+  const { comparison, left, right } = predicate;
   if (left.op === 'field' && right.op === 'literal' && right.value !== null) {
     return context.compileBlocks({ field: left.field, op: comparison, value: right.value });
+  }
+  if (left.op === 'literal' && right.op === 'field' && left.value !== null) {
+    return context.compileBlocks({ field: right.field, op: MIRRORED[comparison], value: left.value });
+  }
+  // Two times compare like the time between them and zero.
+  const elapsed = getElapsed(right, left, context);
+  if (elapsed !== undefined) {
+    const zero = { op: 'number', value: 0 } as const;
+    return withKernel(createRowwiseTest(context.compileRows(predicate, context.fields)), comparison === 'gt' || comparison === 'gte'
+      ? { numbers: [zero, elapsed], op: MIRRORED[comparison] as 'lt' | 'lte' } : { numbers: [elapsed, zero], op: comparison });
   }
   const compile = (expression: typeof left) => compileNumberBlocks(expression, context);
   // The check of the definition made sure that both sides have the same kind.
   const readLeft = compile(left);
-  if (readLeft === null) return null;
+  if (readLeft === null) return compileCodeTest(predicate, context);
   if (right.op === 'literal' && typeof right.value === 'number') {
     return compareNumbers(comparison, right.value, (min, max) => createRangeTest(readLeft, min, max));
   }
@@ -300,11 +331,14 @@ function compileComparison(
         : createAnyTest([compare(a, b, false), compare(b, a, false)]);
   const readA = markMissing(readLeft);
   const readB = markMissing(readRight);
-  return (start, count, out, at) => {
+  const numbers = readLeft.number && readRight.number && ([readLeft.number, readRight.number] as const);
+  const kernel = numbers && (comparison === 'gt' || comparison === 'gte'
+    ? { numbers: [numbers[1], numbers[0]], op: comparison === 'gt' ? 'lt' : 'lte' } as const : { numbers, op: comparison });
+  return withKernel((start, count, out, at) => {
     readA(start, count, a);
     readB(start, count, b);
     test(start, count, out, at);
-  };
+  }, kernel);
 }
 
 function compilePolygon(
@@ -312,7 +346,8 @@ function compilePolygon(
 ): BlockTest {
   const x = requireField(fields, xField);
   const y = requireField(fields, yField);
-  const grid = createPolygonGrid(points, resolvePolygonGridSize(getFieldLength(x)));
+  const grid = createPolygonGrid(points, resolvePolygonGridSize(getFieldLength(x)), undefined, NARROW_REACH);
+  const outline = grid && createPolygonOutline(points, false);
   const column = (field: ClientDataField, min: number, size: number) => {
     const read = createNumberReader(field);
     // The zones of a decoded field are about the numbers behind it.
@@ -323,8 +358,8 @@ function compilePolygon(
   return createShapeTest(
     column(x, grid?.minX ?? 0, (grid?.size ?? 0) * (grid?.cellWidth ?? 0)),
     column(y, grid?.minY ?? 0, (grid?.size ?? 0) * (grid?.cellHeight ?? 0)),
-    { grid, isInside: (grid && createOutlineTest(points, false)) ?? ((xValue, yValue) => pointInPolygon(xValue, yValue, points)) },
-  ).test;
+    { grid, isInside: outline ? createOutlineTest(outline) : (xValue, yValue) => pointInPolygon(xValue, yValue, points), outline },
+  );
 }
 
 function pointInPolygon(
@@ -406,6 +441,11 @@ export function canonicalValue(value: ClientDataValue): string {
   if (value === null) return 'null:null';
   if (value === undefined) return 'undefined:undefined';
   return `${typeof value}:${String(value)}`;
+}
+
+function getRowCount(fields: Fields): number {
+  const [field] = Object.values(fields);
+  return field === undefined ? 0 : getFieldLength(field);
 }
 
 export function requireField(fields: Fields, key: string): ClientDataField {

@@ -272,6 +272,11 @@ export function createDefaultHistogramBindings(
       const zoomPinch = createPinch(plot);
       // A pinch keeps its action when a held key is released.
       let pinchAction: ResolvedGestureAction | null = null;
+      disposables.add(addEventListenerDisposable(inputTarget, 'pointerleave', (event) => {
+        // With a held key, the hover ends with the key.
+        if (pointerDrag !== null || isTouchEvent(event) || pointerOptions.keepHover || gestures('move', NO_MODIFIERS)?.action !== 'inspect') return;
+        clearHover(plot, hoverScheduler);
+      }));
       disposables.add(createTouchGestures(inputTarget, {
         begin: (event) => isInteractivePointerTarget(event.originalEvent.target) ||
           plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) === null ? null : 'plot',

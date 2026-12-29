@@ -1,3 +1,4 @@
+import { selectRowMask } from '@matthiaslettl/m-charts/client-data-view';
 import {
   createDefaultScatterBindings, createDefaultTableBindings, createPlotLink, createScatterClientDataView, createScatterPlot, createTableClientDataView,
   createTablePlot, createTableStreamingPlot, type TableColumns, type TableGestureMap, type TableGesturePreset, type TablePlotInstance,
@@ -53,6 +54,36 @@ export async function open({ count = 200, extras = false, gestures, pageScroll, 
   plot.use(createDefaultTableBindings({ gestures, pageScroll, preset }));
   listen();
   await settle();
+}
+
+/** Selects rows whose source indices are their numbers and `offset`, also ones that come and go. Returns the selections without it. */
+export async function walkNumbers(offset: number) {
+  const pick = (count: number): TableColumns => ({ ...createColumns(count), sourceIndex: Uint32Array.from({ length: count }, (_, row) => row + offset) });
+  const [few, many] = [pick(90), pick(300)];
+  const own = (...rows: number[]) => Uint32Array.from(rows, (row) => row + offset);
+  const other = new Uint32Array(4).fill(0x0f0f_0f0f);
+  await open({ columns: pick(100) });
+  const events: unknown[] = [];
+  plot.on('selectionchange', ({ kind, sampleIds, selectedCount, sourceIndices, tool }) => {
+    events.push({ kind, sampleIds, selectedCount, sourceIndices: [...sourceIndices].map((index) => index - offset), tool });
+  });
+  const steps: (() => unknown)[] = [
+    () => plot.commands.selectRows({ from: 3, to: 10 }), () => plot.commands.selectRows({ from: 95, kind: 'append', to: 99 }),
+    () => plot.update({ columns: few }), () => plot.commands.selectRows({ from: 20, kind: 'append', to: 22 }),
+    () => plot.update({ columns: many }), () => plot.commands.toggleRow(4 + offset), () => plot.commands.selectRows({ kind: 'append', sourceIndices: own(250, 7) }),
+    () => plot.update({ selectedSourceIndices: own(5, 260, 400) }), () => plot.commands.selectRows({ from: 0, kind: 'append', to: 1 }), () => plot.commands.toggleRow(260 + offset),
+    () => plot.update({ columns: few }), () => plot.commands.toggleRow(5 + offset), () => plot.update({ columns: many }), () => plot.commands.selectRows({ from: 0, to: 0 }),
+    () => plot.update({ columns: { ...many, activeMask: Uint32Array.from({ length: 10 }, () => 0x5555_5555) } }), () => plot.commands.selectRows({ from: 2, kind: 'append', to: 9 }),
+    ...(offset === 0 ? [() => plot.update(selectRowMask(other, 128))] : [() => plot.update({ selectedSourceIndices: own(...Array.from({ length: 128 }, (_, row) => row).filter((row) => row % 8 < 4)) })]),
+    () => plot.commands.selectRows({ from: 100, kind: 'append', to: 101 }), () => plot.commands.clearSelection(),
+  ];
+  const results: unknown[] = [];
+  for (const step of steps) {
+    step();
+    const { selected } = await read();
+    results.push({ events: events.splice(0), marks: readMarks(), selected: selected.map((index) => index - offset), text: await plot.commands.getSelectionText() });
+  }
+  return results;
 }
 
 /** Counts how often elements were filled and emptied, to see that scrolling only touches new rows. */
@@ -122,6 +153,13 @@ export function readMarks(): readonly [number, number] | null {
   return marked.length === 0 ? null : [marked[0]!, marked.at(-1)!];
 }
 
+/** Pixels of the scrollbar for each line of its marks. They are blurred unless it is 1. */
+export async function readMarkHeight(): Promise<number> {
+  await settle();
+  const marks = host.querySelector<HTMLCanvasElement>('.table-plot-scrollbar-y canvas')!;
+  return marks.getBoundingClientRect().height / marks.height;
+}
+
 /** Lines of the canvas whose color changes with `change`, as a share of the height. */
 export async function findChangedLines(change: () => unknown): Promise<readonly number[]> {
   const { canvas } = plot;
@@ -135,10 +173,107 @@ export async function findChangedLines(change: () => unknown): Promise<readonly 
 }
 export const findJump = (sourceIndex: number) => findChangedLines(() => plot.commands.scrollToRow({ sourceIndex }));
 
+/** Columns that are no typed arrays need a sort of all rows before the first ones can show. */
+const createUnsearchable = (count: number, modulus: number) => Array.from({ length: count }, (_, row) => (row * 37) % modulus);
+
+/** Sorts of many numbers show the right rows at once, before and after the whole order is known. */
+/** Without memory for a list of all rows, the search has to do. */
+export async function sortMany(hasMemory = true) {
+  const count = 1_500_000;
+  const value = Float32Array.from({ length: count }, (_, row) => (row * 7919) % 1_000_003 / 7);
+  const kind = Uint8Array.from({ length: count }, (_, row) => row % 3);
+  const plain = Array.from({ length: count }, (_, row) => row).sort((left, right) => kind[right]! - kind[left]! || value[left]! - value[right]! || left - right);
+  const view = createTableClientDataView({ columns: { values: { kind, value } } });
+  plot = await createTablePlot(host, { clientView: { view }, columns: { values: { kind, value } } });
+  const { commands } = plot;
+  const places = [0, 1, 777_777, count - 1];
+  const readRows = () => places.map((position) => commands.getSourceIndex(position)!);
+  let changes = 0;
+  plot.on('rowschange', () => { changes += 1; });
+  let refusals = 0;
+  const { Uint32Array: List } = globalThis;
+  if (!hasMemory) {
+    globalThis.Uint32Array = new Proxy(List, {
+      construct(target, args: readonly unknown[]) {
+        if (typeof args[0] !== 'number' || args[0] < count) return Reflect.construct(target, args);
+        refusals += 1;
+        throw new RangeError('Array buffer allocation failed');
+      },
+    });
+  }
+  void commands.setSort([{ columnId: 'kind', direction: 'descending' }, { columnId: 'value', direction: 'ascending' }]);
+  const isReady = !commands.getStateSnapshot().isOrdering;
+  const isRight = () => readRows().every((row, index) => row === plain[places[index]!]);
+  const results = { isReady, isRight: isRight(), rowPosition: commands.getRowPosition(plain[1234]!) };
+  const selected = commands.selectRows({ from: 10, to: 700_000 })!;
+  const isSelectionRight = selected.selectedCount === 699_991 && [...selected.sourceIndices.subarray(0, 1000)].every((row) => hasPlace(row, 10, 700_000));
+  function hasPlace(row: number, from: number, to: number) {
+    const position = plain.indexOf(row);
+    return position >= from && position <= to;
+  }
+  commands.showOverview();
+  // The overview reads all rows in the background.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  commands.fitRows();
+  await settle();
+  const later = { isRight: isRight(), text: commands.getSelectionText({ maxRows: 2 }).split('\n').length };
+  view.addFilter({ id: 'low', predicate: { field: 'value', max: 1000, min: 0, op: 'between' } });
+  const low = plain.filter((row) => value[row]! <= 1000);
+  const filtered = { count: commands.getLayout().rowCount === low.length, isRight: [0, 5000, low.length - 1].every((at) => commands.getSourceIndex(at) === low[at]) };
+  await settle();
+  globalThis.Uint32Array = List;
+  return { ...results, changes, filtered, isSelectionRight, later, refusals };
+}
+
+/** Marks of a selection among many sorted rows, and how many lists of all rows they need. */
+export async function markMany() {
+  const count = 1_500_000;
+  const value = Float32Array.from({ length: count }, (_, row) => (row % 50 === 0 ? NaN : (row * 7919) % 1_000_003));
+  const kind = Uint8Array.from({ length: count }, (_, row) => row % 3);
+  plot = await createTablePlot(host, {
+    checkboxes: true, columns: { values: { kind, value } },
+    sort: [{ columnId: 'kind', direction: 'descending' }, { columnId: 'value', direction: 'ascending' }],
+  });
+  const { commands } = plot;
+  const box = host.querySelector<HTMLInputElement>('.table-plot-select-all input')!;
+  let lists = 0;
+  const { Uint32Array: List } = globalThis;
+  globalThis.Uint32Array = new Proxy(List, {
+    construct(target, args: readonly unknown[]) {
+      const [size] = args;
+      if (args.length === 1 && (size instanceof ArrayBuffer ? size.byteLength / 4 : Number(size)) >= count) lists += 1;
+      return Reflect.construct(target, args);
+    },
+  });
+  // Longer than the page waits before it makes a list.
+  const look = async () => {
+    await settle(600);
+    return { box: box.indeterminate ? 'some' : box.checked ? 'all' : 'none', lists, marks: readMarks() };
+  };
+  commands.selectRows({ from: count / 2, to: count * 0.75 });
+  const half = await look();
+  plot.update({ selectedSourceIndices: Uint32Array.from({ length: count / 3 }, (_, row) => row * 3 + 2) });
+  const kinds = await look();
+  host.style.height = '300px';
+  const resized = await look();
+  host.style.height = '';
+  await look();
+  plot.update({ selectedSourceIndices: Uint32Array.of(2) });
+  const single = await look();
+  commands.clearSelection();
+  const none = await look();
+  commands.selectRows({ from: count / 2, to: count * 0.75 });
+  commands.showOverview();
+  await look();
+  const overview = await look();
+  globalThis.Uint32Array = List;
+  return { half, kinds, none, overview: { ...overview, lists: overview.lists > 0 }, resized, single };
+}
+
 /** Rows on the screen before the first sort of many rows is ready, and what a zoom reports while another one runs. */
 export async function openManyFiltered() {
   const count = 4_000_000;
-  const columns = { values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 101) } };
+  const columns = { values: { value: createUnsearchable(count, 101) } };
   const activeMask = new Uint32Array(Math.ceil(count / 32)).fill(0x5555_5555);
   plot = await createTablePlot(host, { columns: { ...columns, activeMask }, sort: [{ columnId: 'value', direction: 'ascending' }] });
   const first = { isOrdering: plot.commands.getStateSnapshot().isOrdering, rowCount: plot.commands.getLayout().rowCount };
@@ -283,6 +418,112 @@ export async function streamOtherEncoding() {
   return { error, isWider: readWidth() > before, rows: plot.commands.getLayout().rowCount };
 }
 
+/** The first rows after a later batch has other labels for some codes, or the first one for a code that is there already. */
+export async function streamLabels(before: readonly string[], after: readonly string[]) {
+  const createBatch = (count: number, labels: readonly string[]) => ({
+    columns: {
+      axisByColumn: {
+        zone: {
+          categories: labels.map((label, encoded) => ({ encoded, label, value: `z${encoded}` })), columnKey: 'zone', domain: { max: 1, min: 0 }, kind: 'categorical' as const,
+          parameterName: 'zone', title: 'Zone',
+        },
+      },
+      values: { zone: Uint8Array.from({ length: count }, (_, row) => row % 2) },
+    },
+  });
+  const batches = {
+    async *[Symbol.asyncIterator]() {
+      yield createBatch(900, before);
+      await settle(300);
+      yield createBatch(2, after);
+    },
+  };
+  const streamed = await createTableStreamingPlot(host, { dataSource: { batches }, sort: [{ columnId: 'zone', direction: 'ascending' }] });
+  plot = streamed;
+  await streamed.streaming.done;
+  return firstRows(3);
+}
+
+/** What a copy has while the rows still show in their last order. */
+export async function copyWhileSorting() {
+  const count = 250_000;
+  const values = { text: Array.from({ length: count }, (_, row) => `t${row % 5}`), value: Uint32Array.from({ length: count }, (_, row) => count - row) };
+  plot = await createTablePlot(host, { columns: { values }, sort: [{ columnId: 'value', direction: 'ascending' }] });
+  plot.commands.selectRows({ from: 0, to: 2 });
+  plot.commands.setSort([{ columnId: 'text', direction: 'ascending' }]);
+  const { isOrdering } = plot.commands.getStateSnapshot();
+  return { isOrdering, text: plot.commands.getSelectionText() };
+}
+
+/** Marks of sorted times on a device without memory for a list of all rows, and whether fewer rows need such a list. */
+export async function markTimes() {
+  const count = 1_500_000;
+  const time = BigInt64Array.from({ length: count }, (_, row) => BigInt((row * 7919) % 1_000_003));
+  plot = await createTablePlot(host, { checkboxes: true, columns: { values: { time } }, sort: [{ columnId: 'time', direction: 'ascending' }] });
+  const { commands } = plot;
+  const box = host.querySelector<HTMLInputElement>('.table-plot-select-all input')!;
+  const { Uint32Array: List } = globalThis;
+  let lists = 0;
+  globalThis.Uint32Array = new Proxy(List, {
+    construct(target, args: readonly unknown[]) {
+      if (args.length === 1 && args[0] === count) {
+        lists += 1;
+        throw new RangeError('Array buffer allocation failed');
+      }
+      return Reflect.construct(target, args);
+    },
+  });
+  try {
+    commands.selectRows({ from: 0, to: 3 });
+    await settle(30);
+    const early = box.indeterminate;
+    await settle(1200);
+    const few = readMarks();
+    commands.selectRows({ from: count / 2, to: count * 0.75 });
+    await settle(1200);
+    const half = { box: box.indeterminate, marks: readMarks() };
+    const listsBefore = lists;
+    plot.update({ columns: { values: { time: BigInt64Array.of(3n, 1n, 2n) } } });
+    return { early, few, half, rows: await firstRows(3), shrinkLists: lists - listsBefore, triedList: listsBefore > 0 };
+  } finally {
+    globalThis.Uint32Array = List;
+  }
+}
+
+/** Whether the overview of a stream ends up as that of the same rows at once. */
+export async function streamOverview(sort: TablePlotOptions['sort'] = []) {
+  const count = 300_000;
+  const values = {
+    value: Float32Array.from({ length: count }, (_, row) => (row % 50 === 7 ? Number.NaN : Math.sin(row / 9_000) * (row % 40) + row / 60_000)),
+    zone: Array.from({ length: count }, (_, row) => ZONES[row < 200_000 ? (row >> 14) % 2 : row % 3]!),
+  };
+  const cut = (from: number, to: number): TableColumns => ({ values: { value: values.value.subarray(from, to), zone: values.zone.slice(from, to) } });
+  const batches = {
+    async *[Symbol.asyncIterator]() {
+      for (const [from, to] of [[0, 150_000], [150_000, 150_010], [150_010, 200_000], [200_000, 299_000], [299_000, count]] as const) {
+        yield { columns: cut(from, to) };
+        await settle(150);
+      }
+    },
+  };
+  const selectedSourceIndices = Uint32Array.from({ length: 5_000 }, (_, index) => 20_000 + index);
+  const look = async () => {
+    await settle(400);
+    const { canvas } = plot;
+    return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+  };
+  const streamed = await createTableStreamingPlot(host, { dataSource: { batches }, selectedSourceIndices, sort });
+  plot = streamed;
+  plot.commands.showOverview();
+  await streamed.streaming.done;
+  const own = await look();
+  await close();
+  plot = await createTablePlot(host, { columns: cut(0, count), selectedSourceIndices, sort });
+  plot.commands.showOverview();
+  const expected = await look();
+  return { colors: new Set(new Uint32Array(expected.buffer)).size, different: own.filter((value, index) => value !== expected[index]).length };
+}
+
 /** Batches that would change what the numbers before them mean. */
 export async function streamLateEncoding() {
   const axis = { columnKey: 'value', domain: { max: 1, min: 0 }, kind: 'numeric' as const, parameterName: 'value', title: 'Value' };
@@ -407,6 +648,80 @@ export async function refitView() {
   return { grows, isStable, returned: readWidth(1), reasons };
 }
 
+/** Formulas behind a filter against a table with the values that they have, and nothing for the hidden rows. True for equal pictures. */
+export async function showCalculated(rowCount: number): Promise<readonly boolean[]> {
+  // Hidden rows have larger numbers, other decimals and other texts.
+  const isOdd = (row: number, part: number) => row % part === 0;
+  const amount = Float64Array.from({ length: rowCount }, (_, row) => (isOdd(row, 5) ? 1e7 + row / 8 : isOdd(row, 3) ? -300 : (row * 7919) % 100));
+  const part = Uint8Array.from({ length: rowCount }, (_, row) => (isOdd(row, 5) ? 2 : isOdd(row, 3) ? 1 : 0));
+  const literal = (value: string | null) => ({ op: 'literal', value }) as const;
+  const labels = [['small', 40], ['medium', 70], [null, 90]] as const;
+  const getLabel = (value: number) => (value > 1e6 ? 'hidden' : labels.find(([, end]) => value < end)?.[0] ?? (value < 90 ? null : 'large'));
+  const source: TableColumns = { values: { amount, label: amount, part } };
+  const look = {
+    rowHeight: 28, spec: { columns: [{ bar: true, key: 'amount', width: 200 }, { key: 'label', width: 150 }, { id: 'plain', key: 'amount' }] } satisfies TablePlotSpec,
+  };
+  const pictures = async () => {
+    const read = async () => {
+      await settle(300);
+      return plot.canvas.toDataURL();
+    };
+    plot.commands.setViewport({ rowHeight: 28, top: 0 });
+    const rows = await read();
+    plot.commands.showOverview();
+    return [rows, await read()];
+  };
+  const showExpected = async (last: number) => {
+    const activeMask = new Uint32Array(Math.ceil(rowCount / 32));
+    for (let row = 0; row < rowCount; row += 1) if (part[row]! <= last) activeMask[row >>> 5]! |= 1 << (row & 31);
+    const shown = Array.from(amount, (value, row) => (part[row]! <= last ? value * 0.5 : Number.NaN));
+    plot = await createTablePlot(host, { ...look, columns: { activeMask, values: { amount: Float64Array.from(shown), label: shown.map((value) => (Number.isNaN(value) ? null : getLabel(value * 2))), part } } });
+    const expected = await pictures();
+    await close();
+    return expected;
+  };
+  const wanted = [await showExpected(0), await showExpected(1), await showExpected(2)];
+  const filter = (last: number) => ({ id: 'part', predicate: { field: 'part', op: 'lte', value: last } }) as const;
+  const state = (last: number): NonNullable<Parameters<typeof createTableClientDataView>[0]['state']> => ({
+    filters: [filter(last)],
+    transformations: [
+      {
+        expression: {
+          branches: [{ value: literal('hidden'), when: { field: 'amount', op: 'gt', value: 1e6 } }, ...labels.map(([value, end]) => ({ value: literal(value), when: { field: 'amount', op: 'lt', value: end } as const }))],
+          fallback: literal('large'), op: 'case',
+        }, id: 'label', op: 'calculate', output: 'label',
+      },
+      { factor: 0.5, id: 'half', input: 'amount', offset: 0, op: 'affine', output: 'half' },
+    ],
+  });
+  const view = createTableClientDataView({ columns: source, state: state(0) });
+  plot = await createTablePlot(host, { ...look, clientView: { fieldByKey: { amount: 'half' }, view }, columns: source });
+  const equal: boolean[] = [];
+  for (const last of [0, 1, 2, 0]) {
+    view.updateFilter('part', filter(last));
+    const shown = await pictures();
+    equal.push(...shown.map((picture, index) => picture === wanted[last]![index]));
+  }
+  await close();
+  async function* batches() {
+    const ends = [0, 0.4, 0.401, 0.9, 1].map((share) => Math.floor(rowCount * share));
+    for (const [index, start] of ends.slice(0, -1).entries()) {
+      const cut = <Values extends Float64Array | Uint8Array>(values: Values) => values.slice(start, ends[index + 1]) as Values;
+      yield { columns: { values: { amount: cut(amount), label: cut(amount), part: cut(part) } } };
+      await settle(150);
+    }
+  }
+  for (const last of [0, 1]) {
+    const streamed = await createTableStreamingPlot(host, { ...look, clientView: { fieldByKey: { amount: 'half' }, state: state(last) }, dataSource: { batches: batches() } });
+    plot = streamed;
+    await streamed.streaming.done;
+    const shown = await pictures();
+    equal.push(...shown.map((picture, index) => picture === wanted[last]![index]));
+    if (last === 0) await close();
+  }
+  return equal;
+}
+
 /** What the overview keeps: its last row, texts for screen readers, and all rows when a scrollbar appears or the page hides it. */
 export async function keepOverview(height: number) {
   host.style.height = `${height}px`;
@@ -513,7 +828,7 @@ export async function updateWithPlace(isControlled: boolean) {
 
 /** A place for rows that are still sorted in the background, after a filter and after a zoom, and when somebody scrolls first. */
 export async function updateManyWithPlace() {
-  const createMany = (count: number): TableColumns => ({ values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 10_007) } });
+  const createMany = (count: number): TableColumns => ({ values: { value: createUnsearchable(count, 10_007) } });
   const sort = [{ columnId: 'value', direction: 'ascending' }] as const;
   const ready = async () => { while (plot.commands.getStateSnapshot().isOrdering) await settle(); };
   const tops: number[] = [];
@@ -536,7 +851,7 @@ export async function updateManyWithPlace() {
 
 /** What follows an update while its rows are still sorted, step by step. */
 export async function changeWhileSorting() {
-  const createMany = (count: number): TableColumns => ({ values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 10_007) } });
+  const createMany = (count: number): TableColumns => ({ values: { value: createUnsearchable(count, 10_007) } });
   const sort = [{ columnId: 'value', direction: 'ascending' }] as const;
   const ready = async () => { while (plot.commands.getStateSnapshot().isOrdering) await settle(); };
   const readView = () => {

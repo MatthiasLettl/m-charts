@@ -34,6 +34,8 @@ export function createFastScatterWebgpuPlot(
   const clientViewSourceColumns = clientView === undefined ? sourceColumns :
     resolveScatterStyleColumns(sourceColumns, packedStyles, indexedStyle);
   const binding = prepareScatterBinding({ ...scatterOptions, clientView }, clientViewSourceColumns);
+  // The functions below stay as long as the plot, and would keep the first rows after others have replaced them.
+  const boundColumns = binding && sourceColumns;
   const plot = createFastScatterEngine(hostElement, {
     ...scatterOptions,
     columns: binding?.initial.interactionColumns ?? sourceColumns,
@@ -61,12 +63,13 @@ export function createFastScatterWebgpuPlot(
             backend: 'webgpu',
           })),
           onError: (error) => lifecycle.onError(error),
+          onRecovered: () => lifecycle.onReady(),
         },
         packedStyles,
         pointCapacity,
         requestTimestampQuery,
         sharedGpu,
-        sourceColumns,
+        sourceColumns: boundColumns,
       });
       renderer = nextRenderer;
       void nextRenderer.interactive.then(

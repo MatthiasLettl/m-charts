@@ -1,25 +1,25 @@
 import { AIRPORTS } from '../flights.ts';
 import { LAND_COLUMNS, LAND_ROWS, readLand } from './land.ts';
-import { createRandom } from './random.ts';
+import { type RowMaker, splitRows } from '../rowMaker.ts';
+import { createChunkRandom, createGaussian, createRandom } from './random.ts';
 
 /** The shortest way between two airports, as unit vectors and the angle between them. */
 export interface Route { readonly angle: number; readonly from: Vector; readonly to: Vector }
 type Vector = readonly [x: number, y: number, z: number];
 
 /** Lights on land, followed by the points of all routes. What does not belong to a row is NaN. */
-export interface Earth {
-  readonly altitude: Float32Array<ArrayBuffer>;
-  readonly dark: Uint32Array<ArrayBuffer>;
-  readonly light: Uint32Array<ArrayBuffer>;
-  readonly lightLatitude: Float32Array<ArrayBuffer>;
-  readonly longitude: Float32Array<ArrayBuffer>;
-  readonly route: Uint16Array<ArrayBuffer>;
-  readonly routeLatitude: Float32Array<ArrayBuffer>;
-  readonly routes: readonly Route[];
-  readonly size: Float32Array<ArrayBuffer>;
+export interface EarthRows {
+  readonly altitude: Float32Array;
+  readonly color: Uint32Array;
+  readonly lightLatitude: Float32Array;
+  readonly longitude: Float32Array;
+  readonly route: Uint16Array;
+  readonly routeLatitude: Float32Array;
+  readonly size: Float32Array;
 }
 
 const DEGREES = Math.PI / 180;
+const SEED = 1972;
 const ROUTES = 900;
 const STEPS = 40;
 /** How high the longest routes rise, in meters. Far more than planes do, so that the curves stand out. */
@@ -37,7 +37,8 @@ export function travel({ angle, from, to }: Route, share: number, out: Float64Ar
   out[2] = 4 * share * (1 - share) * TOP * Math.min(1, angle / 2.2);
 }
 
-function createRoutes(random: () => number): readonly Route[] {
+export function createRoutes(): readonly Route[] {
+  const random = createRandom(SEED);
   const traffic = AIRPORTS.reduce((sum, airport) => sum + airport[3], 0);
   const pick = () => {
     let place = random() * traffic;
@@ -55,19 +56,10 @@ function createRoutes(random: () => number): readonly Route[] {
 
 const pack = (red: number, green: number, blue: number, alpha: number) => ((red << 24) | (green << 16) | (blue << 8) | alpha) >>> 0;
 
-export function createEarth(lights: number, onProgress: (share: number) => void = () => {}): Earth {
-  const random = createRandom(1972);
-  const normal = () => Math.sqrt(-2 * Math.log(1 - random())) * Math.cos(2 * Math.PI * random());
-  const land = readLand();
-  const isLand = (longitude: number, latitude: number) => land[
-    Math.min(LAND_ROWS - 1, Math.floor((90 - latitude) / 180 * LAND_ROWS)) * LAND_COLUMNS + Math.min(LAND_COLUMNS - 1, Math.floor((longitude + 180) / 360 * LAND_COLUMNS))
-  ] === 1;
-  const routes = createRoutes(random);
-  const count = lights + routes.length * STEPS;
-  const [altitude, longitude, lightLatitude, routeLatitude, size] = Array.from({ length: 5 }, () => new Float32Array(count)) as [Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>, Float32Array<ArrayBuffer>];
-  const [dark, light, route] = [new Uint32Array(count), new Uint32Array(count), new Uint16Array(count)];
-  lightLatitude.fill(Number.NaN, lights);
-  routeLatitude.fill(Number.NaN, 0, lights);
+/** The towns with their share of all people, so that a random number finds one of them. */
+function createTowns(isLand: (longitude: number, latitude: number) => boolean) {
+  const random = createRandom(SEED + 1);
+  const normal = createGaussian(random);
   // Towns without an airport of their own.
   const towns: (readonly [longitude: number, latitude: number, size: number])[] = AIRPORTS.map(([, x, y, traffic]) => [x, y, traffic]);
   while (towns.length < 1400) {
@@ -75,9 +67,9 @@ export function createEarth(lights: number, onProgress: (share: number) => void 
     const [x, y] = [nearX + normal() * 9, nearY + normal() * 6];
     if (Math.abs(x) < 180 && Math.abs(y) < 75 && isLand(x, y)) towns.push([x, y, 0.15 + random() ** 4 * 2]);
   }
-  const weights = towns.map(((sum) => ([, , weight]) => (sum += weight))(0));
-  const findTown = () => {
-    const place = random() * weights.at(-1)!;
+  const weights = Float64Array.from(towns, ((sum) => ([, , weight]: (typeof towns)[number]) => (sum += weight))(0));
+  return (share: number) => {
+    const place = share * weights.at(-1)!;
     let [low, high] = [0, weights.length - 1];
     while (low < high) {
       const middle = (low + high) >>> 1;
@@ -86,15 +78,46 @@ export function createEarth(lights: number, onProgress: (share: number) => void 
     }
     return towns[low]!;
   };
-  for (let row = 0; row < lights; row += 1) {
-    if ((row & 0xffff) === 0) onProgress(row / lights);
+}
+
+/** The lights never change: more of them only fill the gaps between the first ones. */
+export const earthMaker: RowMaker<{ readonly isDark: boolean; readonly lights: number }, EarthRows> = {
+  countRows: ({ lights }) => lights + ROUTES * STEPS,
+  getColumns: () => ({ altitude: 'f32', color: 'u32', lightLatitude: 'f32', longitude: 'f32', route: 'u16', routeLatitude: 'f32', size: 'f32' }),
+  kind: 'earth',
+  start({ isDark, lights }) {
+    const land = readLand();
+    const isLand = (longitude: number, latitude: number) => land[
+      Math.min(LAND_ROWS - 1, Math.floor((90 - latitude) / 180 * LAND_ROWS)) * LAND_COLUMNS + Math.min(LAND_COLUMNS - 1, Math.floor((longitude + 180) / 360 * LAND_COLUMNS))
+    ] === 1;
+    const findTown = createTowns(isLand);
+    const starts = [...splitRows(lights), lights + ROUTES * STEPS];
+    return {
+      starts,
+      fill(chunk, rows) {
+        if (starts[chunk] === lights) fillRoutes(rows, isDark);
+        else fillLights(createChunkRandom(SEED + 2, chunk), rows, isDark, isLand, findTown);
+      },
+    };
+  },
+};
+
+function fillLights(
+  random: () => number, { altitude, color, lightLatitude, longitude, route, routeLatitude, size }: EarthRows, isDark: boolean,
+  isLand: (longitude: number, latitude: number) => boolean, findTown: ReturnType<typeof createTowns>,
+): void {
+  const normal = createGaussian(random);
+  altitude.fill(0);
+  route.fill(0);
+  routeLatitude.fill(Number.NaN);
+  for (let row = 0; row < size.length; row += 1) {
     const isTown = random() < 0.4;
     let x: number;
     let y: number;
     let near = 0;
     do {
       if (isTown) {
-        const [townX, townY, weight] = findTown();
+        const [townX, townY, weight] = findTown(random());
         const spread = 0.25 + 0.9 * Math.sqrt(weight / 10);
         const far = Math.abs(normal()) * (random() < 0.3 ? 2.4 : 1);
         const angle = random() * 2 * Math.PI;
@@ -107,21 +130,23 @@ export function createEarth(lights: number, onProgress: (share: number) => void 
     longitude[row] = x;
     lightLatitude[row] = y;
     size[row] = isTown ? 1 + near : 1;
-    dark[row] = isTown ? pack(255, 190 + Math.round(50 * near), 110 + Math.round(110 * near), 70 + Math.round(150 * near)) : pack(88, 124, 190, 120);
-    light[row] = isTown ? pack(214, 92 - Math.round(50 * near), 20, 90 + Math.round(150 * near)) : pack(72, 98, 146, 120);
+    color[row] = isDark
+      ? isTown ? pack(255, 190 + Math.round(50 * near), 110 + Math.round(110 * near), 70 + Math.round(150 * near)) : pack(88, 124, 190, 120)
+      : isTown ? pack(214, 92 - Math.round(50 * near), 20, 90 + Math.round(150 * near)) : pack(72, 98, 146, 120);
   }
+}
+
+function fillRoutes({ altitude, color, lightLatitude, longitude, route, routeLatitude, size }: EarthRows, isDark: boolean): void {
+  lightLatitude.fill(Number.NaN);
+  size.fill(1);
+  color.fill(isDark ? pack(96, 220, 255, 255) : pack(10, 116, 180, 255));
   const out = new Float64Array(3);
-  routes.forEach((way, index) => {
+  createRoutes().forEach((way, index) => {
     for (let step = 0; step < STEPS; step += 1) {
-      const row = lights + index * STEPS + step;
+      const row = index * STEPS + step;
       travel(way, step / (STEPS - 1), out);
       [longitude[row], routeLatitude[row], altitude[row]] = [out[0]!, out[1]!, out[2]!];
       route[row] = index;
-      size[row] = 1;
-      dark[row] = pack(96, 220, 255, 255);
-      light[row] = pack(10, 116, 180, 255);
     }
   });
-  onProgress(1);
-  return { altitude, dark, light, lightLatitude, longitude, route, routeLatitude, routes, size };
 }

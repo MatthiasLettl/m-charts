@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import {
   buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation, collectFastScatterAggregationTransferables, countBubbleAggregation,
-  getFastScatterBubbleAggregateMembershipSpan, getFastScatterHeatmapCellMembershipSpan,
+  getFastScatterBubbleAggregateMembershipSpan, getFastScatterHeatmapCellMembershipSpan, getFirstBubbleSourceIndices,
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
 import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCache.js';
+import { findBubblePlaces } from '../../packages/m-charts/src/m-scatter/core/bubblePlaces.js';
+import { collectBubbles } from '../../packages/m-charts/src/m-scatter/core/bubbles.js';
 import { SelectedRows } from '../../packages/m-charts/src/m-scatter/core/selectionBits.js';
+import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { createSourceSelectionInSteps } from '../../packages/m-charts/src/client-data-view/core/sourceSelection.js';
 import { ROWS_PER_STEP, runNow as finish } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import type {
-  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns, FastScatterRange,
+  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterHeatmapSubplotAggregation, FastScatterPointColumns, FastScatterRange,
 } from '../../packages/m-charts/src/m-scatter/core/types.js';
 import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts/src/m-scatter-webgpu/core/aggregation.js';
 
@@ -147,6 +150,26 @@ for (const length of [0, 1, 40, 20_000]) {
   assert.equal(drawn.size, all.size);
   assert.equal(subplot!.selectedCounts.reduce((sum, count) => sum + count, 0), 3);
   assert.equal(subplot!.counts.filter((count) => count === 100).length, 30);
+}
+
+// Kernels drop rows that others hide, which changes nothing about the bubbles of a loop.
+for (const [isSorted, limit] of [[true, 5_000], [false, 5_000], [true, 45_000], [true, 80_000]] as const) {
+  const length = 90_001;
+  const x = Float32Array.from({ length }, (_, row) => isSorted ? Math.floor(row / 3) / 30_001 : random());
+  const y = Float64Array.from({ length }, (_, row) => row % 500 === 0 ? Number.NaN : random() ** 2);
+  for (let row = 0; row < 900; row += 3) y[row] = y[row + 1]!;
+  const activeMask = createRowMask(Array.from({ length }, (_, row) => row).filter((row) => row % 7 !== 0), length);
+  for (const selectedSourceIndices of [new Uint32Array(0), Uint32Array.from({ length: 700 }, (_, index) => index * 120 + 5)]) {
+    const [left, right] = [[x, y], [Array.from(x), Array.from(y)]].map(([x, y]) => buildFastScatterWebgpuBubbleAggregation(
+      { activeMask, ids: [], x, y: { y } } as unknown as FastScatterPointColumns, {
+        mode: 'bubble', selectedSourceIndices, xRange: { max: 0.95, min: 0.05 },
+        subplots: [{ plotHeightPx: 90, plotId: 'y', plotWidthPx: 120, yKey: 'y', yRange: { max: 0.9, min: 0 } }],
+      }, limit).subplots[0]!) as [Record<string, unknown>, Record<string, unknown>];
+    assert.ok(left.aggregateCount as number > 1_000 && left.aggregateCount as number <= limit);
+    for (const name of ['aggregateCount', 'centerX', 'centerY', 'counts', 'selectedCounts', 'singletonCount', 'totalAggregateCount']) {
+      assert.deepEqual(left[name], right[name], `${name} ${isSorted} ${limit}`);
+    }
+  }
 }
 
 // Every bubble of a view is there up to the limit, also when most of them have several rows.
@@ -287,7 +310,8 @@ for (const mode of ['bubble', 'heatmap'] as const) {
       for (const { selectedCounts } of step.value.subplots) assert.equal(selectedCounts.reduce((sum, count) => sum + count, 0), 5_000);
       break;
     }
-    assert.equal(total, expectedReads);
+    // The first one also tells that the rows have other numbers.
+    assert.ok(total >= expectedReads && total <= expectedReads + 1, `${total} reads`);
   }
 }
 
@@ -359,6 +383,27 @@ for (const mode of ['bubble', 'heatmap'] as const) {
   }
 }
 
+// With more bubbles than a chart shows, a pointer only moves the mark of those before.
+{
+  const values = () => Float64Array.from({ length: 6000 }, () => Math.floor(random() * 60) / 10);
+  const y = values();
+  const columns = { ids: [], x: values(), y: { y } } as FastScatterPointColumns;
+  const cache = new BubbleCache();
+  let last: Float32Array | Float64Array | undefined;
+  const [none, some] = [new Uint32Array(0), Uint32Array.of(1, 2, 3)];
+  for (const [max, selected, hoverRows, isKept] of [
+    [6, none, [], false], [6, none, [17], true], [6, none, [18, 40], true], [3, none, [18], false], [3, none, [], true],
+    [3, some, [], false], [3, some, [40], true], [6, some, [40], false], [6, none, [40], false],
+  ] as [number, Uint32Array, number[], boolean][]) {
+    const view = { hoverRows, limit: 300, plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, xRange: { max, min: 0 }, yKey: 'y', yRange: { max, min: 0 } };
+    const { all, bubbles } = finish(cache.collect(columns, y, selected, view));
+    assert.equal(all, null);
+    assert.deepEqual(bubbles, finish(new BubbleCache().collect(columns, y, selected, view)).bubbles, `${max} ${selected} ${hoverRows}`);
+    assert.equal(bubbles.centerX === last, isKept, `${max} ${selected} ${hoverRows}`);
+    last = bubbles.centerX;
+  }
+}
+
 // An app can freeze a result, or transfer it to a worker while the chart goes on with the same data.
 {
   const columns = { ids: [], x: Float64Array.of(0, 1, 1, 2), y: { y: Float64Array.of(0, 1, 1, 2) } } as FastScatterPointColumns;
@@ -394,4 +439,100 @@ for (const mode of ['bubble', 'heatmap'] as const) {
     assert.equal(empty.subplots[0]!.counts.length, 0);
     structuredClone(empty, { transfer: collectFastScatterAggregationTransferables(empty) });
   }
+}
+
+// Rows of a stream only add to the counts of the same view. The result is the one of all rows at once.
+for (const isSorted of [false, true]) {
+  const count = 60_000;
+  const [x, y] = Array.from({ length: 2 }, () => Float64Array.from({ length: count }, (_, row) => (row % 997 === 0 && !isSorted ? Number.NaN : random() * 12 - 1)));
+  if (isSorted) x!.sort();
+  const selectedSourceIndices = Uint32Array.from({ length: 300 }, (_, index) => index * 199);
+  const build = (provider: ScatterAggregationProvider, end: number, max: number) => {
+    const { subplots } = finish(provider.start({ ids: [], x: x!.subarray(0, end), y: { y: y!.subarray(0, end) } }, {
+      heatBinPx: 10, hoverSourceIndex: 5, mode: 'heatmap', selectedSourceIndices, xRange: { max, min: 0 },
+      subplots: [{ plotHeightPx: 90, plotId: 'y', plotWidthPx: 130, yKey: 'y', yRange: { max: 9, min: 0 } }],
+    }));
+    const subplot = subplots[0] as FastScatterHeatmapSubplotAggregation;
+    return { ...subplot, spans: Array.from(subplot.counts, (_, cell) => getFastScatterHeatmapCellMembershipSpan(subplot, cell)) };
+  };
+  const provider = new ScatterAggregationProvider();
+  for (const [end, max] of [[1, 10], [20_000, 10], [20_001, 10], [45_000, 8], [45_000, 8], [count, 8]] as const) {
+    provider.append();
+    assert.deepEqual(build(provider, end, max), build(new ScatterAggregationProvider(), end, max), `${isSorted} ${end}`);
+  }
+}
+
+// Another filter only counts the places again that several rows share, with the same result.
+{
+  const length = 60_000;
+  for (const Type of [Float32Array, Float64Array, Array] as const) {
+    const pick = (places: number) => Type.from({ length } as ArrayLike<number>, (_, row) => row % 1_000 === 7 ? NaN : row < 40_000 ? Math.floor(random() * places) / places : random());
+    const [x, y] = [pick(200), pick(150)] as [Float32Array, Float32Array];
+    const provider = new ScatterAggregationProvider();
+    const request = {
+      mode: 'bubble' as const, selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => index * 61), xRange: { max: 0.9, min: 0.1 },
+      subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: { max: 0.8, min: 0 } }],
+    };
+    for (const share of [1, 0.5, 0.01, 0, 0.9, undefined]) {
+      const activeMask = share === undefined ? undefined : createRowMask(Array.from({ length }, (_, row) => row).filter(() => random() < share), length);
+      const columns = { ...activeMask && { activeMask }, ids: [], x, y: { y } } as FastScatterPointColumns;
+      provider.forgetFilter();
+      assert.deepEqual(finish(provider.start(columns, request)).subplots, buildFastScatterBubbleAggregation(columns, request).subplots);
+    }
+  }
+}
+
+// A kernel leaves out rows of pixels that take no more bubbles. The loop for other columns picks the same ones.
+{
+  const count = 3 * 2 ** 20 + 77;
+  const [x, y] = Array.from({ length: 2 }, () => Float32Array.from({ length: count }, () => random() < 0.001 ? Number.NaN : (random() + random()) / 2));
+  const loops = [Array.from(x!), Array.from(y!)];
+  const bits = createRowMask(Array.from({ length: 600 }, (_, index) => index * 5_003), count);
+  for (const [selection, min] of [[null, 0], [null, 0.4], [{ bits, counts: new Uint32Array(count) }, 0.1]] as const) {
+    const [kernel, loop] = [[x!, y!], loops].map(([xValues, yValues]) => {
+      const columns = { ids: [], x: xValues!, y: { y: yValues! } } as unknown as FastScatterPointColumns;
+      return finish(collectBubbles(columns, yValues!, finish(findBubblePlaces({ x: x! }, y!)), selection, {
+        hoverRows: [], limit: 20_000, plotHeightPx: 60, plotId: 'y', plotWidthPx: 80, xRange: { max: 0.9, min }, yKey: 'y', yRange: { max: 0.8, min },
+      }));
+    });
+    assert.ok(kernel!.totalAggregateCount > 4 * kernel!.aggregateCount);
+    assert.deepEqual(kernel, loop);
+  }
+}
+
+// When a graphics card finds the bubbles, the ones under the pointer have a mark as well, and the pointer needs no other count.
+{
+  const count = 2 ** 20;
+  const x = Float32Array.from({ length: count }, (_, row) => row % 7);
+  const columns = { ids: [], x, y: { y: x } } as unknown as FastScatterPointColumns;
+  const cache = new BubbleCache();
+  let counted = 0;
+  const help = {
+    countBubbles: async () => {
+      counted += 1;
+      return { counts: new Uint32Array(7).fill(count / 7), firstRows: Uint32Array.of(3, 1, 0, 2, 6, 5, 4), isCut: false, selectedCounts: null, total: 1000 };
+    },
+    findRepeatedRows: () => null,
+  };
+  for (const hoverSourceIndex of [42, 100, null, 13]) {
+    const work = countBubbleAggregation(columns, {
+      hoverSourceIndex, mode: 'bubble', subplots: [{ plotHeightPx: 10, plotId: 'y', plotWidthPx: 10, yKey: 'y', yRange: { max: 10, min: 0 } }], xRange: { max: 10, min: 0 },
+    }, 100, cache, help);
+    let step = work.next();
+    for (; !step.done; step = work.next()) await step.value;
+    const { subplots } = step.value;
+    assert.deepEqual([...subplots[0]!.hovered], Array.from({ length: 7 }, (_, place) => Number(hoverSourceIndex !== null && hoverSourceIndex % 7 === place)));
+  }
+  assert.equal(counted, 1);
+}
+
+// One sample of a bubble is its lowest source index, and rows after the end of a mask are hidden.
+{
+  const x = new Float64Array(33);
+  const count = (columns: Partial<FastScatterPointColumns>) => finish(countBubbleAggregation({ ids: [], x, y: { y: x }, ...columns } as FastScatterPointColumns, {
+    mode: 'bubble', subplots: [{ plotHeightPx: 10, plotId: 'y', plotWidthPx: 10, yKey: 'y', yRange: { max: 1, min: -1 } }], xRange: { max: 1, min: -1 },
+  }, 1_000)).subplots[0]!;
+  const mapped = count({ sourceIndex: Uint32Array.from(x, (_, row) => 99 - row), activeMask: Uint32Array.of(0b11_1110, 0) });
+  assert.deepEqual([0, 1, 2].map((limit) => [...getFirstBubbleSourceIndices(mapped, 0, limit)]), [[], [94], [94, 95]]);
+  assert.deepEqual(getFastScatterBubbleAggregateMembershipSpan(count({ activeMask: Uint32Array.of(3) }), 0), { count: 2, maxSourceIndex: 1, minSourceIndex: 0, offset: 0 });
 }

@@ -12,7 +12,9 @@ export function getCollectedMask(rows: Uint32Array): RowMask | undefined {
 
 // Bin memberships may be views into a renderer-owned buffer. Copy ranges
 // without boxing every row or using each ID as a function argument.
-export function collectSourceIndices(parts: readonly Uint32Array[]): Uint32Array {
+export function collectSourceIndices(lists: readonly Uint32Array[]): Uint32Array {
+  // Empty bins between others say nothing about the order.
+  const parts = lists.filter(({ length }) => length > 0);
   const size = parts.reduce((sum, part) => sum + part.length, 0);
   const isAscending = parts.every((part, index) => ascends(part, parts[index - 1]?.at(-1)));
   if (!isAscending && size >= MIN_MASK_ROWS) {

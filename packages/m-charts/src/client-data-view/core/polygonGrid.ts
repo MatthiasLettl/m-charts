@@ -23,8 +23,11 @@ interface Point {
 }
 
 export function resolvePolygonGridSize(candidateCount: number): number {
-  return candidateCount < 100_000 ? 64 : candidateCount < 2_000_000 ? 256 : 1024;
+  return candidateCount < 100_000 ? 64 : candidateCount < 2_000_000 ? 256 : 512;
 }
+
+/** Enough for the rounding of 32-bit floats, see `createPolygonTable`. */
+export const NARROW_REACH = 1 / 8;
 
 /**
  * Classifies the area around a polygon once, so most rows need one lookup
@@ -36,6 +39,8 @@ export function createPolygonGrid(
   points: readonly Point[], size: number,
   /** The cells to use. By default they fit the bounds of the polygon. */
   frame?: Pick<PolygonGrid, 'cellHeight' | 'cellWidth' | 'minX' | 'minY'>,
+  /** How far next to a side its edge cells reach, in cells. A test with rounded coordinates needs more. */
+  reach = 1,
 ): PolygonGrid | null {
   let minX = Infinity;
   let maxX = -Infinity;
@@ -86,22 +91,24 @@ export function createPolygonGrid(
     const startY = (start.y - originY) / cellHeight;
     const endX = (end.x - originX) / cellWidth;
     const endY = (end.y - originY) / cellHeight;
-    const firstRow = Math.max(0, Math.floor(Math.min(startY, endY)) - 1);
-    const lastRow = Math.min(size - 1, Math.floor(Math.max(startY, endY)) + 1);
+    // The exact test also accepts points this far away.
+    const around = reach + SEGMENT_EPSILON * Math.max(1, length > 0 ? 1 / length : 0) / minCell;
+    const firstRow = Math.max(0, Math.floor(Math.min(startY, endY) - around));
+    const lastRow = Math.min(size - 1, Math.floor(Math.max(startY, endY) + around));
     for (let row = firstRow; row <= lastRow; row += 1) {
-      // The part of the side within one row above and below this one.
+      // The part of the side next to this row.
       let from = 0;
       let to = 1;
       if (startY !== endY) {
-        const a = (row - 1 - startY) / (endY - startY);
-        const b = (row + 2 - startY) / (endY - startY);
+        const a = (row - around - startY) / (endY - startY);
+        const b = (row + 1 + around - startY) / (endY - startY);
         from = Math.max(0, Math.min(a, b));
         to = Math.min(1, Math.max(a, b));
       }
       const a = startX + (endX - startX) * from;
       const b = startX + (endX - startX) * to;
-      const firstColumn = Math.max(0, Math.floor(Math.min(a, b)) - 1);
-      const lastColumn = Math.min(size - 1, Math.floor(Math.max(a, b)) + 1);
+      const firstColumn = Math.max(0, Math.floor(Math.min(a, b) - around));
+      const lastColumn = Math.min(size - 1, Math.floor(Math.max(a, b) + around));
       if (lastColumn >= firstColumn) cells.fill(POLYGON_CELL_EDGE, row * size + firstColumn, row * size + lastColumn + 1);
     }
   }
@@ -115,13 +122,23 @@ function isCellResolvable(cell: number, min: number, max: number): boolean {
 
 const OUTLINE_LINES = 256;
 
-/**
- * An exact test that only looks at the sides next to the height of a point. The
- * other ones can neither have the point on them nor cross a line to its side.
- * The segment test starts at the first or at the last point of a side, as its
- * rounding depends on that. Returns null as `createPolygonGrid` does.
- */
-export function createOutlineTest(points: readonly Point[], startsAtLast: boolean): ((x: number, y: number) => boolean) | null {
+/** The sides of a polygon next to each of 256 lines. */
+export interface PolygonOutline {
+  readonly cellHeight: number;
+  readonly minY: number;
+  /** Two points for each side near a line, one line after the other. */
+  readonly sides: Float64Array;
+  /** Where the sides of each line start, counted in sides, and where the last ones end. */
+  readonly starts: Uint32Array;
+  /**
+   * Whether the segment test starts at the last point of a side instead of its
+   * first one, as its rounding depends on that.
+   */
+  readonly startsAtLast: boolean;
+}
+
+/** Returns null as `createPolygonGrid` does. */
+export function createPolygonOutline(points: readonly Point[], startsAtLast: boolean): PolygonOutline | null {
   const count = points.length;
   let bottom = Infinity;
   let top = -Infinity;
@@ -134,27 +151,37 @@ export function createOutlineTest(points: readonly Point[], startsAtLast: boolea
   const minY = bottom - MARGIN_CELLS * cellHeight;
   if (!isCellResolvable(cellHeight, Math.min(bottom, minY), top)) return null;
   const lines = Array.from({ length: OUTLINE_LINES }, (): number[] => []);
-  const coordinates = new Float64Array(count * 4);
   points.forEach((current, index) => {
     const previous = points[(index + count - 1) % count]!;
-    coordinates.set([current.x, current.y, previous.x, previous.y], index * 4);
     const first = Math.floor((Math.min(current.y, previous.y) - minY) / cellHeight) - 1;
     const last = Math.floor((Math.max(current.y, previous.y) - minY) / cellHeight) + 1;
-    for (let line = Math.max(0, first); line <= Math.min(OUTLINE_LINES - 1, last); line += 1) lines[line]!.push(index * 4);
+    for (let line = Math.max(0, first); line <= Math.min(OUTLINE_LINES - 1, last); line += 1) {
+      lines[line]!.push(current.x, current.y, previous.x, previous.y);
+    }
   });
-  const sides = lines.map((side) => Uint32Array.from(side));
+  const starts = new Uint32Array(OUTLINE_LINES + 1);
+  lines.forEach((line, index) => { starts[index + 1] = starts[index]! + line.length / 4; });
+  const sides = new Float64Array(starts[OUTLINE_LINES]! * 4);
+  lines.forEach((line, index) => { sides.set(line, starts[index]! * 4); });
+  return { cellHeight, minY, sides, starts, startsAtLast };
+}
+
+/**
+ * An exact test that only looks at the sides next to the height of a point. The
+ * other ones can neither have the point on them nor cross a line to its side.
+ * `polygon.rs` has the same test.
+ */
+export function createOutlineTest({ cellHeight, minY, sides, starts, startsAtLast }: PolygonOutline): (x: number, y: number) => boolean {
   return (x, y) => {
     const line = Math.floor((y - minY) / cellHeight);
     if (!(line >= 0 && line < OUTLINE_LINES)) return false;
     // Without branches, as nobody can predict them next to the outline.
     let isInside = 0;
-    const near = sides[line]!;
-    for (let index = 0; index < near.length; index += 1) {
-      const at = near[index]!;
-      const currentX = coordinates[at]!;
-      const currentY = coordinates[at + 1]!;
-      const previousX = coordinates[at + 2]!;
-      const previousY = coordinates[at + 3]!;
+    for (let at = starts[line]! * 4, end = starts[line + 1]! * 4; at < end; at += 4) {
+      const currentX = sides[at]!;
+      const currentY = sides[at + 1]!;
+      const previousX = sides[at + 2]!;
+      const previousY = sides[at + 3]!;
       const cross = startsAtLast
         ? (y - previousY) * (currentX - previousX) - (x - previousX) * (currentY - previousY)
         : (y - currentY) * (previousX - currentX) - (x - currentX) * (previousY - currentY);

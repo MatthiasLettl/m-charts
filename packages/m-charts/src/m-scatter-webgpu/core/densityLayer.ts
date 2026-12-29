@@ -1,8 +1,63 @@
 import {
   getScatterDensityBlockSize, SCATTER_DENSITY_MIN_ALPHA, SCATTER_DENSITY_MIN_SELECTED_ALPHA,
 } from '../../m-scatter/core/densityOverview.js';
+import {
+  createScatterPointGroup, CULL_BINDINGS, getPointConstants, type ScatterPointBuffers, ScatterRowPipelines,
+} from './pointLayer.js';
+import { DENSITY_BLOCK_ROWS, DENSITY_STEPS, FAST_SCATTER_WEBGPU_DENSITY_SHADER } from './shaders.js';
 
 const UNIFORM_BYTES = 64;
+/** Of `Counts` and `Sums` in the shaders. */
+const COUNT_UNIFORM_BYTES = 48;
+const COUNT_UNIFORM_STRIDE = 256;
+const SUM_UNIFORM_BYTES = 48;
+/** Words per pixel, see `sums` in the shader. */
+const COUNT_WORDS = 2;
+const COLOR_WORDS = 7;
+const FORMATS = ['rgba32float', 'r32float'] as const;
+
+const SUM_SHADER = /* wgsl */ `
+struct Sums {
+  // Of all points, when they share one.
+  color: vec4f,
+  // Takes the place of a part of every color.
+  mix: vec4f,
+  width: u32,
+  hasColors: u32,
+};
+@group(0) @binding(0) var<uniform> uniforms: Sums;
+@group(0) @binding(1) var<storage, read> sums: array<u32>;
+
+struct Output {
+  @location(0) color: vec4f,
+  @location(1) selected: f32,
+};
+
+struct Corner {
+  @builtin(position) position: vec4f,
+  // The buffer begins with this line of the image.
+  @location(0) @interpolate(flat) firstLine: u32,
+};
+
+@vertex
+fn sumVertex(@builtin(vertex_index) index: u32, @builtin(instance_index) firstLine: u32) -> Corner {
+  return Corner(vec4f(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0), firstLine);
+}
+
+@fragment
+fn sumFragment(corner: Corner) -> Output {
+  let pixel = (u32(corner.position.y) - corner.firstLine) * uniforms.width + u32(corner.position.x);
+  let first = pixel * select(${COUNT_WORDS}u, ${COLOR_WORDS}u, uniforms.hasColors != 0u);
+  var sum = vec4f(uniforms.color.rgb * uniforms.color.a, uniforms.color.a) * f32(sums[first + 1u]);
+  if (uniforms.hasColors != 0u) {
+    let low = vec4u(sums[first + 1u], sums[first + 2u], sums[first + 3u], sums[first + 4u]);
+    let high = vec2u(sums[first + 5u], sums[first + 6u]);
+    let carried = vec4u(high.x & 0xffffu, high.x >> 16u, high.y & 0xffffu, high.y >> 16u);
+    sum = vec4f(low) / ${DENSITY_STEPS}.0 + vec4f(carried) * ${2 ** 32 / DENSITY_STEPS};
+  }
+  return Output(vec4f(mix(sum.rgb, uniforms.mix.rgb * sum.a, uniforms.mix.a), sum.a), f32(sums[first]));
+}
+`;
 
 const TONE_SHADER = /* wgsl */ `
 struct ToneUniforms {
@@ -116,11 +171,12 @@ fn glyphFragment(input: GlyphOutput) -> @location(0) vec4f {
 `;
 
 export interface ScatterDensityPlot {
-  readonly bindGroup: GPUBindGroup;
+  readonly buffers: ScatterPointBuffers;
   readonly fullCount: number;
   readonly id: string;
   /** In pixels of the canvas that the counts are drawn to. */
   readonly rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number };
+  readonly uniforms: GPUBuffer;
 }
 
 export interface ScatterDensityLook {
@@ -137,41 +193,59 @@ interface PlotResources {
   readonly uniforms: GPUBuffer;
 }
 
+export interface ScatterDensityCounting {
+  /** Of all points, unless `hasColors`. */
+  readonly color: readonly number[];
+  readonly end: number;
+  readonly hasColors: boolean;
+  /** Rows of one step. */
+  readonly maxRows: number;
+  /** Red, green and blue from 0 to 1, and their share. */
+  readonly mix: readonly number[];
+  readonly start: number;
+}
+
 /** Adds up every point per CSS pixel, then colors the pixels by their sums. */
 export class ScatterDensityLayer {
-  private readonly accumulatePipeline: GPURenderPipeline;
-  private readonly bytesPerTexel: number;
   private canvasSize: readonly [number, number] = [0, 0];
   private color: GPUTexture | null = null;
-  private readonly formats: readonly [GPUTextureFormat, GPUTextureFormat];
+  private readonly countLayouts: [GPUBindGroupLayout, GPUBindGroupLayout];
+  private readonly countPipelines: ScatterRowPipelines;
+  private countUniforms: GPUBuffer | null = null;
   private readonly glyphPipeline: GPURenderPipeline;
   private readonly blockLayout: GPUBindGroupLayout;
   private readonly blockPipeline: GPURenderPipeline;
   private readonly plots = new Map<string, PlotResources>();
   private selected: GPUTexture | null = null;
+  private readonly sumPipeline: GPURenderPipeline;
+  private readonly sumUniforms: GPUBuffer;
+  private sums: GPUBuffer | null = null;
   private readonly toneLayout: GPUBindGroupLayout;
   private readonly tonePipeline: GPURenderPipeline;
 
-  constructor(private readonly device: GPUDevice, { format, layout, module }: {
-    format: GPUTextureFormat;
-    layout: GPUPipelineLayout;
-    module: GPUShaderModule;
-  }) {
-    // Colors of many points in one pixel get darker with 16 bits, as small parts round away.
-    const precise = device.features.has('float32-blendable');
-    this.formats = precise ? ['rgba32float', 'r32float'] : ['rgba16float', 'r16float'];
-    this.bytesPerTexel = precise ? 20 : 10;
-    const add = { dstFactor: 'one', operation: 'add', srcFactor: 'one' } as const;
-    const blend = { alpha: add, color: add };
-    this.accumulatePipeline = device.createRenderPipeline({
-      fragment: {
-        entryPoint: 'densityFragment', module,
-        targets: this.formats.map((target) => ({ blend, format: target })),
-      },
-      label: 'm-scatter-webgpu/density-accumulate',
-      layout,
-      primitive: { topology: 'point-list' },
-      vertex: { entryPoint: 'densityVertex', module },
+  constructor(private readonly device: GPUDevice, format: GPUTextureFormat) {
+    const { COMPUTE } = GPUShaderStage;
+    this.countLayouts = [device.createBindGroupLayout({
+      entries: [
+        { binding: 0, buffer: {}, visibility: COMPUTE },
+        ...CULL_BINDINGS.map((binding) => ({ binding, buffer: { type: 'read-only-storage' as const }, visibility: COMPUTE })),
+      ],
+      label: 'm-scatter-webgpu/density-points',
+    }), device.createBindGroupLayout({
+      entries: [
+        { binding: 0, buffer: { hasDynamicOffset: true }, visibility: COMPUTE },
+        { binding: 1, buffer: { type: 'storage' }, visibility: COMPUTE },
+      ],
+      label: 'm-scatter-webgpu/density-counts',
+    })];
+    this.countPipelines = new ScatterRowPipelines(device, FAST_SCATTER_WEBGPU_DENSITY_SHADER, 'countPoints', this.countLayouts);
+    this.sumUniforms = this.createUniforms(SUM_UNIFORM_BYTES);
+    const sumModule = device.createShaderModule({ code: SUM_SHADER, label: 'm-scatter-webgpu/density-sum' });
+    this.sumPipeline = device.createRenderPipeline({
+      fragment: { entryPoint: 'sumFragment', module: sumModule, targets: FORMATS.map((target) => ({ format: target })) },
+      label: 'm-scatter-webgpu/density-sum',
+      layout: 'auto',
+      vertex: { entryPoint: 'sumVertex', module: sumModule },
     });
     const toneModule = device.createShaderModule({ code: TONE_SHADER, label: 'm-scatter-webgpu/density-tone' });
     const createLayout = (textures: readonly number[]) => device.createBindGroupLayout({
@@ -201,13 +275,13 @@ export class ScatterDensityLayer {
       },
       format,
     };
-    this.blockPipeline = createPipeline('block', 'tone', this.blockLayout, { format: this.formats[1] });
+    this.blockPipeline = createPipeline('block', 'tone', this.blockLayout, { format: FORMATS[1] });
     this.tonePipeline = createPipeline('tone', 'tone', this.toneLayout, over);
     this.glyphPipeline = createPipeline('glyph', 'glyph', this.toneLayout, over);
   }
 
   get byteLength(): number {
-    return this.color === null ? 0 : this.color.width * this.color.height * this.bytesPerTexel;
+    return (this.color === null ? 0 : this.color.width * this.color.height * 20) + (this.sums?.size ?? 0);
   }
 
   resize(canvasWidth: number, canvasHeight: number, devicePixelRatio: number): void {
@@ -220,35 +294,106 @@ export class ScatterDensityLayer {
       format, label: `m-scatter-webgpu/density-${label}`, size: [width, height],
       usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
     });
-    this.color = createTexture(this.formats[0], 'color');
-    this.selected = createTexture(this.formats[1], 'selected');
+    this.color = createTexture(FORMATS[0], 'color');
+    this.selected = createTexture(FORMATS[1], 'selected');
   }
 
-  /** Adds some points of each plot. The first ones of a frame replace the sums of the last one. */
-  accumulate(
-    encoder: GPUCommandEncoder,
-    plots: readonly ScatterDensityPlot[],
-    { count, first }: { readonly count: number; readonly first: number },
-    timestampWrites?: GPURenderPassTimestampWrites,
-  ): void {
-    const { color, selected } = this;
-    if (color === null || selected === null) return;
+  /**
+   * Adds the points of each plot. Returns the rows of each step and a function
+   * that adds its commands. All of them have to run before the next call.
+   */
+  count(
+    plots: readonly ScatterDensityPlot[], { color, end, hasColors, maxRows, mix, start }: ScatterDensityCounting,
+  ): { readonly rows: number; readonly encode: (encoder: GPUCommandEncoder, timestampWrites?: GPUComputePassTimestampWrites) => void }[] {
+    const { device } = this;
+    const { height, width } = this.color!;
+    const [pointLayout, countLayout] = this.countLayouts;
+    const lineBytes = width * (hasColors ? COLOR_WORDS : COUNT_WORDS) * 4;
+    // A large screen can need more than fits into a buffer of this device. Then each part of its lines goes through the rows.
+    const { maxBufferSize, maxStorageBufferBindingSize } = device.limits;
+    const partLines = Math.min(height, Math.max(1, Math.floor(Math.min(maxBufferSize, maxStorageBufferBindingSize) / lineBytes)));
+    const byteLength = partLines * lineBytes;
+    if (this.sums?.size !== byteLength) {
+      this.sums?.destroy();
+      this.sums = device.createBuffer({
+        label: 'm-scatter-webgpu/density-sums', size: byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
+      });
+    }
+    const { sums } = this;
+    const sumWords = new Uint32Array(SUM_UNIFORM_BYTES / 4);
+    new Float32Array(sumWords.buffer).set([...color, ...mix]);
+    sumWords.set([width, Number(hasColors)], 8);
+    device.queue.writeBuffer(this.sumUniforms, 0, sumWords);
+
+    const areas = plots.map(({ rect }) => this.getSums(rect));
+    const steps: { readonly count: number; readonly firstLine: number; readonly isLast: boolean; readonly plots: readonly number[]; readonly start: number }[] = [];
+    for (let firstLine = 0; firstLine < height; firstLine += partLines) {
+      const shown = [...areas.keys()].filter((index) => areas[index]![1] < firstLine + partLines && areas[index]![1] + areas[index]![3] > firstLine);
+      for (let row = start; row < end; row += maxRows) {
+        steps.push({ count: Math.min(maxRows, end - row), firstLine, isLast: row + maxRows >= end, plots: shown, start: row });
+      }
+    }
+    const uniforms = new Uint32Array(Math.max(1, steps.length * plots.length) * COUNT_UNIFORM_STRIDE / 4);
+    for (const [step, { count, firstLine, plots: shown, start: firstRow }] of steps.entries()) {
+      for (const index of shown) {
+        const [left, top, areaWidth, areaHeight] = areas[index]!;
+        uniforms.set(
+          [
+            left, Math.max(top, firstLine), left + areaWidth, Math.min(top + areaHeight, firstLine + partLines),
+            width, height, firstRow, count, firstLine,
+          ],
+          (step * plots.length + index) * COUNT_UNIFORM_STRIDE / 4,
+        );
+      }
+    }
+    if (this.countUniforms === null || this.countUniforms.size < uniforms.byteLength) {
+      this.countUniforms?.destroy();
+      this.countUniforms = this.createUniforms(uniforms.byteLength);
+    }
+    device.queue.writeBuffer(this.countUniforms, 0, uniforms);
+    const countGroup = device.createBindGroup({
+      entries: [
+        { binding: 0, resource: { buffer: this.countUniforms, size: COUNT_UNIFORM_BYTES } }, { binding: 1, resource: { buffer: sums } },
+      ],
+      layout: countLayout,
+    });
+    const parts = plots.map(({ buffers, uniforms }) => ({
+      group: createScatterPointGroup(device, pointLayout, uniforms, buffers, CULL_BINDINGS),
+      pipeline: this.countPipelines.get({ ...getPointConstants(buffers), HAS_COLORS_OF_ROWS: Number(hasColors) }),
+    }));
+    return steps.map(({ count, firstLine, isLast, plots: shown, start: firstRow }, step) => ({
+      encode: (encoder, timestampWrites) => {
+        if (firstRow === start) encoder.clearBuffer(sums);
+        const pass = encoder.beginComputePass({ label: 'm-scatter-webgpu/density-count', timestampWrites });
+        for (const index of shown) {
+          const { group, pipeline } = parts[index]!;
+          pass.setPipeline(pipeline);
+          pass.setBindGroup(0, group);
+          pass.setBindGroup(1, countGroup, [(step * plots.length + index) * COUNT_UNIFORM_STRIDE]);
+          pass.dispatchWorkgroups(Math.ceil(count / DENSITY_BLOCK_ROWS));
+        }
+        pass.end();
+        if (isLast) this.sum(encoder, sums, firstLine, Math.min(partLines, height - firstLine));
+      },
+      rows: count * shown.length,
+    }));
+  }
+
+  /** Turns the counts of these lines into floats that the other shaders read. */
+  private sum(encoder: GPUCommandEncoder, sums: GPUBuffer, firstLine: number, lines: number): void {
     const attachment = (texture: GPUTexture) => ({
-      clearValue: { a: 0, b: 0, g: 0, r: 0 }, loadOp: first === 0 ? 'clear' : 'load', storeOp: 'store', view: texture.createView(),
+      clearValue: { a: 0, b: 0, g: 0, r: 0 }, loadOp: firstLine === 0 ? 'clear' : 'load', storeOp: 'store', view: texture.createView(),
     } as const);
     const pass = encoder.beginRenderPass({
-      colorAttachments: [attachment(color), attachment(selected)],
-      label: 'm-scatter-webgpu/density-pass',
-      timestampWrites,
+      colorAttachments: [attachment(this.color!), attachment(this.selected!)], label: 'm-scatter-webgpu/density-sum',
     });
-    pass.setPipeline(this.accumulatePipeline);
-    for (const { bindGroup, rect } of plots) {
-      const [left, top, width, height] = this.getSums(rect);
-      if (width <= 0 || height <= 0) continue;
-      pass.setScissorRect(left, top, width, height);
-      pass.setBindGroup(0, bindGroup);
-      pass.draw(count, 1, first);
-    }
+    pass.setPipeline(this.sumPipeline);
+    pass.setBindGroup(0, this.device.createBindGroup({
+      entries: [this.sumUniforms, sums].map((buffer, binding) => ({ binding, resource: { buffer } })),
+      layout: this.sumPipeline.getBindGroupLayout(0),
+    }));
+    pass.setScissorRect(0, firstLine, this.color!.width, lines);
+    pass.draw(3, 1, 0, firstLine);
     pass.end();
   }
 
@@ -261,10 +406,7 @@ export class ScatterDensityLayer {
     if (color === null || sums[2] <= 0 || sums[3] <= 0) return;
     let plot = this.plots.get(id);
     if (plot === undefined) {
-      const uniforms = device.createBuffer({
-        label: 'm-scatter-webgpu/density-uniforms', size: UNIFORM_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-      });
-      this.plots.set(id, plot = { bindGroup: null, blockGroup: null, blocks: null, uniforms });
+      this.plots.set(id, plot = { bindGroup: null, blockGroup: null, blocks: null, uniforms: this.createUniforms(UNIFORM_BYTES) });
     }
     const blockSize = getScatterDensityBlockSize(radius * color.width / this.canvasSize[0]);
     const [width, height] = [Math.ceil(sums[2] / blockSize), Math.ceil(sums[3] / blockSize)];
@@ -272,7 +414,7 @@ export class ScatterDensityLayer {
       plot.blocks?.destroy();
       plot.bindGroup = null;
       plot.blocks = device.createTexture({
-        format: this.formats[1], label: 'm-scatter-webgpu/density-blocks', size: [width, height],
+        format: FORMATS[1], label: 'm-scatter-webgpu/density-blocks', size: [width, height],
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
     }
@@ -294,7 +436,7 @@ export class ScatterDensityLayer {
     pass.end();
   }
 
-  /** Call `accumulate` and `countBlocks` before. */
+  /** Call `count` and `countBlocks` before. */
   draw(pass: GPURenderPassEncoder, { id, rect }: ScatterDensityPlot): void {
     const { color, device, selected } = this;
     const plot = this.plots.get(id);
@@ -325,8 +467,16 @@ export class ScatterDensityLayer {
     return [left, top, right - left, bottom - top];
   }
 
+  private createUniforms(size: number): GPUBuffer {
+    return this.device.createBuffer({
+      label: 'm-scatter-webgpu/density-uniforms', size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
+    });
+  }
+
   destroy(): void {
     this.deleteTextures();
+    this.countUniforms?.destroy();
+    this.sumUniforms.destroy();
     for (const { uniforms } of this.plots.values()) uniforms.destroy();
     this.plots.clear();
   }
@@ -334,8 +484,10 @@ export class ScatterDensityLayer {
   private deleteTextures(): void {
     this.color?.destroy();
     this.selected?.destroy();
+    this.sums?.destroy();
     this.color = null;
     this.selected = null;
+    this.sums = null;
     for (const plot of this.plots.values()) {
       plot.blocks?.destroy();
       plot.bindGroup = plot.blockGroup = plot.blocks = null;

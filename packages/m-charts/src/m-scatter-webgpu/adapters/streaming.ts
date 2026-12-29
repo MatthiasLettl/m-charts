@@ -1,7 +1,8 @@
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
+import { createLazyEpochNsValues, createLazyStringArray } from '../../xy-plot/engine/streamColumns.js';
 import {
-  createLazyEpochNsValues, createLazyStringArray, mountXyStream, throwIfAborted, yieldToBrowser,
-  type XyStreamBatch, type XyStreamChart, type XyStreamProgress, type XyStreamSource, type XyStreamingController,
+  mountXyStream, throwIfAborted, yieldToBrowser,
+  type XyStreamBatch, type XyStreamChart, type XyStreamOptions, type XyStreamProgress, type XyStreamSource, type XyStreamingController,
 } from '../../xy-plot/engine/streaming.js';
 import { allocateStyleColumns, decodeStyleWords } from '../core/decodeStyles.js';
 import { createScatterSchemaBatchEncoder } from '../../m-scatter/core/axisSchema.js';
@@ -67,8 +68,8 @@ export interface FastScatterWebgpuStreamingPlotInstance
 export interface FastScatterWebgpuStreamingPlotOptions
   extends Omit<
     FastScatterWebgpuPlotOptions,
-    'columns' | 'dataDomain' | 'pointCapacity' | 'spec' | 'viewport'
-  > {
+    'clientView' | 'columns' | 'dataDomain' | 'pointCapacity' | 'spec' | 'viewport'
+  >, Pick<XyStreamOptions, 'clientView'> {
   readonly dataSource: FastScatterWebgpuStreamSource;
   readonly onStreamProgress?: (progress: FastScatterWebgpuLiveStreamProgress) => void;
   readonly signal?: AbortSignal;
@@ -165,11 +166,10 @@ export async function createFastScatterWebgpuStreamingPlot(
 }
 
 const scatterStream: XyStreamChart = {
-  createStyleColumns: allocateStyleColumns,
-  decodePackedStyles(words, count, target, offset) {
-    decodeStyleWords(
-      { data: words, maxPointSize: 8, styleStrideBytes: 4 }, count, target as ReturnType<typeof allocateStyleColumns>, offset,
-    );
+  decodePackedStyles(words) {
+    const styles = allocateStyleColumns(words.length);
+    decodeStyleWords({ data: words, maxPointSize: 8, styleStrideBytes: 4 }, words.length, styles);
+    return styles;
   },
   getPackedOptions: (words, count, maxPointSize) => ({
     packedStyles: {

@@ -69,6 +69,18 @@ for (const mode of ['heatmap', 'bubble'] as const) {
   provider.reset();
 }
 
+// An application can write other rows into its mask, and its masks can have bits past the last row.
+{
+  const pair: FastScatterPointColumns = { activeMask: Uint32Array.of(3), ids: ['0', '1'], x: Float64Array.of(1, 1), y: { value: Float32Array.of(1, 1) } };
+  assert.deepEqual([...count(pair, { mode: 'bubble' }).counts], [2]);
+  for (const mask of [1, 5]) {
+    pair.activeMask![0] = mask;
+    provider.forgetFilter();
+    assert.deepEqual([...count(pair, { mode: 'bubble' }).counts], [1], `mask ${mask}`);
+  }
+  provider.reset();
+}
+
 // The previous prefix can end in a non-finite value. A later finite
 // append must disable binary-search culling in the raw display order.
 const growing = Float64Array.of(0, 1, Number.NaN, 2);

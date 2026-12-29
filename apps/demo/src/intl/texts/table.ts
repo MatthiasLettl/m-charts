@@ -67,8 +67,27 @@ export const getTableTexts = createTexts({
   'Sorting…': 'Sortiert …',
   'Clear all filters': 'Alle Filter entfernen',
 
+  'Names': 'Namen',
+  'Name': 'Name',
+  'City': 'Stadt',
+  'Joined': 'Dabei seit',
+  'Visits': 'Besuche',
+  'Spent': 'Ausgegeben',
+  'Search': 'Suche',
+  'Search {$count :number} different names': 'In {$count :number} verschiedenen Namen suchen',
+  'Try': 'Zum Beispiel',
+  'Table of names': 'Tabelle mit Namen',
+  '{$count :number} of {$total :number} names': '{$count :number} von {$total :number} Namen',
+  'found in {$ms} ms': 'gefunden in {$ms} ms',
+  'Made-up people. No name comes twice, so there is no short list to look them up in.':
+    'Erfundene Menschen. Kein Name kommt doppelt vor, also gibt es keine kurze Liste zum Nachschlagen.',
+  'Sort while you search': 'Beim Suchen sortieren',
+  'Click on a header first, for example Spent. The rows stay in that order while you type.':
+    'Klicke zuerst auf eine Überschrift, zum Beispiel Ausgegeben. Die Zeilen bleiben beim Tippen in dieser Reihenfolge.',
+
   'Rides': 'Fahrten',
-  'Live rides': 'Live-Fahrten',
+  'Live rides': 'Live',
+  'Compact columns: {$bytes :number} bytes per ride, with the pickup in whole minutes.': 'Kompakte Spalten: {$bytes :number} Bytes pro Fahrt, der Start auf ganze Minuten genau.',
   'Made-up taxi rides of one month.': 'Erfundene Taxifahrten eines Monats.',
   'The stored rides arrive first, then a few new ones at a time.': 'Zuerst kommen die gespeicherten Fahrten, danach immer ein paar neue.',
   'Visible': 'Sichtbar',

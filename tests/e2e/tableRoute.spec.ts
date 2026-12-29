@@ -297,9 +297,13 @@ test('live rides arrive at the end, and scrolling away stops following them', as
   await expect.poll(async () => await count() - await newest(), { timeout: 20_000 }).toBeLessThan(200);
   // The same button also ends a zoom, and still follows the rows that come next.
   await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 3));
-  const zoomed = await newest();
-  await expect.poll(async () => await count() - zoomed).toBeGreaterThan(0);
-  expect(await newest()).toBe(zoomed);
+  // The page lists the rows of the picture a moment after it is drawn.
+  await expect(async () => {
+    const zoomed = await newest();
+    const arrived = await count();
+    await expect.poll(count).toBeGreaterThan(arrived + 5);
+    expect(await newest()).toBe(zoomed);
+  }).toPass({ timeout: 20_000 });
   await page.getByTestId('table-reset-viewport').click();
   const resumed = await count();
   await expect.poll(count, { timeout: 20_000 }).toBeGreaterThan(resumed);
@@ -326,8 +330,10 @@ test('a phone scrolls with a finger and keeps the page in its width', async ({ b
   const button = page.getByRole('button', { name: /^Filter /u }).first();
   await touch('touchStart', box.y + 250, box.x + 340);
   for (let step = 1; step <= 8; step += 1) await touch('touchMove', box.y + 250, box.x + 340 - step * 25);
-  await touch('touchEnd');
   await expect.poll(async () => (await button.boundingBox())!.x).toBeLessThan(330);
+  // A finger that rests before it lifts leaves the table where it is, instead of the button gliding below the fixed column.
+  await page.waitForTimeout(300);
+  await touch('touchEnd');
   const isOwn = await button.evaluate((element) => {
     const { height, right, top } = element.getBoundingClientRect();
     return element.contains(document.elementFromPoint(right - 1, top + height / 2));

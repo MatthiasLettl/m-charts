@@ -1,9 +1,8 @@
 import { getFirstHeatmapSourceIndices } from './heatmap.js';
-import { getHoverGrid, prepareHoverGrid } from './hoverGrid.js';
-import { BLOCK_ROWS, createRowBlock } from './rowBlocks.js';
+import { canSearchDirectly, findHoverRows, getHoverGrid, getHoverRows, prepareHoverRows, visitRowsInBox, type HoverBox } from './hoverGrid.js';
 import { createXyPointRef as createFastScatterPointRef } from '../../xy-plot/core/pointRef.js';
 import {
-  getPointIndexAtXOrder, isScatterXSorted, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder,
+  getPointIndexAtXOrder, getXRevision, getXScanRange, isScatterXSorted, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder,
 } from './xOrder.js';
 import { resolveScatterId } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
@@ -90,6 +89,7 @@ export async function createFastScatterCompactHoverIndex(
   const blockSize = clampInteger(options.blockSize ?? 256, 32, 4096);
   const requestedYBinCount = clampInteger(options.yBinCount ?? 255, 8, 255);
   const yieldInterval = Math.max(1, Math.floor(options.yieldInterval ?? 250_000)) || 250_000;
+  const revision = getXRevision(columns.x);
   const xSorted = columns.xOrder === undefined && (
     options.sortedX === true ||
     await isNondecreasingFiniteAsync(columns.x, yieldInterval)
@@ -97,8 +97,8 @@ export async function createFastScatterCompactHoverIndex(
   if (!xSorted) {
     return { compactByYKey, gridsByYKey: {}, pointCount };
   }
-  // The compact index already checked X. Reuse that result on first hover.
-  withScatterXOrder(columns, true);
+  // The compact index already checked X. Reuse that result on first hover, unless the app changed the values meanwhile.
+  if (getXRevision(columns.x) === revision) withScatterXOrder(columns, true);
 
   for (const yKey of options.yKeys ?? Object.keys(columns.y)) {
     const y = columns.y[yKey];
@@ -377,11 +377,28 @@ function isOrderedForHover({ x, xOrder }: Pick<FastScatterPointColumns, 'x' | 'x
 
 /** Null when a hover over this column is fast. */
 export function prepareScatterHover(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder' | 'y'>, yKey: string, hoverIndex?: FastScatterHoverIndexSet | null,
+  columns: Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>, yKey: string, box: HoverBox,
+  hoverIndex?: FastScatterHoverIndexSet | null,
 ): Promise<void> | null {
   const yValues = columns.y[yKey];
   const isIndexed = hoverIndex?.pointCount === columns.x.length && hoverIndex.gridsByYKey[yKey] !== undefined;
-  return yValues === undefined || isIndexed || isOrderedForHover(columns) ? null : prepareHoverGrid(columns, yValues, yKey);
+  if (yValues === undefined || isIndexed || columns.x.length <= MAX_SCANNED_ROWS || columns.xOrder !== undefined) return null;
+  const { endIndex, startIndex } = isScatterXSorted(columns.x) ? getXScanRange(columns, box.x) : { endIndex: columns.x.length, startIndex: 0 };
+  return endIndex - startIndex <= MAX_SCANNED_ROWS || canSearchDirectly(columns.x, yValues, endIndex - startIndex)
+    ? null : prepareHoverRows(columns, yValues, yKey, box, startIndex, endIndex);
+}
+
+/** The values that are not farther from the pointer than this. */
+export function getHoverBox(
+  { heightCssPx, widthCssPx, xCssPx, yCssPx }: FastScatterPlotRect, xRange: FastScatterRange, yRange: FastScatterRange,
+  { maxDistanceCssPx, pointerCssX, pointerCssY }: Pick<FastScatterNearestPointLookupInput, 'maxDistanceCssPx' | 'pointerCssX' | 'pointerCssY'>,
+): HoverBox {
+  const toX = (pixel: number) => pixelToAxis(pixel, xRange, xCssPx, xCssPx + widthCssPx);
+  const toY = (pixel: number) => pixelToAxis(pixel, yRange, yCssPx + heightCssPx, yCssPx);
+  return {
+    x: normalizeRange(toX(pointerCssX - maxDistanceCssPx), toX(pointerCssX + maxDistanceCssPx)),
+    y: normalizeRange(toY(pointerCssY + maxDistanceCssPx), toY(pointerCssY - maxDistanceCssPx)),
+  };
 }
 
 export function lookupFastScatterNearestPoint(
@@ -446,19 +463,8 @@ export function lookupFastScatterNearestPoint(
   const isOrdered = isOrderedForHover(input.columns);
   const ordered = isOrdered ? withScatterXOrder(input.columns) : input.columns;
   if (ordered !== input.columns) input = { ...input, columns: ordered };
-  const xMin = pixelToAxis(
-    input.pointerCssX - input.maxDistanceCssPx,
-    input.viewport.x,
-    plotRect.xCssPx,
-    plotRect.xCssPx + plotRect.widthCssPx,
-  );
-  const xMax = pixelToAxis(
-    input.pointerCssX + input.maxDistanceCssPx,
-    input.viewport.x,
-    plotRect.xCssPx,
-    plotRect.xCssPx + plotRect.widthCssPx,
-  );
-  const xRange = normalizeRange(xMin, xMax);
+  const box = getHoverBox(plotRect, input.viewport.x, yRange, input);
+  const { x: xRange, y: hoverYRange } = box;
   const scanStartIndex = isOrdered ? lowerBoundByX(input.columns, xRange.min) : 0;
   const scanEndIndex = isOrdered ? upperBoundByX(input.columns, xRange.max) : rowCount;
   const pointerAxisX = pixelToAxis(
@@ -468,19 +474,6 @@ export function lookupFastScatterNearestPoint(
     plotRect.xCssPx + plotRect.widthCssPx,
   );
   const pointerXIndex = isOrdered ? lowerBoundByX(input.columns, pointerAxisX) : 0;
-  const yMin = pixelToAxis(
-    input.pointerCssY + input.maxDistanceCssPx,
-    yRange,
-    plotRect.yCssPx + plotRect.heightCssPx,
-    plotRect.yCssPx,
-  );
-  const yMax = pixelToAxis(
-    input.pointerCssY - input.maxDistanceCssPx,
-    yRange,
-    plotRect.yCssPx + plotRect.heightCssPx,
-    plotRect.yCssPx,
-  );
-  const hoverYRange = normalizeRange(yMin, yMax);
   const maxDistanceSquared = input.maxDistanceCssPx * input.maxDistanceCssPx;
   let bestHit: FastScatterNearestPointHit | null = null;
   let bestDistanceSquared = Number.POSITIVE_INFINITY;
@@ -550,9 +543,17 @@ export function lookupFastScatterNearestPoint(
 
   const compactHover = input.columns.xOrder === undefined ? ownIndex?.compactByYKey?.[plot.yKey] : undefined;
   const ownGrid = ownIndex?.gridsByYKey[plot.yKey];
-  const builtGrid = compactHover === undefined && ownGrid === undefined && scanEndIndex - scanStartIndex > MAX_SCANNED_ROWS
-    ? getHoverGrid(input.columns, yColumn, plot.yKey)
-    : null;
+  const isLarge = compactHover === undefined && ownGrid === undefined && scanEndIndex - scanStartIndex > MAX_SCANNED_ROWS;
+  // Places in an order of their own are no rows.
+  const [firstRow, endRow] = input.columns.xOrder === undefined ? [scanStartIndex, scanEndIndex] : [0, rowCount];
+  const isDirect = isLarge && canSearchDirectly(input.columns.x, yColumn, endRow - firstRow);
+  const builtGrid = isLarge && !isDirect ? getHoverGrid(input.columns, yColumn, plot.yKey) : null;
+  const isEligible = input.isPointEligible && ((row: number) => input.isPointEligible!(row, plot.id));
+  const prepared = isDirect ? null : getHoverRows(input.columns, yColumn, box);
+  // They were found before anybody asked which rows are eligible, so the next ones can be missing.
+  const isUsable = prepared !== null && (isEligible === undefined || prepared.rows.every(isEligible));
+  const near = !isLarge || builtGrid !== null ? null : (isUsable ? prepared : null) ??
+    (isDirect || !isOrdered ? findHoverRows(input.columns, yColumn, box, firstRow, endRow, isEligible) : null);
   const hoverGrid = ownGrid ?? builtGrid?.grid;
   if (compactHover !== undefined) {
     visitFastScatterCompactHoverCandidates(
@@ -576,10 +577,11 @@ export function lookupFastScatterNearestPoint(
       },
       () => bestDistanceSquared,
     );
-  } else if (hoverGrid === undefined && !isOrdered) {
-    visitRowsInside(input.columns, yColumn, 0, rowCount, xRange, hoverYRange, considerPoint);
+  } else if (near !== null) {
+    near.rows.forEach(considerPoint);
+    visitRowsInBox(input.columns.x, yColumn, box, near.end, rowCount, considerPoint);
   } else if (hoverGrid === undefined) {
-    if (input.columns.xOrder === undefined && input.isPointEligible === undefined) {
+    if (input.columns.xOrder === undefined && (isLarge || input.isPointEligible === undefined)) {
       visitNearestSortedXFallbackCandidates(
         input.columns,
         scanStartIndex,
@@ -602,7 +604,7 @@ export function lookupFastScatterNearestPoint(
     }
   } else {
     // Rows that came after the grid.
-    if (builtGrid !== null) visitRowsInside(input.columns, yColumn, builtGrid.rows, rowCount, xRange, hoverYRange, considerPoint);
+    if (builtGrid !== null) visitRowsInBox(input.columns.x, yColumn, box, builtGrid.rows, rowCount, considerPoint);
     const pointerAxisY = pixelToAxis(
       input.pointerCssY,
       yRange,
@@ -665,25 +667,6 @@ export function lookupFastScatterNearestPoint(
     ),
     hit: bestHit,
   };
-}
-
-/** Visits all rows inside a rectangle, without an index. */
-function visitRowsInside(
-  { x }: Pick<FastScatterPointColumns, 'x'>, yValues: ArrayLike<number>, from: number, to: number,
-  xRange: FastScatterRange, yRange: FastScatterRange, visit: (row: number) => void,
-): void {
-  if (from >= to) return;
-  const block = createRowBlock({ x }, yValues);
-  for (let start = from; start < to; start += BLOCK_ROWS) {
-    const end = Math.min(to, start + BLOCK_ROWS);
-    block.read(start, end);
-    for (let index = 0; index < end - start; index += 1) {
-      const xValue = block.x[index]!;
-      if (!(xValue >= xRange.min && xValue <= xRange.max)) continue;
-      const yValue = block.y[index]!;
-      if (yValue >= yRange.min && yValue <= yRange.max) visit(start + index);
-    }
-  }
 }
 
 function visitNearestSortedXFallbackCandidates(

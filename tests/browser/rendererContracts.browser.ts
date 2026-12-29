@@ -84,6 +84,57 @@ export async function startup(chart: keyof typeof plots, renderer?: PlotRenderer
   }
 }
 
+/** Loses the graphics card of a chart some times after its picture, or each time before there is one. Tells what the chart reports. */
+export async function loseDevices(chart: keyof typeof plots, when: 'afterPicture' | 'atPicture' | 'atStart') {
+  const { requestDevice } = GPUAdapter.prototype;
+  const { getCurrentTexture } = GPUCanvasContext.prototype;
+  let isLosing = false;
+  let lose = () => {};
+  GPUAdapter.prototype.requestDevice = async function (options) {
+    const device = await requestDevice.call(this, options);
+    // A device that a page destroys itself counts as given up, so this one tells of a real loss.
+    const lost = new Promise<GPUDeviceLostInfo>((resolve) => {
+      lose = () => {
+        device.destroy();
+        resolve({ message: 'No memory', reason: 'unknown' } as GPUDeviceLostInfo);
+      };
+    });
+    Object.defineProperty(device, 'lost', { value: lost });
+    if (isLosing && when === 'atStart') lose();
+    return device;
+  };
+  GPUCanvasContext.prototype.getCurrentTexture = function () {
+    const texture = getCurrentTexture.call(this);
+    if (isLosing && when === 'atPicture') setTimeout(lose);
+    return texture;
+  };
+  const plot = await plots[chart]({ renderer: 'webgpu' }) as Awaited<ReturnType<typeof plots.scatter>>;
+  const events: string[] = [];
+  try {
+    await plot.ready;
+    plot.on('contextlost', () => { events.push('lost'); });
+    plot.on('contextrestored', () => { events.push('restored'); });
+    plot.on('renderstate', ({ message, state }) => { if (state === 'error') events.push(message!); });
+    if (when === 'afterPicture') {
+      for (let count = 0; count < 5; count += 1) {
+        lose();
+        while (events.length < count * 2 + 2) await frame();
+        // Until the chart has drawn again.
+        for (let left = 0; left < 5; left += 1) await frame();
+      }
+    } else {
+      isLosing = true;
+      lose();
+      while (plot.commands.getRenderSnapshot().renderState !== 'error' && events.length < 40) await frame();
+    }
+    return { events, state: plot.commands.getRenderSnapshot().renderState };
+  } finally {
+    plot.dispose();
+    Object.assign(GPUAdapter.prototype, { requestDevice });
+    Object.assign(GPUCanvasContext.prototype, { getCurrentTexture });
+  }
+}
+
 /** Whether a canvas loses its picture in a frame that does not draw it again, while the size of the plot changes. */
 export async function resizePlot(chart: keyof typeof plots | 'heatmap', renderer: ResolvedPlotRenderer) {
   const isHeatmap = chart === 'heatmap';
@@ -231,9 +282,6 @@ export async function removeParallelMask(renderer: ResolvedPlotRenderer, aggrega
     const brush = () => plot.commands.commitBrushIntervals({ x: { min: 0.2, max: 0.3 } });
     const masked = await select(brush);
     const restored = await select(() => plot.update({ buffers }));
-    // Removing the mask can recreate the renderer. The first selection can
-    // resolve in TypeScript before the new WebGPU WASM session is ready.
-    for (let i = 0; i < 100 && plot.commands.getRenderSnapshot().renderState === 'rendering'; i++) await frame();
     const repeated = await select(brush);
     return { masked, restored, repeated, backend: plot.getDiagnostics().aggregationBackend };
   } finally { plot.dispose(); }
@@ -536,8 +584,8 @@ export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, ag
       plot.update({ visualizationMode });
       plot.commands.render();
       await frame();
-      for (let i = 0; i < 100 && visualizationMode !== 'points' &&
-        plot.commands.getAggregation()?.kind !== visualizationMode; i++) await frame();
+      for (const end = performance.now() + 10_000; performance.now() < end && visualizationMode !== 'points' &&
+        plot.commands.getAggregation()?.kind !== visualizationMode;) await frame();
       const p = plot.commands.getPlotRectAtPoint(400, 200)!;
       const hit = plot.commands.hoverAtPoint({
         pointerCssX: p.xCssPx + p.widthCssPx / 2, pointerCssY: p.yCssPx + p.heightCssPx / 2,
@@ -546,6 +594,26 @@ export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, ag
       result.push([hit?.point.id, hit?.point.sourceIndex, hit?.aggregate?.kind, hit?.aggregate?.sampleIds]);
     }
     return result;
+  } finally { plot.dispose(); }
+}
+
+/** An app may fit the bars as soon as it hears of new ones, which is in the middle of drawing them. */
+export async function redrawDuringUpload(renderer: ResolvedPlotRenderer) {
+  const plot = await createHistogramPlot(host, { ...histogram, renderer });
+  const zoomTo = (max: number) => plot.commands.setViewport({ subplotById: { x: { x: { min: 0, max }, y: unit } } });
+  try {
+    zoomTo(0.1);
+    const drawn: (number | undefined)[] = [];
+    let isNested = false;
+    plot.on('metrics', ({ phase, visibleBinCount }) => {
+      if (phase === 'render') drawn.push(visibleBinCount);
+      if (phase !== 'buffer-upload' || isNested) return;
+      isNested = true;
+      zoomTo(0.1);
+    });
+    zoomTo(1);
+    checkGL(renderer);
+    return drawn;
   } finally { plot.dispose(); }
 }
 
@@ -600,7 +668,8 @@ export async function exerciseScatter(renderer: ResolvedPlotRenderer, aggregatio
   const view = createScatterClientDataView(scatter);
   const changes: number[] = [];
   const plot = await createScatterPlot(host, {
-    ...scatter, renderer, aggregationBackend, clientView: { view }, preserveDrawingBuffer: true,
+    // The graphics card gets sizes of the rows themselves as they are, also without WebAssembly.
+    ...scatter, columns: { ...scatter.columns, size: Float32Array.of(4, 5, 6, 7) }, renderer, aggregationBackend, clientView: { view }, preserveDrawingBuffer: true,
     onReferenceLineChange: ({ value }) => changes.push(value),
     referenceLines: [{ axis: 'x', id: 'threshold', value: 0.25 }],
   });
@@ -615,7 +684,7 @@ export async function exerciseScatter(renderer: ResolvedPlotRenderer, aggregatio
     const changed = renderer !== 'webgl2' || plot.canvas.toDataURL() !== before;
     const selection = commands.selectRectangle({ bounds: { x: unit, y: unit, yKey: 'y' }, plotId: 'y' });
     plot.update({ visualizationMode: 'heatmap' });
-    for (let i = 0; i < 100 && commands.getAggregation()?.kind !== 'heatmap'; i++) await frame();
+    for (const end = performance.now() + 10_000; performance.now() < end && commands.getAggregation()?.kind !== 'heatmap';) await frame();
     const heatmap = commands.getAggregation();
     const total = heatmap?.kind === 'heatmap' ? heatmap.subplots[0]!.counts.reduce((n, value) => n + value, 0) : -1;
     checkGL(renderer);
@@ -759,7 +828,7 @@ export async function mountManyLines(renderer: ResolvedPlotRenderer, look: 'area
   const count = seriesCount * rowCount;
   const levels = new Float64Array(seriesCount);
   let state = 5;
-  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
   const y = Float32Array.from({ length: count }, (_, row) => {
     const series = row % seriesCount;
     levels[series]! += random() - 0.5;
@@ -1534,7 +1603,8 @@ export function checkParallelLastRow() {
     let uploads = 0;
     gl.texSubImage2D = new Proxy(upload, {
       apply(target, context, args) {
-        uploads++;
+        // Pictures of the lines, which the CPU draws without a graphics card.
+        if (args[7] !== gl.FLOAT) uploads++;
         return Reflect.apply(target, context, args);
       },
     });

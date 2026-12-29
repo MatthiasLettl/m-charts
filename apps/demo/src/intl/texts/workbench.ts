@@ -1,7 +1,10 @@
 import { createTexts } from '../createTexts.ts';
+import { problemsGerman } from './problems.ts';
 
 /** Gestures, keys and the panels beside a chart. All five chart pages share them. */
 export const workbenchGerman = {
+  ...problemsGerman,
+
   // Keys and gestures
   'Left drag': 'Links ziehen',
   'Right drag': 'Rechts ziehen',
@@ -36,8 +39,6 @@ export const workbenchGerman = {
   'Server stream': 'Server-Stream',
   'HTTP stream': 'HTTP-Stream',
   'Pre-aggregated bars': 'Fertige Balken',
-  'not generated': 'nicht erzeugt',
-  'generating': 'wird erzeugt',
   'unavailable': 'nicht verfügbar',
   'loading': 'lädt',
   'pending': 'ausstehend',
@@ -65,16 +66,10 @@ export const workbenchGerman = {
   'parallel': 'parallele Koordinaten',
   'The server sample is hard-capped at 5,000 records.': 'Das Beispiel vom Server hat höchstens 5.000 Zeilen.',
   'The browser reads the HTTP sample in binary pages.': 'Der Browser liest das HTTP-Beispiel in binären Seiten.',
-  'Streams one table from browser storage when available. Otherwise, a worker generates the data in batches.':
-    'Streamt eine Tabelle aus dem Speicher des Browsers, falls vorhanden. Sonst erzeugt ein Worker die Daten in Stapeln.',
-  'Streams multiple tables from browser storage when available. Otherwise, a worker generates the data in batches.':
-    'Streamt mehrere Tabellen aus dem Speicher des Browsers, falls vorhanden. Sonst erzeugt ein Worker die Daten in Stapeln.',
-  'Delete local dataset': 'Lokalen Datensatz löschen',
-  'Could not delete the local dataset.': 'Der lokale Datensatz konnte nicht gelöscht werden.',
-  'Generate the shared demo dataset': 'Gemeinsamen Demo-Datensatz erzeugen',
-  'Generated once in this browser and kept for future visits. Nothing is uploaded.':
-    'Wird einmal in diesem Browser erzeugt und für spätere Besuche behalten. Nichts wird hochgeladen.',
-  'Dataset generation progress': 'Fortschritt beim Erzeugen des Datensatzes',
+  'Streams one table. Workers make the rows in batches.':
+    'Streamt eine Tabelle. Worker erzeugen die Zeilen in Stapeln.',
+  'Streams multiple tables. Workers make the rows in batches.':
+    'Streamt mehrere Tabellen. Worker erzeugen die Zeilen in Stapeln.',
   'Cancel': 'Abbrechen',
   'Loading {$count :number} rows': '{$count :number} Zeilen werden geladen',
 
@@ -253,7 +248,8 @@ export const workbenchGerman = {
   'Color mapping': 'Farbzuordnung',
   'Client color mapping': 'Farbzuordnung',
   'The bars above the table keep the original values.': 'Die Balken über der Tabelle behalten die ursprünglichen Werte.',
-  'Too many rows for a rule. Use “Only selected rows” above the table instead.': 'Zu viele Zeilen für eine Regel. Nimm stattdessen „Nur ausgewählte Zeilen“ über der Tabelle.',
+  'Rows you picked': 'Von dir gewählte Zeilen',
+  'Too many rows for a rule, so a saved state does not contain them.': 'Zu viele Zeilen für eine Regel, darum enthält ein gespeicherter Zustand sie nicht.',
   'Hashed group colors': 'Eine Farbe pro Gruppe',
   'One color per zone': 'Eine Farbe pro Gebiet',
   'Continuous numeric gradient': 'Farbverlauf nach Zahlenwert',

@@ -106,13 +106,21 @@ export function showStyle(map: MapLibreMap, { name, projection, terrain, themeMo
   } else if (map.getStyle() !== undefined) map.setProjection({ type: projection });
 }
 
+const loadMapLibre = () => Promise.all([
+  import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl-worker.mjs?url'), import('maplibre-gl/dist/maplibre-gl.css'),
+]);
+
+/** Loads MapLibre while a page still waits for its rows. */
+export function prepareBasemapMap() {
+  // The page tells about it when it creates the map.
+  loadMapLibre().catch(() => undefined);
+}
+
 /** MapLibre loads only with the first map that shows. The plot has its own gestures, so the map brings none. */
 export async function createBasemapMap(
   container: HTMLElement, look: BasemapLook, { bearing = 0, center, pitch = 0, zoom }: MapViewport, signal: AbortSignal,
 ): Promise<MapLibreMap> {
-  const [{ AttributionControl, Map, setWorkerUrl }, { default: workerUrl }] = await Promise.all([
-    import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl-worker.mjs?url'), import('maplibre-gl/dist/maplibre-gl.css'),
-  ]);
+  const [{ AttributionControl, Map, setWorkerUrl }, { default: workerUrl }] = await loadMapLibre();
   // Removing a map would take the styles of the next one in the same element with it.
   signal.throwIfAborted();
   setWorkerUrl(workerUrl);

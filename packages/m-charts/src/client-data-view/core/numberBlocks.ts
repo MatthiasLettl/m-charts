@@ -1,9 +1,11 @@
-import { BLOCK_ROWS, BLOCK_WORDS, createRowReader, type BlockReader, type BlockTest } from './columnScan.js';
+import { BINARY_STEPS, UNARY_STEPS, type KernelTimes, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { BLOCK_ROWS, BLOCK_WORDS, createRowReader, withNumber, type BlockReader, type BlockTest } from './columnScan.js';
 import { compileDataExpression } from './expressions.js';
-import { createNumberReader } from './fieldAccess.js';
+import { createNumberReader, getExactTimes, getKernelTimes, pickTimed, type ColumnCache, type ExactTimes } from './fieldAccess.js';
 import type { ClientDataExpression, ClientDataField, ClientDataPredicate } from './types.js';
 
 export interface NumberBlockContext {
+  readonly cache: ColumnCache;
   readonly fields: Readonly<Record<string, ClientDataField>>;
   /** Compiles the condition of a branch. */
   compileBlocks(predicate: ClientDataPredicate): BlockTest;
@@ -49,17 +51,22 @@ export function compileNumberBlocks(expression: ClientDataExpression, context: N
   if (expression.op === 'field') return createNumberReader(fields[expression.field]!);
   if (expression.op === 'literal') {
     const value = typeof expression.value === 'number' ? expression.value : NaN;
-    return (_, count, out) => { out.fill(value, 0, count); };
+    return withNumber((_, count, out) => { out.fill(value, 0, count); }, { op: 'number', value });
   }
   if ('input' in expression) {
     const input = compile(expression.input);
     const step = UNARY[expression.op];
     if (input !== null && step !== undefined) {
-      return (start, count, out) => {
+      const kernelStep = UNARY_STEPS.find((name) => name === expression.op);
+      return withNumber((start, count, out) => {
         input(start, count, out);
         for (let index = 0; index < count; index += 1) out[index] = step(finite(out[index]!));
-      };
+      }, kernelStep && input.number && { number: input.number, op: kernelStep });
     }
+  }
+  if ('left' in expression && expression.op === 'subtract') {
+    const elapsed = getElapsed(expression.right, expression.left, context);
+    if (elapsed !== undefined) return withNumber(createRowReader(read), elapsed);
   }
   if ('left' in expression) {
     const left = compile(expression.left);
@@ -70,24 +77,26 @@ export function compileNumberBlocks(expression: ClientDataExpression, context: N
       // A number for all rows stays where it is.
       const isLiteral = expression.right.op === 'literal';
       if (isLiteral) right(0, BLOCK_ROWS, values);
-      return (start, count, out) => {
+      const kernelStep = BINARY_STEPS.find((name) => name === expression.op);
+      return withNumber((start, count, out) => {
         left(start, count, out);
         if (!isLiteral) right(start, count, values);
         step(count, out, values);
-      };
+      }, kernelStep && left.number && right.number && { numbers: [left.number, right.number], op: kernelStep });
     }
   }
   if (expression.op === 'coalesce') {
     const args = expression.args.map(compile);
     if (args.every((arg) => arg !== null)) {
       const values = new Float64Array(BLOCK_ROWS);
-      return (start, count, out) => {
+      const numbers = args.map((arg) => arg.number);
+      return withNumber((start, count, out) => {
         args[0]!(start, count, out);
         for (const arg of args.slice(1)) {
           arg(start, count, values);
           for (let index = 0; index < count; index += 1) if (out[index]! - out[index]! !== 0) out[index] = values[index]!;
         }
-      };
+      }, numbers.reduce((first, second) => first && second && { numbers: [first, second], op: 'coalesce' }));
     }
   }
   if (expression.op === 'case') {
@@ -96,7 +105,9 @@ export function compileNumberBlocks(expression: ClientDataExpression, context: N
     if (fallback !== null && branches.every(({ value }) => value !== null)) {
       const values = new Float64Array(BLOCK_ROWS);
       const words = new Uint32Array(BLOCK_WORDS);
-      return (start, count, out) => {
+      const picked = branches.reduceRight<NumberKernel | undefined>((otherwise, { test, value }) =>
+        otherwise && test.kernel && value!.number && { number: value!.number, op: 'pick', otherwise, rows: test.kernel }, fallback.number);
+      return withNumber((start, count, out) => {
         fallback(start, count, out);
         // The first branch that matches wins, so it writes last.
         for (let branch = branches.length - 1; branch >= 0; branch -= 1) {
@@ -107,10 +118,19 @@ export function compileNumberBlocks(expression: ClientDataExpression, context: N
             if ((words[index >>> 5]! >>> (index & 31) & 1) !== 0) out[index] = values[index]!;
           }
         }
-      };
+      }, picked);
     }
   }
   return createRowReader(read);
+}
+
+/** The time between two columns, or undefined when no kernel can tell it. */
+export function getElapsed(from: ClientDataExpression, to: ClientDataExpression, { cache, fields }: Pick<NumberBlockContext, 'cache' | 'fields'>): NumberKernel | undefined {
+  const [first, second] = [from, to].map((part): KernelTimes & Partial<ExactTimes> | undefined => {
+    const field = part.op === 'field' ? fields[part.field] : undefined;
+    return field && (getKernelTimes(field) ?? getExactTimes(field, cache));
+  });
+  return first && second && [first, second].reduce(pickTimed, { op: 'elapsed', times: [first, second] });
 }
 
 /** The same with one mark for missing values, for comparisons with them. */

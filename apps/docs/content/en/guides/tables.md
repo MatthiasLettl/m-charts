@@ -1,11 +1,11 @@
 ---
 title: Tables
-description: Scroll, sort, select and zoom up to 25 million rows, with the gestures and links of the charts.
+description: Scroll, sort, select and zoom hundreds of millions of rows, with the gestures and links of the charts.
 ---
 
 `createTablePlot` shows rows and columns with the values of the other charts. It has
-their data format, gestures, commands and events, and stays fluid with 25 million
-rows. Zoom out until all rows fit, and the text turns into bars and colors.
+their data format, gestures, commands and events, and stays fluid with hundreds of
+millions of rows. Zoom out until all rows fit, and the text turns into bars and colors.
 
 ::example{name="table"}
 
@@ -143,8 +143,11 @@ plot.on('sortchange', ({ sort }) => save(sort));
 ```
 
 Missing values always come last, and rows with the same value keep their order.
-Sorting runs in small steps, so the page stays usable. Until the new order is
-ready, the table shows the old one. The option `sort` sets the first order. To
+The first rows of the new order show at once, also with 100 million rows, since the
+table only looks for the rows in view, and for others once you scroll to them. All rows are
+sorted first if a column is no typed array or has more than 4,096 categories, or if the page
+does not allow WebAssembly. That runs in small steps. Until the new order is ready, the table
+shows the old one, and `isOrdering` in `getStateSnapshot()` is `true`. The option `sort` sets the first order. To
 reset the view in that time, use `commands.fitRows()`. A `viewport` in `update`
 that repeats the last reported view counts as passed back and changes nothing.
 
@@ -358,7 +361,14 @@ and has larger targets for fingers.
 
 - The table only touches the rows in view, so the number of rows does not matter
   while you scroll.
-- Sorting uses a radix sort over the typed arrays. It works in steps of 8 ms.
+- After a sort, the table looks at a sample of the rows to estimate which values are in view, and
+  finds their rows in one pass. The idea comes from
+  [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). A list of all
+  rows in their order only follows for the overview, or when you look at many places. A radix sort makes it in the
+  background. Above about 500 million rows, it would not fit into the memory of a browser, so the table goes on
+  looking for the rows in view.
+- A selection is one bit per row. It only becomes a list when you read `sourceIndices`. The marks next to the
+  scrollbar come from counts, also in a sorted table.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
 

@@ -1,6 +1,12 @@
 import { COVERAGE_CULL_WGSL } from '../../plot-engine-webgpu/core/coverage.js';
+import { HIDDEN_SUM, OPAQUE_SUM, STRIP_CELLS } from '../../m-scatter/core/markCuts.js';
 import { ROTATION_STEPS } from '../../m-scatter/core/pointStyles.js';
 import { FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE } from './decodeStyles.js';
+
+/** Rows of a workgroup that adds up points. */
+export const DENSITY_BLOCK_ROWS = 2_048;
+/** Steps of a color times its opacity. Products of bytes stay as they are. */
+export const DENSITY_STEPS = 255 * 255;
 
 /** Reads the styles of `ScatterPointStyles`. */
 const STYLE_WGSL = /* wgsl */ `
@@ -35,6 +41,21 @@ fn unpackForm(form: u32) -> Form {
 }
 `;
 
+/**
+ * Styles that follow from a code or a number of the row. A buffer with codes
+ * starts with a header, see `createPaletteHeader` in `pointStyles.ts`.
+ */
+const createLookupWgsl = (buffer: string, name: string) => /* wgsl */ `
+fn lookUp${name}(row: u32) -> u32 {
+  let isWide = ${buffer}[1];
+  let shift = 2u - isWide;
+  let word = ${buffer}[${buffer}[0] + (row >> shift)];
+  let code = word >> ((row & ((1u << shift) - 1u)) * (8u << isWide));
+  return ${buffer}[2u + (code & select(0xffu, 0xffffu, isWide == 1u))];
+}
+
+`;
+
 export const FAST_SCATTER_WEBGPU_SHADER = /* wgsl */ `
 struct RenderUniforms {
   ranges: vec4f,
@@ -50,6 +71,18 @@ struct RenderUniforms {
   tint: vec4f,
   // How to read styles, the form of points without own forms, and how to read x.
   style: vec4u,
+  colorRamp: Ramp,
+  sizeRamp: Ramp,
+};
+
+// Turns a number of the row into a color or a size.
+struct Ramp {
+  // Where it starts in two parts, a factor, and whether positions end at 0 and 1.
+  place: vec4f,
+  // The first and the last color, or the first, last, smallest and largest size.
+  ends: vec4u,
+  // The color or form of rows without a value.
+  base: vec4u,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: RenderUniforms;
@@ -62,16 +95,33 @@ struct RenderUniforms {
 @group(0) @binding(7) var<storage, read> visibleMembership: array<u32>;
 ${STYLE_WGSL}
 const IS_INDEXED = 8u;
+const HAS_COLOR_CODES = 16u;
+const HAS_COLOR_RAMP = 32u;
+const HAS_FORM_CODES = 64u;
+const HAS_FORM_RAMP = 128u;
+${createLookupWgsl('colors', 'Color')}
+${createLookupWgsl('forms', 'Form')}
+fn isFinite(word: u32) -> bool {
+  return (word & 0x7f800000u) != 0x7f800000u;
+}
 
-struct VertexOutput {
-  @builtin(position) position: vec4f,
-  @location(0) color: vec4f,
-  @location(1) local: vec2f,
-  @location(2) @interpolate(flat) shape: u32,
-};
+fn getRampPosition(word: u32, place: vec4f) -> f32 {
+  let position = (bitcast<f32>(word) - place.x - place.y) * place.z;
+  return select(position, clamp(position, 0.0, 1.0), place.w != 0.0);
+}
+
+// A pipeline that goes through many rows sets these, so that it does not ask how to read each of them.
+override STYLE_FLAGS: u32 = ANY;
+override X_MODE: u32 = ANY;
+override Y_MODE: u32 = ANY;
+const ANY = 0xffffffffu;
+
+fn getStyleFlags() -> u32 {
+  return select(STYLE_FLAGS, uniforms.style.x, STYLE_FLAGS == ANY);
+}
 
 fn getColor(pointIndex: u32) -> vec4f {
-  let flags = uniforms.style.x;
+  let flags = getStyleFlags();
   if ((flags & IS_INDEXED) != 0u) {
     return vec4f(
       f32(35u + (pointIndex * 17u) % 190u) / 255.0,
@@ -80,23 +130,46 @@ fn getColor(pointIndex: u32) -> vec4f {
       235.0 / 255.0 * (0.36 + f32(pointIndex % 5u) * 0.13),
     );
   }
+  if ((flags & HAS_COLOR_CODES) != 0u) { return unpack4x8unorm(lookUpColor(pointIndex)) * uniforms.tint; }
+  if ((flags & HAS_COLOR_RAMP) != 0u) {
+    let ramp = uniforms.colorRamp;
+    let word = colors[pointIndex];
+    if (!isFinite(word)) { return unpack4x8unorm(ramp.base.x) * uniforms.tint; }
+    let first = unpack4x8unorm(ramp.ends.x) * 255.0;
+    let last = unpack4x8unorm(ramp.ends.y) * 255.0;
+    let color = floor(first + (last - first) * getRampPosition(word, ramp.place) + 0.5);
+    return clamp(color, vec4f(0.0), vec4f(255.0)) / 255.0 * uniforms.tint;
+  }
   if ((flags & HAS_COLORS) == 0u) { return uniforms.tint; }
   if ((flags & IS_COMPACT) != 0u) { return unpackCompactColor(colors[pointIndex]); }
   return unpack4x8unorm(colors[pointIndex]) * uniforms.tint;
 }
 
 fn getForm(pointIndex: u32) -> Form {
-  let flags = uniforms.style.x;
+  let flags = getStyleFlags();
   if ((flags & IS_INDEXED) != 0u) {
     return Form(pointIndex % 5u, f32(pointIndex % 360u) / 360.0 * TURN, 2.0 + f32(pointIndex % 7u) * 0.5);
   }
   if ((flags & IS_COMPACT) != 0u) { return unpackCompactForm(colors[pointIndex]); }
   if ((flags & HAS_FORMS) != 0u) { return unpackForm(forms[pointIndex]); }
+  if ((flags & HAS_FORM_CODES) != 0u) { return unpackForm(lookUpForm(pointIndex)); }
+  if ((flags & HAS_FORM_RAMP) != 0u) {
+    let ramp = uniforms.sizeRamp;
+    let word = forms[pointIndex];
+    var form = unpackForm(ramp.base.x);
+    if (isFinite(word)) {
+      let ends = bitcast<vec4f>(ramp.ends);
+      let size = clamp(mix(ends.x, ends.y, getRampPosition(word, ramp.place)), ends.z, ends.w);
+      // As precise as in packForm, so that marks look the same.
+      form.size = bitcast<f32>((bitcast<u32>(size) + 0x1000u) & 0xffffe000u);
+    }
+    return form;
+  }
   return unpackForm(uniforms.style.y);
 }
 
 fn readY(pointIndex: u32) -> f32 {
-  let yStorageMode = (uniforms.flags.z >> 28u) & 0x3u;
+  let yStorageMode = select(Y_MODE, (uniforms.flags.z >> 28u) & 0x3u, Y_MODE == ANY);
   if (yStorageMode == 1u) {
     let packed = yValues[pointIndex >> 2u];
     return f32((packed >> ((pointIndex & 3u) * 8u)) & 0xffu);
@@ -109,7 +182,7 @@ fn readY(pointIndex: u32) -> f32 {
 }
 
 fn readX(pointIndex: u32) -> f32 {
-  let mode = uniforms.style.z;
+  let mode = select(X_MODE, uniforms.style.z, X_MODE == ANY);
   if (mode == 0u) {
     return bitcast<f32>(xValues[pointIndex]);
   }
@@ -178,12 +251,7 @@ fn getRadiusPx(size: f32, selectedPass: bool) -> f32 {
   return max(size * uniforms.plotAndScales.w * boost * uniforms.plotAndScales.z + outline, 1.0);
 }
 
-fn resolvePoint(instanceIndex: u32, readSelection: bool) -> ResolvedPoint {
-  let indexedPass = (uniforms.flags.z & 0x40000000u) != 0u;
-  var pointIndex = uniforms.flags.x + instanceIndex;
-  if (indexedPass) {
-    pointIndex = rows[pointIndex];
-  }
+fn resolvePoint(pointIndex: u32, readSelection: bool) -> ResolvedPoint {
   let color = getColor(pointIndex);
   let form = getForm(pointIndex);
   let position = getPosition(pointIndex);
@@ -200,119 +268,86 @@ fn resolvePoint(instanceIndex: u32, readSelection: bool) -> ResolvedPoint {
   return point;
 }
 
-@vertex
-fn pointVertex(
-  @builtin(vertex_index) vertexIndex: u32,
-  @builtin(instance_index) instanceIndex: u32,
-) -> VertexOutput {
-  let selectedPass = (uniforms.flags.z & 0x80000000u) != 0u;
-  let point = resolvePoint(instanceIndex, selectedPass);
-  let normalizedX = point.normalized.x;
-  let normalizedY = point.normalized.y;
-  let canvasSize = max(uniforms.canvasAndOrigin.xy, vec2f(1.0));
-  let plotSize = uniforms.plotAndScales.xy;
-  let sizePx = getRadiusPx(point.size, selectedPass);
-
-  let corners = array<vec2f, 4>(
-    vec2f(-1.0, -1.0),
-    vec2f( 1.0, -1.0),
-    vec2f(-1.0,  1.0),
-    vec2f( 1.0,  1.0),
-  );
-  let corner = corners[vertexIndex];
-  let c = point.rotationVector.x;
-  let s = point.rotationVector.y;
-  let rotatedCorner = vec2f(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
-  let centerPx = getCenterPx(point.normalized);
-  // Glyphs are defined with +y up, as in WebGL2 clip space; pixel rows grow downward.
-  let positionPx = centerPx + vec2f(rotatedCorner.x, -rotatedCorner.y) * sizePx;
-  let clip = vec2f(
-    positionPx.x / canvasSize.x * 2.0 - 1.0,
-    1.0 - positionPx.y / canvasSize.y * 2.0,
-  );
-  let normalizedPadding = vec2f(
-    sizePx / max(plotSize.x, 1.0),
-    sizePx / max(plotSize.y, 1.0),
-  );
-  let culled =
-    !point.visible || (selectedPass && !point.selected) ||
-    normalizedX < -normalizedPadding.x || normalizedX > 1.0 + normalizedPadding.x ||
-    normalizedY < -normalizedPadding.y || normalizedY > 1.0 + normalizedPadding.y;
-
-  let sourceAlpha = clamp(
-    point.color.a * uniforms.alpha.x * uniforms.alpha.z,
-    0.0,
-    1.0,
-  );
-  var output: VertexOutput;
-  output.position = select(vec4f(clip, 0.0, 1.0), vec4f(2.0, 2.0, 0.0, 1.0), culled);
-  output.color = select(
-    vec4f(point.color.rgb, sourceAlpha),
-    uniforms.selectedColor,
-    selectedPass,
-  );
-  output.local = corner;
-  output.shape = point.shape;
-  return output;
-}
-
-@fragment
-fn pointFragment(input: VertexOutput) -> @location(0) vec4f {
-  var visible = true;
-  if (input.shape == 0u) {
-    visible = dot(input.local, input.local) <= 1.0;
-  } else if (input.shape == 2u) {
-    visible = input.local.y >= -1.0 && input.local.y <= 1.0 - abs(input.local.x) * 2.0;
-  } else if (input.shape == 3u) {
-    let headLocal = vec2f(input.local.x, input.local.y - 0.22);
-    let head = dot(headLocal, headLocal) <= 0.3844;
-    let point = input.local.y >= -1.0 && input.local.y <= -0.18 &&
-      abs(input.local.x) <= (input.local.y + 1.0) * 0.39;
-    visible = head || point;
-  } else if (input.shape == 4u) {
-    let shaft = input.local.y >= -1.0 && input.local.y <= 0.2 && abs(input.local.x) <= 0.28;
-    let head = input.local.y >= 0.0 && input.local.y <= 1.0 &&
-      abs(input.local.x) <= (1.0 - input.local.y) * 0.82;
-    visible = shaft || head;
-  }
-  if (!visible || input.color.a <= 0.0) {
-    discard;
-  }
-  return input.color;
-}
-
-struct DensityVertexOutput {
+struct MarkOutput {
   @builtin(position) position: vec4f,
   @location(0) @interpolate(flat) color: vec4f,
-  @location(1) @interpolate(flat) selected: f32,
+  // Center and radius in pixels of the target.
+  @location(1) @interpolate(flat) mark: vec3f,
+  @location(2) @interpolate(flat) turn: vec2f,
+  @location(3) @interpolate(flat) shape: u32,
 };
 
-// One texel per point. The caller adds them up.
-@vertex
-fn densityVertex(@builtin(vertex_index) vertexIndex: u32) -> DensityVertexOutput {
-  let point = resolvePoint(vertexIndex, (uniforms.flags.z & 0x08000000u) != 0u);
-  let centerPx = getCenterPx(point.normalized);
-  let clip = centerPx / max(uniforms.canvasAndOrigin.xy, vec2f(1.0)) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
-  let inside = point.visible &&
-    all(point.normalized >= vec2f(0.0)) && all(point.normalized <= vec2f(1.0));
-  var output: DensityVertexOutput;
-  output.position = select(vec4f(2.0, 2.0, 0.0, 1.0), vec4f(clip, 0.0, 1.0), inside);
-  output.color = point.color;
-  output.selected = select(0.0, 1.0, point.selected);
-  return output;
+struct Mark {
+  center: vec2f,
+  color: vec4f,
+  isHidden: bool,
+  radius: f32,
+  // How far it reaches from its center.
+  reach: f32,
+  shape: u32,
+  turn: vec2f,
+};
+
+const OUTSIDE = vec4f(2.0, 2.0, 0.0, 1.0);
+
+fn getMark(pointIndex: u32, selectedPass: bool) -> Mark {
+  let point = resolvePoint(pointIndex, selectedPass);
+  let radius = getRadiusPx(point.size, selectedPass);
+  let padding = vec2f(radius) / max(uniforms.plotAndScales.xy, vec2f(1.0));
+  let alpha = clamp(point.color.a * uniforms.alpha.x * uniforms.alpha.z, 0.0, 1.0);
+  let color = select(vec4f(point.color.rgb, alpha), uniforms.selectedColor, selectedPass);
+  let isHidden = !point.visible || (selectedPass && !point.selected) || color.a <= 0.0 ||
+    any(point.normalized < -padding) || any(point.normalized > 1.0 + padding);
+  // A circle looks the same with every rotation.
+  let isTurned = point.shape != 0u && point.rotationVector.x != 1.0;
+  return Mark(
+    getCenterPx(point.normalized), color, isHidden, radius, select(radius, radius * 1.4143, isTurned), point.shape,
+    select(vec2f(1.0, 0.0), point.rotationVector, isTurned),
+  );
 }
 
-struct DensityFragmentOutput {
-  @location(0) color: vec4f,
-  @location(1) selected: f32,
-};
+fn toClip(place: vec2f, size: vec2f) -> vec4f {
+  return vec4f(place.x / size.x * 2.0 - 1.0, 1.0 - place.y / size.y * 2.0, 0.0, 1.0);
+}
+
+@vertex
+fn pointVertex(@builtin(vertex_index) vertexIndex: u32, @builtin(instance_index) instanceIndex: u32) -> MarkOutput {
+  var pointIndex = uniforms.flags.x + instanceIndex;
+  if ((uniforms.flags.z & 0x40000000u) != 0u) { pointIndex = rows[pointIndex]; }
+  let mark = getMark(pointIndex, (uniforms.flags.z & 0x80000000u) != 0u);
+  // GPUs round corners to a part of a pixel. A little more room keeps all pixels of the mark.
+  let corner = (vec2f(f32(vertexIndex & 1u), f32(vertexIndex >> 1u)) * 2.0 - 1.0) * (mark.radius + 0.01);
+  let turned = vec2f(dot(corner, vec2f(mark.turn.x, -mark.turn.y)), dot(corner, mark.turn.yx));
+  // Marks are defined with +y up, as in WebGL2 clip space; pixel rows grow downward.
+  let position = toClip(mark.center + vec2f(turned.x, -turned.y), max(uniforms.canvasAndOrigin.xy, vec2f(1.0)));
+  return MarkOutput(select(position, OUTSIDE, mark.isHidden), mark.color, vec3f(mark.center, mark.radius), mark.turn, mark.shape);
+}
+
+// A bit for each part of the shape around this place. Every part is convex.
+fn getParts(shape: u32, local: vec2f) -> u32 {
+  let side = abs(local);
+  if (shape == 0u) { return select(0u, 1u, dot(local, local) <= 1.0); }
+  if (shape == 3u) {
+    let head = vec2f(local.x, local.y - 0.22);
+    return select(0u, 1u, dot(head, head) <= 0.3844) |
+      select(0u, 2u, local.y >= -1.0 && local.y <= -0.18 && side.x <= (local.y + 1.0) * 0.39);
+  }
+  if (shape == 4u) {
+    return select(0u, 1u, local.y >= -1.0 && local.y <= 0.2 && side.x <= 0.28) |
+      select(0u, 2u, local.y >= 0.0 && local.y <= 1.0 && side.x <= (1.0 - local.y) * 0.82);
+  }
+  return select(0u, 1u, all(side <= vec2f(1.0)) && (shape != 2u || local.y <= 1.0 - side.x * 2.0));
+}
+
+fn getPartsAt(input: MarkOutput, place: vec2f) -> u32 {
+  let offset = vec2f(place.x - input.mark.x, input.mark.y - place.y) / input.mark.z;
+  return getParts(input.shape, vec2f(dot(offset, input.turn), dot(offset, vec2f(-input.turn.y, input.turn.x))));
+}
 
 @fragment
-fn densityFragment(input: DensityVertexOutput) -> DensityFragmentOutput {
-  var output: DensityFragmentOutput;
-  output.color = vec4f(input.color.rgb * input.color.a, input.color.a);
-  output.selected = input.selected;
-  return output;
+fn pointFragment(input: MarkOutput) -> @location(0) vec4f {
+  if (getPartsAt(input, input.position.xy) == 0u) { discard; }
+  return input.color;
 }
 
 struct BackgroundOutput {
@@ -339,19 +374,190 @@ fn backgroundFragment() -> @location(0) vec4f {
 
 /** Finds the points that later points do not cover. */
 export const FAST_SCATTER_WEBGPU_CULL_SHADER = `${FAST_SCATTER_WEBGPU_SHADER}${COVERAGE_CULL_WGSL}
+fn getMarkedRows(word: u32) -> u32 {
+  let marked = visibleMembership[word];
+  // Without a selection its buffer has one word.
+  if ((uniforms.flags.z & 0x80000000u) == 0u) { return marked; }
+  return marked & selectedMembership[word];
+}
+
+fn getRoughCenter(pointIndex: u32) -> vec2f {
+  let ranges = uniforms.ranges;
+  let scale = uniforms.plotAndScales.xy / max(ranges.yw - ranges.xz, vec2f(1e-30));
+  let place = (vec2f(readX(pointIndex), readY(pointIndex)) - ranges.xz) * scale;
+  return uniforms.canvasAndOrigin.zw + vec2f(place.x, uniforms.plotAndScales.y - place.y);
+}
+
 fn isVisibleMark(pointIndex: u32) -> bool {
-  if (!isMarked(visibleMembership[pointIndex >> 5u], pointIndex)) { return false; }
-  let selectedPass = (uniforms.flags.z & 0x80000000u) != 0u;
-  if (selectedPass && !isMarked(selectedMembership[pointIndex >> 5u], pointIndex)) { return false; }
   let position = getPosition(pointIndex);
   if (!hasPosition(position)) { return false; }
   let form = getForm(pointIndex);
-  let radius = getRadiusPx(form.size, selectedPass);
+  let radius = getRadiusPx(form.size, (uniforms.flags.z & 0x80000000u) != 0u);
   let padding = vec2f(radius) / max(uniforms.plotAndScales.xy, vec2f(1.0));
   if (any(position < -padding) || any(position > 1.0 + padding)) { return false; }
   // A circle looks the same with every rotation, the corners of other marks can stick out.
   let isTurned = form.shape != 0u && form.angle != 0.0;
   return !isCovered(getCenterPx(position), select(radius, radius * 1.4143, isTurned));
+}
+`;
+
+/** The image, the table and the marks of `markCuts.ts`. Pixels count from the top left corner of the target. */
+export const FAST_SCATTER_WEBGPU_CUT_SHADER = `${FAST_SCATTER_WEBGPU_SHADER}
+struct Cuts {
+  // How far to the left of a cell marks begin that hide it, in pixels.
+  rungs: vec4f,
+  // Columns and rows of the image.
+  cells: vec2u,
+  // The table begins so many cells before the image.
+  margin: u32,
+  bands: u32,
+  cellPx: f32,
+  // How far marks begin from their center.
+  beginning: f32,
+  firstRow: u32,
+  step: u32,
+};
+@group(1) @binding(0) var<uniform> cuts: Cuts;
+@group(1) @binding(1) var table: texture_2d<u32>;
+
+@vertex
+fn sampleVertex(@builtin(vertex_index) corner: u32, @builtin(instance_index) index: u32) -> MarkOutput {
+  let mark = getMark(cuts.firstRow + index * cuts.step, false);
+  // The right part of a mark is on no rung.
+  let low = mark.center - mark.reach;
+  let high = vec2f(min(mark.center.x + mark.reach, mark.center.x - cuts.beginning + cuts.rungs.w), mark.center.y + mark.reach);
+  let place = mix(low, high, vec2f(f32(corner & 1u), f32(corner >> 1u)));
+  let isHidden = mark.isHidden || mark.color.a < 0.02 || high.x <= low.x;
+  return MarkOutput(
+    select(toClip(place, vec2f(cuts.cells) * cuts.cellPx), OUTSIDE, isHidden),
+    vec4f(select(-log(max(1e-6, 1.0 - mark.color.a)), ${OPAQUE_SUM.toFixed(1)}, mark.color.a > 0.998)),
+    vec3f(mark.center, mark.radius), mark.turn, mark.shape,
+  );
+}
+
+@fragment
+fn sampleFragment(input: MarkOutput) -> @location(0) vec4f {
+  // The outer pixels of the cell, which are in the mark with all others if they are in the same part.
+  let middle = input.position.xy * cuts.cellPx;
+  let far = (cuts.cellPx - 1.0) * 0.5 + 0.01;
+  let parts = getPartsAt(input, middle + vec2f(-far, -far)) & getPartsAt(input, middle + vec2f(far, -far)) &
+    getPartsAt(input, middle + vec2f(-far, far)) & getPartsAt(input, middle + vec2f(far, far));
+  if (parts == 0u) { discard; }
+  let distance = middle.x - input.mark.x + cuts.cellPx * 0.5 + cuts.beginning;
+  return select(vec4f(0.0), input.color, vec4f(distance) <= cuts.rungs);
+}
+
+@vertex
+fn bandVertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) index: u32) -> MarkOutput {
+  let mark = getMark(cuts.firstRow + index * cuts.step, false);
+  var output = MarkOutput(OUTSIDE, mark.color, vec3f(mark.center, mark.radius), mark.turn, mark.shape);
+  if (mark.isHidden) { return output; }
+  // Two more vertices lead from each band to the next one.
+  let isNext = vertex % 6u == 5u;
+  let band = vertex / 6u + select(0u, 1u, isNext);
+  let corner = select(min(vertex % 6u, 3u), 0u, isNext);
+  let tall = 2.0 * (mark.reach + 1.0) / f32(cuts.bands);
+  let low = mark.center.y - mark.reach - 1.0 + f32(band) * tall;
+  let high = low + tall;
+  // Marks at the same place must not hide each other.
+  let columns = i32(cuts.cells.x + cuts.margin);
+  let column = clamp(i32(floor((mark.center.x - cuts.beginning + 0.01) / cuts.cellPx)) + i32(cuts.margin), 0, columns - 1);
+  let stripPx = cuts.cellPx * ${STRIP_CELLS}.0;
+  let lastStrip = min(i32((cuts.cells.y + ${STRIP_CELLS - 1}u) / ${STRIP_CELLS}u) - 1, i32(floor(high / stripPx)));
+  var end = 0u;
+  for (var strip = max(0, i32(floor(low / stripPx))); strip <= lastStrip; strip += 1) {
+    end = max(end, textureLoad(table, vec2i(column, strip), 0).r);
+  }
+  let away = max(0.0, max(low - mark.center.y, mark.center.y - high));
+  let side = select(mark.reach, sqrt(max(0.0, mark.radius * mark.radius - away * away)), mark.shape == 0u) + 1.0;
+  let right = min(mark.center.x + side, f32(end) * cuts.cellPx);
+  if (end == 0u || right <= mark.center.x - side) { return output; }
+  let place = vec2f(select(right, mark.center.x - side, (corner & 1u) == 0u), select(high, low, corner < 2u));
+  output.position = toClip(place, uniforms.canvasAndOrigin.xy);
+  return output;
+}
+
+@group(2) @binding(0) var image: texture_2d<f32>;
+@group(2) @binding(1) var cells: texture_storage_2d<r32uint, write>;
+
+// For marks that begin in the cell of its column, a texel has the cells of its strip that can show.
+@compute @workgroup_size(8, 8)
+fn findCuts(@builtin(global_invocation_id) place: vec3u) {
+  let size = vec2i(cuts.cells);
+  let margin = i32(cuts.margin);
+  let left = i32(place.x) - margin;
+  let first = i32(place.y) * ${STRIP_CELLS};
+  if (left >= size.x || first >= size.y) { return; }
+  // What is left of the beginning always shows.
+  var end = clamp(left, 0, size.x);
+  let rungs = cuts.rungs / cuts.cellPx;
+  for (var column = min(size.x - 1, left + margin); column >= max(left, 0) && end <= column; column -= 1) {
+    let distance = f32(column - left);
+    for (var row = first; row < min(first + ${STRIP_CELLS}, size.y); row += 1) {
+      let isHiding = textureLoad(image, vec2i(column, row), 0) >= vec4f(${HIDDEN_SUM.toFixed(6)});
+      let reach = select(select(select(select(1e9, rungs.w, isHiding.w), rungs.z, isHiding.z), rungs.y, isHiding.y), rungs.x, isHiding.x);
+      if (distance <= reach) { end = max(end, column + 1); }
+    }
+  }
+  textureStore(cells, place.xy, vec4u(u32(end)));
+}
+`;
+
+/**
+ * Adds up the points in each pixel of the counts. Going through the rows in a compute
+ * shader is many times faster than drawing and blending a point for each of them, see
+ * Schütz et al., "Rendering Point Clouds with Compute Shaders and Vertex Order
+ * Optimization", 2021, https://arxiv.org/abs/2104.07526.
+ */
+export const FAST_SCATTER_WEBGPU_DENSITY_SHADER = `${FAST_SCATTER_WEBGPU_SHADER}
+struct Counts {
+  // The pixels of this plot: the first ones and those after the last ones.
+  area: vec4u,
+  size: vec2u,
+  firstRow: u32,
+  rowCount: u32,
+  // The buffer begins with this line of pixels.
+  firstLine: u32,
+};
+@group(1) @binding(0) var<uniform> counts: Counts;
+// For each pixel, the selected points, and then either all points or the sums of their
+// color and opacity: four low halves of 32 bits, and four high ones of 16 bits.
+@group(1) @binding(1) var<storage, read_write> sums: array<atomic<u32>>;
+
+override HAS_COLORS_OF_ROWS: bool = false;
+
+fn addTo(index: u32, value: u32, high: u32, shift: u32) {
+  let before = atomicAdd(&sums[index], value);
+  if (before + value < before) { atomicAdd(&sums[high], 1u << shift); }
+}
+
+@compute @workgroup_size(256)
+fn countPoints(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) local: u32) {
+  let start = block.x * ${DENSITY_BLOCK_ROWS}u + local * ${DENSITY_BLOCK_ROWS / 256}u;
+  for (var index = start; index < min(start + ${DENSITY_BLOCK_ROWS / 256}u, counts.rowCount); index += 1u) {
+    let row = counts.firstRow + index;
+    if (!isMarked(visibleMembership[row >> 5u], row)) { continue; }
+    let position = getPosition(row);
+    if (!(all(position >= vec2f(0.0)) && all(position <= vec2f(1.0)))) { continue; }
+    let place = getCenterPx(position) / max(uniforms.canvasAndOrigin.xy, vec2f(1.0)) * vec2f(counts.size);
+    // Like points that are drawn with WebGL2: at multiples of 1/256 pixel, and on an edge in the pixel before it.
+    let last = ceil(floor(place * 256.0 + 0.5) / 256.0) - 1.0;
+    if (any(last < vec2f(0.0))) { continue; }
+    let pixel = vec2u(last);
+    if (any(pixel < counts.area.xy) || any(pixel >= counts.area.zw)) { continue; }
+    let first = ((pixel.y - counts.firstLine) * counts.size.x + pixel.x) * select(2u, 7u, HAS_COLORS_OF_ROWS);
+    if ((uniforms.flags.z & 0x08000000u) != 0u && isMarked(selectedMembership[row >> 5u], row)) { atomicAdd(&sums[first], 1u); }
+    if (!HAS_COLORS_OF_ROWS) {
+      atomicAdd(&sums[first + 1u], 1u);
+      continue;
+    }
+    let color = getColor(row);
+    let parts = vec4u(clamp(vec4f(color.rgb * color.a, color.a), vec4f(0.0), vec4f(1.0)) * ${DENSITY_STEPS}.0 + 0.5);
+    addTo(first + 1u, parts.r, first + 5u, 0u);
+    addTo(first + 2u, parts.g, first + 5u, 16u);
+    addTo(first + 3u, parts.b, first + 6u, 0u);
+    addTo(first + 4u, parts.a, first + 6u, 16u);
+  }
 }
 `;
 

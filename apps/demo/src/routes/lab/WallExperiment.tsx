@@ -2,8 +2,8 @@ import { Pause, Play, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
-import { loadLabRows } from '../../data/lab/loadLabRows.ts';
-import type { RideColumn } from '../../data/lab/rides.ts';
+import { type RideColumn, wallRideMaker } from '../../data/lab/rides.ts';
+import { loadRows } from '../../data/loadRows.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
@@ -24,7 +24,7 @@ const COLUMN_NAMES = {
   pickupX: 'Where rides start', pickupY: 'Where rides start', price: 'Price per km', speed: 'Speed', tip: 'Tip', wait: 'Waiting time',
 } as const satisfies Record<RideColumn, LabText>;
 const ZONES = ['City', 'Suburbs', 'Airport'] as const satisfies readonly LabText[];
-const ROWS = { large: 1_000_000, medium: 300_000, small: 100_000 } as const;
+const ROWS = { large: 10_000_000, medium: 1_000_000, small: 100_000 } as const;
 type Rows = keyof typeof ROWS;
 
 interface WallRun extends LabRun, Omit<Wall, 'dispose'> {}
@@ -63,12 +63,12 @@ function WallStage({ fallbackReason, onRefused, renderer }: Found & {
   // Each WebGL2 chart needs a context of its own, and browsers only keep 8 to 16. With WebGPU all charts share one device.
   const counts = renderer === 'webgl2' ? (isSmall ? ['6'] : ['6', '12']) : isSmall ? ['6', '12', '24'] : ['12', '24', '48'];
   const [count, setCount] = useLabParam('charts', counts, renderer === 'webgl2' ? counts.at(-1)! : counts[1]!);
-  const [rows, setRows] = useLabParam<Rows>('rides', isSmall ? ['small', 'medium'] : ['small', 'medium', 'large'], 'small');
+  const [rows, setRows] = useLabParam<Rows>('rides', isSmall ? ['small', 'medium'] : ['small', 'medium', 'large'], isSmall ? 'small' : 'medium');
   const rowCount = ROWS[rows];
   const tiles = useMemo(() => getTiles(Number(count)), [count]);
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<WallRun> => {
-    const rides = await loadLabRows({ count: rowCount, kind: 'rides' }, signal);
+    const rides = await loadRows(wallRideMaker, { rows: rowCount }, signal);
     const hosts = new Map([...host.querySelectorAll<HTMLElement>('[data-tile]')].map((element) => [element.dataset.tile!, element]));
     const wall = await createWall(hosts, tiles, rides, { fail, meter, onProgress, renderer, signal, themeMode }).catch((error: unknown) => {
       if (!signal.aborted && !isMemoryError(error)) onRefused?.();
@@ -223,7 +223,7 @@ function DayControl({ isPlaying, onPlay, run }: { isPlaying: boolean; onPlay: (i
   const isStillRef = useRef(false);
   useEffect(() => { isStillRef.current = !isPlaying && from !== null; }, [from, isPlaying]);
   useEffect(() => { if (run !== null && isStillRef.current) show(placeRef.current); }, [run, show]);
-  useEffect(() => run?.link.on('change', () => { if (run.link.getSelection('day') === null) setFrom(null); }), [run]);
+  useEffect(() => run?.link.on('change', () => { if (!run.link.hasSelection('day')) setFrom(null); }), [run]);
   const clock = (hour: number) => `${String(Math.floor(hour) % DAY_HOURS).padStart(2, '0')}:${String(Math.floor(hour % 1 * 60)).padStart(2, '0')}`;
   const value = from === null ? t('all day') : t('{$from} to {$to}', { from: clock(from), to: clock(from + WINDOW_HOURS) });
   return (

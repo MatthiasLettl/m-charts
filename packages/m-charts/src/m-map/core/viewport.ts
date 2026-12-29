@@ -2,12 +2,20 @@ import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewp
 import {
   clampLatitude, EARTH_CIRCUMFERENCE_METERS, isPosition, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
 } from './mercator.js';
-import { getRayPeaks, getStrokeEnd } from './strokeTrace.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
+import { createRowRunner, MIN_KERNEL_ROWS, type KernelNumbers, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { observedRange } from '../../xy-plot/core/transforms.js';
+import { canUseKernels, isTyped } from './mapKernels.js';
+import { readRows } from './positions.js';
+import { hasPosition, pickInGroup } from './spatialOrder.js';
+import { findRayEnds, getRayPeaks, hasCurvedRays, RAY_ROWS } from './strokeTrace.js';
 import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
 export const DEFAULT_MIN_ZOOM = 0;
 export const DEFAULT_MAX_ZOOM = 22;
 const DEGREES = Math.PI / 180;
+/** Rows of a large table that find most of its area. */
+const SAMPLE_ROWS = 2 ** 16;
 
 export interface MapSize {
   readonly height: number;
@@ -16,6 +24,83 @@ export interface MapSize {
 
 export function isMapBounds(viewport: MapBounds | MapViewport): viewport is MapBounds {
   return 'x' in viewport && 'y' in viewport;
+}
+
+type NumberRange = MapBounds['x'];
+
+/** The rows of a layer whose places are all in columns. */
+interface PlacedRows {
+  readonly heights: readonly { readonly mask: Uint32Array | undefined; readonly values: ArrayLike<number> }[];
+  readonly mask: Uint32Array | undefined;
+  /** A segment has two and is only drawn with both. */
+  readonly places: readonly { readonly x: ArrayLike<number>; readonly y: ArrayLike<number> }[];
+}
+
+interface PlacedRanges {
+  readonly altitude: number;
+  /** Longitude and latitude of each place. */
+  readonly places: readonly { readonly x: NumberRange; readonly y: NumberRange }[];
+}
+
+/** Finds the rows that are drawn. */
+function createPlaceKernel({ mask, places }: PlacedRows): RowKernel | null {
+  const args: RowKernel[] = mask === undefined ? [] : [{ mask, op: 'mask' }];
+  for (const { x, y } of places) {
+    if (!isTyped(x) || !isTyped(y)) return null;
+    args.push({ max: 540, min: -540, op: 'range', values: x }, { max: 90, min: -90, op: 'range', values: y });
+  }
+  return { args, op: 'and' };
+}
+
+/** The smallest and largest places, which is much faster than placing each row. */
+function measurePlaces(rows: PlacedRows): PlacedRanges {
+  const { heights, mask, places } = rows;
+  const count = places[0]!.x.length;
+  const drawn = count < MIN_KERNEL_ROWS || !heights.every(({ values }) => isTyped(values)) ? null : createPlaceKernel(rows);
+  const measure = (columns: readonly ArrayLike<number>[], start: RowKernel) =>
+    createRowRunner(columns.reduce<RowKernel>((arg, values) => ({ arg, op: 'measure', values: values as KernelNumbers }), start))?.run(0, count).ranges;
+  const same = heights.filter((height) => height.mask === mask);
+  const other = heights.filter((height) => height.mask !== mask);
+  const ranges = drawn && measure([...places.flatMap(({ x, y }) => [x, y]), ...same.map(({ values }) => values)], drawn);
+  if (drawn === null || ranges == null) return measureEachPlace(rows);
+  const altitudes = [...ranges.slice(places.length * 2), ...other.flatMap(({ mask: own, values }) =>
+    measure([values], own === undefined ? drawn : { args: [drawn, { mask: own, op: 'mask' }], op: 'and' }) ?? [])];
+  return { altitude: Math.max(0, ...altitudes.map(({ max }) => max)), places: places.map((_, index) => ({ x: ranges[index * 2]!, y: ranges[index * 2 + 1]! })) };
+}
+
+/** The same for a few rows, and in a browser that needs the slower way. */
+function measureEachPlace({ heights, mask, places }: PlacedRows): PlacedRanges {
+  const ranges = places.flatMap(({ x, y }) => [x, y]).map((values) => ({ max: -Infinity, min: Infinity, values }));
+  let altitude = 0;
+  for (let row = 0; row < places[0]!.x.length; row += 1) {
+    if (!hasPosition(mask ?? null, row) || !places.every(({ x, y }) => isPosition(x[row]!, y[row]!))) continue;
+    for (const range of ranges) {
+      const value = range.values[row]!;
+      if (value < range.min) range.min = value;
+      if (value > range.max) range.max = value;
+    }
+    for (const { mask: own, values } of heights) {
+      if (values[row]! > altitude && values[row]! < Infinity && hasPosition(own ?? null, row)) altitude = values[row]!;
+    }
+  }
+  return { altitude, places: places.map((_, index) => ({ x: ranges[index * 2]!, y: ranges[index * 2 + 1]! })) };
+}
+
+/** A mask of the rows with every place. */
+function findDrawn(rows: PlacedRows): Uint32Array {
+  const { mask, places } = rows;
+  const count = places[0]!.x.length;
+  const kernel = createPlaceKernel(rows);
+  const runner = kernel && createRowRunner(kernel);
+  const marks = runner?.createMask(count) ?? new Uint32Array(Math.ceil(count / 32));
+  if (runner !== null) {
+    runner.run(0, count, marks);
+    return marks;
+  }
+  for (let row = 0; row < count; row += 1) {
+    if (hasPosition(mask ?? null, row) && places.every(({ x, y }) => isPosition(x[row]!, y[row]!))) marks[row >>> 5]! |= 1 << (row & 31);
+  }
+  return marks;
 }
 
 /** Longitudes form a circle. The area leaves out the widest empty part of it, so every half degree has limits of its own. */
@@ -35,8 +120,56 @@ class Extent {
     if (wrapped > highs[slot]!) highs[slot] = wrapped;
   }
 
-  /** The same for whole columns, where most longitudes need no other copy of the world. */
-  addRows(x: ArrayLike<number>, y: ArrayLike<number>, mask: Uint32Array | undefined): void {
+  /** The same for whole columns. After a sample few rows of a large table can still change the area. */
+  addRows(rows: PlacedRows, ranges?: PlacedRanges): void {
+    const mask = rows.places.length === 1 ? rows.mask : findDrawn(rows);
+    const size = Math.floor(rows.places[0]!.x.length / SAMPLE_ROWS);
+    const { places } = size >= 2 && rows.places.every(canUseKernels) ? ranges ?? measurePlaces(rows) : { places: [] };
+    rows.places.forEach((place, index) => {
+      if (places[index] === undefined || !this.addSampled({ heights: [], mask, places: [place] }, places[index], size)) this.addAll(place.x, place.y, mask);
+    });
+  }
+
+  /** False when this browser needs the slower way. */
+  private addSampled(rows: PlacedRows, { x: longitudes, y: latitudes }: PlacedRanges['places'][number], size: number): boolean {
+    const { mask, places: [place] } = rows;
+    const { x, y } = place as { readonly x: KernelNumbers; readonly y: KernelNumbers };
+    const isPlace = createPlaceKernel(rows)!;
+    this.minY = Math.min(this.minY, latitudes.min);
+    this.maxY = Math.max(this.maxY, latitudes.max);
+    for (let group = 0; group < SAMPLE_ROWS; group += 1) {
+      const row = group * size + pickInGroup(group, size);
+      if (isPosition(x[row]!, y[row]!) && hasPosition(mask ?? null, row)) this.add(x[row]!, y[row]!);
+    }
+    const isFilled = (slot: number) => this.lows[(slot + 720) % 720]! < Infinity;
+    const ranges: { max: number; min: number }[] = [];
+    for (let slot = 0; slot < 720; slot += 1) {
+      // Next to rows on both sides the gaps are too small to matter.
+      if (slot % 719 !== 0 && [slot - 1, slot, slot + 1].every(isFilled)) continue;
+      const min = slot / 2 - 180;
+      const last = ranges.at(-1);
+      if (last?.max === min) last.max += 0.5;
+      else ranges.push({ max: min + 0.5, min });
+    }
+    // Rounded to another copy of the world, a longitude can get to the next slot.
+    const near = [-360, 0, 360].flatMap((shift) => ranges.map(({ max, min }) => ({ max: max + shift + 1e-9, min: min + shift - 1e-9 })))
+      .filter(({ max, min }) => min <= longitudes.max && max >= longitudes.min);
+    if (near.length === 0) return true;
+    const runner = createRowRunner({ args: [isPlace, { args: near.map((range) => ({ ...range, op: 'range', values: x })), op: 'or' }], op: 'and' });
+    const marks = new Uint32Array(Math.ceil(x.length / 32));
+    if (runner === null) return false;
+    runner.run(0, x.length, marks);
+    for (let word = 0; word < marks.length; word += 1) {
+      for (let bits = marks[word]!; bits !== 0; bits &= bits - 1) {
+        const row = word * 32 + 31 - Math.clz32(bits & -bits);
+        this.add(x[row]!, y[row]!);
+      }
+    }
+    return true;
+  }
+
+  /** Most longitudes need no other copy of the world. */
+  private addAll(x: ArrayLike<number>, y: ArrayLike<number>, mask: Uint32Array | undefined): void {
     const { highs, lows } = this;
     let { maxY, minY } = this;
     for (let row = 0; row < x.length; row += 1) {
@@ -61,40 +194,71 @@ class Extent {
 /** Smallest area with every mark that the visible layers draw. Null without any. */
 export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapBounds | null {
   const extent = new Extent();
-  let altitude = 0;
-  const { activeMask, y: values } = columns;
-  const seen = new Set<string>();
+  const { y: values } = columns;
+  // Hidden rows have no value of a formula.
+  const getRows = (used: readonly (object | undefined)[]) => columns.activeMask ?? getValueRows(columns, used) ?? undefined;
+  // A path and its points often have the same positions.
+  const parts = new Map<string, () => PlacedRows>();
   for (const layer of spec.layers) {
     if (layer.visible === false) continue;
-    const isStroke = layer.type === 'ray' || layer.type === 'segment';
-    // A path and its points often have the same positions.
-    const key = JSON.stringify([layer.xKey, layer.yKey, layer.altitudeKey]);
-    if (!isStroke && seen.has(key)) continue;
-    if (!isStroke) seen.add(key);
     const x = layer.xKey === undefined ? columns.x : values[layer.xKey];
     const y = values[layer.yKey];
     if (x === undefined || y === undefined) continue;
     const heights = [layer.altitudeKey, layer.type === 'segment' ? layer.endAltitudeKey : undefined]
-      .flatMap((name) => name === undefined ? [] : values[name] ?? []);
-    if (!isStroke && heights.length === 0) {
-      extent.addRows(x, y, activeMask);
+      .flatMap((name) => name === undefined || values[name] === undefined ? [] : { mask: getRows([values[name]]), values: values[name] });
+    const ends = layer.type === 'segment' ? [layer.endXKey, layer.endYKey] : [];
+    const key = JSON.stringify([layer.xKey, layer.yKey, layer.altitudeKey, ...ends, layer.type === 'segment' && layer.endAltitudeKey]);
+    if (layer.type !== 'ray') {
+      const [endX, endY] = ends.map((name) => values[name]);
+      if (ends.length > 0 && (endX === undefined || endY === undefined)) continue;
+      const rows = { heights, mask: getRows([x, y, endX, endY]), places: [{ x, y }, ...(ends.length === 0 ? [] : [{ x: endX!, y: endY! }])] };
+      parts.set(key, () => rows);
       continue;
     }
+    const mask = getRows([x, y, values[layer.angleKey]]);
+    const own = layer.lengthKey === undefined ? null : getValueRows(columns, [values[layer.lengthKey]]);
+    for (let from = 0; from < x.length; from += RAY_ROWS) {
+      const to = Math.min(x.length, from + RAY_ROWS);
+      const cut = (rows: Uint32Array | undefined) => rows?.subarray(from / 32, Math.ceil(to / 32));
+      parts.set(`${from} ${JSON.stringify(layer)}`, () => ({
+        heights: heights.map((height) => ({ mask: cut(height.mask), values: readRows(height.values, from, to) })), mask: cut(mask),
+        places: [{ x: readRows(x, from, to), y: readRows(y, from, to) }, findRayEnds(layer, columns, from, to, own)],
+      }));
+    }
+    if (!hasCurvedRays(layer, columns)) continue;
+    const plain = { ...layer, lengthKey: undefined };
     for (let row = 0; row < x.length; row += 1) {
-      if (!isPosition(x[row]!, y[row]!)) continue;
-      if (activeMask !== undefined && (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-      if (isStroke) {
-        // Without an end there is no stroke.
-        const end = getStrokeEnd(layer, columns, row);
-        if (end === null || !isPosition(end.x, end.y)) continue;
-        extent.add(end.x, end.y);
-        if (layer.type === 'ray') for (const peak of getRayPeaks(layer, columns, row, { x: x[row]!, y: y[row]! })) extent.add(peak.x, peak.y);
-      }
-      extent.add(x[row]!, y[row]!);
-      for (const height of heights) if (height[row]! > altitude && height[row]! < Infinity) altitude = height[row]!;
+      const start = { x: x[row]!, y: y[row]! };
+      if (!isPosition(start.x, start.y) || !hasPosition(mask ?? null, row)) continue;
+      for (const peak of getRayPeaks(hasPosition(own, row) ? layer : plain, columns, row, start)) extent.add(peak.x, peak.y);
     }
   }
-  const { highs, lows, maxY, minY } = extent;
+  const { highs, lows } = extent;
+  let west = lows.reduce((least, low) => Math.min(least, low));
+  let east = highs.reduce((most, high) => Math.max(most, high));
+  // Without a row on the other half of the world, no gap between rows can be wider than the one around them.
+  let isNear = !(east - west > 180);
+  const known: PlacedRanges[] = [];
+  for (const read of parts.values()) {
+    if (!isNear) break;
+    const ranges = measurePlaces(read());
+    known.push(ranges);
+    for (const { x } of ranges.places) [west, east] = [Math.min(west, x.min), Math.max(east, x.max)];
+    isNear = !(east - west > 180) && !(west < -180) && !(east > 180);
+  }
+  let altitude = 0;
+  [...parts.values()].forEach((read, index) => {
+    const rows = isNear ? null : read();
+    const ranges = known[index] ?? (rows!.heights.length > 0 ? measurePlaces(rows!) : undefined);
+    altitude = Math.max(altitude, ranges?.altitude ?? 0);
+    if (rows !== null) extent.addRows(rows, ranges);
+    else for (const { x, y } of ranges!.places) {
+      if (x.min > x.max) continue;
+      extent.add(x.min, y.min);
+      extent.add(x.max, y.max);
+    }
+  });
+  const { maxY, minY } = extent;
   if (minY > maxY) return null;
   const filled = [...lows.keys()].filter((slot) => lows[slot]! < Infinity);
   let start = filled[0]!;
@@ -113,6 +277,39 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
   const max = highs[end]!;
   return { ...(altitude > 0 && { altitude }), x: { max: max < min ? max + 360 : max, min }, y: { max: maxY, min: minY } };
 }
+
+/** The area with more rows, for example those of a stream. */
+export function extendMapDomain(bounds: MapBounds | null, added: MapColumns, spec: MapPlotSpec): MapBounds | null {
+  return isInside(bounds, added, spec) ? bounds : mergeMapBounds(bounds, calculateMapDomain(added, spec));
+}
+
+/** Whether rows cannot make the area larger. Reading only their smallest and largest values is much faster than placing all of them. */
+function isInside(bounds: MapBounds | null, { x, y }: MapColumns, { layers }: MapPlotSpec): boolean {
+  if (bounds === null) return false;
+  const isWithin = (values: ArrayLike<number> | undefined, { max, min }: { readonly max: number; readonly min: number }) => {
+    const range = observedRange(values);
+    return range === undefined || (range.min >= min && range.max <= max);
+  };
+  return layers.every((layer) => layer.visible === false || (
+    layer.type !== 'ray' && layer.type !== 'segment' && layer.altitudeKey === undefined &&
+    isWithin(layer.xKey === undefined ? x : y[layer.xKey], bounds.x) && isWithin(y[layer.yKey], bounds.y)
+  ));
+}
+
+/** Longitudes form a circle, so the second area moves to where both together stay smallest. */
+function mergeMapBounds(left: MapBounds | null, right: MapBounds | null): MapBounds | null {
+  if (left === null || right === null) return left ?? right;
+  const altitude = Math.max(left.altitude ?? 0, right.altitude ?? 0);
+  const shared = { ...(altitude > 0 && { altitude }), y: mergeRange(left.y, right.y) };
+  const [x] = [0, -360, 360]
+    .map((shift) => ({ max: Math.max(left.x.max, right.x.max + shift), min: Math.min(left.x.min, right.x.min + shift) }))
+    .sort((first, second) => first.max - first.min - (second.max - second.min));
+  if (x!.max - x!.min >= 360) return { ...shared, x: { max: 180, min: -180 } };
+  const offset = x!.min < -180 ? 360 : x!.min >= 180 ? -360 : 0;
+  return { ...shared, x: { max: x!.max + offset, min: x!.min + offset } };
+}
+
+const mergeRange = (left: MapBounds['y'], right: MapBounds['y']) => ({ max: Math.max(left.max, right.max), min: Math.min(left.min, right.min) });
 
 /** The closest view that shows all of `bounds`. */
 export function fitMapBounds(

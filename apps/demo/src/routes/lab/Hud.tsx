@@ -6,7 +6,7 @@ import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
 import { shortenGpuName } from '../../state/demoGpu.ts';
-import { MAX_GAPS, type FrameMeter, type FrameStats } from './frameMeter.ts';
+import { MAX_GAPS, type FrameMeter, type FrameStats } from '../../state/frameMeter.ts';
 import type { LabRun, LabSession, PlotInfo } from './useLabRun.ts';
 
 /** A line of the diagnosis. The first ones also stand next to the frame rate. */

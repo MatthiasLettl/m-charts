@@ -38,7 +38,8 @@ const plot = await createScatterPlot(host, { ...options, clientView: { view }, c
 | Table | `createTableClientDataView` | The columns |
 
 A view belongs to one set of rows. For new rows, create a new view and a new chart. A
-[live chart](/guides/streaming/) and bars that you counted yourself take no view.
+[live chart](/guides/streaming/#filter-compute-and-style-live-rows) makes a view for its growing rows
+itself, and bars that you counted yourself take none.
 
 ## Filter
 
@@ -153,10 +154,15 @@ rows that you know as numbers and that need not be saved, `view.setRowMask(mask)
 faster:
 
 ```ts mask
-import { createRowMask } from '@matthiaslettl/m-charts';
+import { createRowMask, getSelectedRowMask } from '@matthiaslettl/m-charts';
 
 view.setRowMask(createRowMask(foundRows, view.dataset.rowCount));
 view.setRowMask(null); // shows all again
+
+// Keeps what somebody has selected last, also with millions of rows
+let selected = createRowMask([], view.dataset.rowCount);
+plot.on('selectionchange', (event) => { selected = getSelectedRowMask(event, view.dataset.rowCount); });
+keepButton.addEventListener('click', () => view.setRowMask(selected));
 ```
 
 To let the selection of one chart filter others, [link them](/guides/linked-plots/).
@@ -173,7 +179,8 @@ create the view, and it rejects rules for other data.
 
 ## Without blocking the page
 
-A change takes a moment with millions of rows. A worker keeps the page responsive:
+Most changes take a few milliseconds, also with millions of rows, so you rarely need this. If many rules for
+many rows take longer, a worker keeps the page responsive:
 
 ```ts worker
 import { createClientDataViewWorkerEvaluator, createScatterClientDataView } from '@matthiaslettl/m-charts';

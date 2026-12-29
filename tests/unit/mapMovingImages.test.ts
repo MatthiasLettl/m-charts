@@ -84,8 +84,16 @@ class FakeBackend implements MovingImageBackend {
   }
 }
 
-const pause = (ms: number) => new Promise((done) => { setTimeout(done, ms); });
+/** Only a pause takes time, so that a busy computer does not look like a slow GPU. */
+let clock = 0;
+const wait = (ms: number) => new Promise<void>((done) => { setTimeout(done, ms); });
+const pause = async (ms: number) => {
+  await wait(ms);
+  clock += ms;
+};
 const frames = globalThis.requestAnimationFrame;
+const readClock = performance.now;
+performance.now = () => clock;
 Object.assign(globalThis, { requestAnimationFrame: (callback: FrameRequestCallback) => setTimeout(() => { callback(performance.now()); }, 1) });
 const total = 200_000;
 const columns = {
@@ -106,21 +114,24 @@ try {
   // Nothing changes while the GPU keeps up.
   const backend = new FakeBackend();
   let isNeeded = false;
-  const images = new MovingImages(backend, () => { isNeeded = true; });
+  const shares: number[] = [];
+  const images = new MovingImages(backend, () => { isNeeded = true; }, (share) => { shares.push(share); });
   const scene = createScene();
   backend.delayMs = 5;
-  images.measure(true);
+  images.measure(scene, true);
   await pause(30);
   assert.ok(!isNeeded && images.getFrame(scene) === null && backend.images.length === 0);
 
-  // Three slow frames of a gesture tell that it does not.
-  backend.delayMs = 40;
-  for (let frame = 0; frame < 3; frame += 1) {
-    assert.equal(isNeeded, false);
-    images.measure(true);
+  // Some slow frames of a gesture tell that it does not. Each of them asks for fewer marks, but only once for all frames on their way.
+  backend.delayMs = 25;
+  while (!isNeeded) {
+    assert.ok(shares.length < 3);
+    images.measure(scene, true);
+    images.measure(scene, true);
     await pause(60);
   }
-  assert.ok(isNeeded);
+  assert.ok(shares.length > 1 && shares.every((share) => share > 0.3 && share < 1), String(shares));
+  shares.length = 0;
 
   // The first image is there at once, with space around the view. The next one follows in steps.
   const first = images.getFrame(scene)!;
@@ -129,8 +140,8 @@ try {
   assert.ok((first.parts[0] as MapImagePart).parts.length > 1);
   move(scene, 1);
   assert.equal(imageOf(images.getFrame(scene)), front, 'the last image stays until the next one is ready');
-  const deadline = performance.now() + 20_000;
-  while (backend.images.length < 2 && performance.now() < deadline) await pause(20);
+  const deadline = Date.now() + 20_000;
+  while (backend.images.length < 2 && Date.now() < deadline) await wait(20);
   const [, second] = backend.images;
   assert.ok(second!.steps.length > 3 && front.isDisposed);
   for (const kind of ['point', 'stroke'] as const) {
@@ -149,17 +160,34 @@ try {
   assert.equal(backend.images.length, 2);
 
   // Heights and globes have no flat ground.
-  assert.equal(images.getFrame(createScene('height')), null);
+  const high = createScene('height');
+  assert.equal(images.getFrame(high), null);
+  // They show fewer rows when the GPU needs longer for a frame.
+  assert.equal(shares.length, 0);
+  backend.delayMs = 80;
+  images.measure(high, true);
+  await pause(120);
+  assert.ok(shares.length === 1 && shares[0]! > 0.1 && shares[0]! <= 0.25, String(shares));
+  // The first frame of a view at rest is a sample as well.
+  images.measure(high, false);
+  await pause(120);
+  assert.equal(shares.length, 2);
+
+  // Also on flat ground. Images are only for gestures, so the frame of a new size draws the marks themselves.
+  images.measure(scene, false);
+  await pause(120);
+  assert.equal(shares.length, 3);
 
   // A fast image ends it, such as after zooming in.
   backend.delayMs = 0;
   images.getFrame(scene);
-  while (backend.images.length < 3 && performance.now() < deadline) await pause(20);
-  await pause(20);
+  while (backend.images.length < 3 && Date.now() < deadline) await wait(20);
+  await wait(20);
   assert.ok(images.getFrame(scene) === null && backend.images.every(({ isDisposed }) => isDisposed));
   images.dispose();
 } finally {
   Object.assign(globalThis, { requestAnimationFrame: frames });
+  performance.now = readClock;
 }
 
 console.log('map moving image tests passed');

@@ -3,7 +3,7 @@ title: Why it is fast
 description: What happens between your columns and the picture, and which work the library avoids.
 ---
 
-Drawing 10 million rows in a browser is not a question of one trick. Most of the speed
+Drawing 100 million rows in a browser is not a question of one trick. Most of the speed
 comes from work that never happens.
 
 ## Columns instead of objects
@@ -21,11 +21,26 @@ That is why the library asks you for columns, even though objects would be more 
 Your columns are uploaded once. Zooming and panning only change a few numbers that tell the
 graphics card which part to show. A selection sends one mark per row, and a filter one bit.
 
-The bars of a histogram, the cells of a heatmap and the groups of bubbles are counted on the
-processor, in slices between two images, so that no gesture waits for them. Only the result, a few
-thousand marks, goes to the graphics card. Histograms count once and then put the rows in order in
-the background. After that, another view or a selection needs a few lookups instead of a pass over
-the rows.
+The bars of a histogram, the cells of a heatmap and the groups of bubbles are counted on the graphics card
+or on the processor, whichever has the rows at hand. On the processor, that happens in slices between two
+images or in other threads, so that no gesture waits for it.
+
+## Many rows per instruction
+
+Filters, colors, formulas and counts go through whole columns. A small WebAssembly module does that in blocks
+of 32,768 rows, with [instructions](https://github.com/WebAssembly/spec/blob/main/proposals/simd/SIMD.md)
+that handle up to 16 values at once. It works through a rule step by step, each step for the whole block, as
+[MonetDB/X100](https://ir.cwi.nl/pub/16497) (Boncz and others, 2005) introduced for databases. For each block
+of a column, the chart also remembers the lowest and highest value. A filter then skips the blocks in which
+all rows pass, or none.
+
+If your columns are in shared memory, [all processor cores](/guides/speed/#use-all-processor-cores) take blocks
+at the same time.
+
+A change only costs what depends on it. While you drag one of several filters, the rows of the others are
+known already. Texts are compared once, however many rows have them. And colors by a rule are not written into
+an array for every row: in scatter plots and maps, the graphics card works them out for the points that it
+draws.
 
 ## No more marks than pixels
 
@@ -41,7 +56,8 @@ Ten million points in a window of two million pixels mostly lie on top of each o
 last ones, and the others cost time without changing the picture. So a scatter plot draws its rows
 in portions, starting with those on top, and notes which pixels are full. The graphics card asks
 these notes first and leaves out every point that would only touch full pixels. The picture is the
-same as if every point had been drawn, one after the other.
+same as if every point had been drawn, one after the other. A map does the same with points and paths, on the
+processor and before they reach the graphics card.
 
 The method comes from
 [Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997): draw what
@@ -56,8 +72,8 @@ Kass and Miller, 1993), asks such summaries of the depth. Charts with thousands 
 | --- | --- |
 | Scatter | Every visible point, except those that others cover |
 | Bubbles, heatmap and density | Every row is counted |
-| Lines | The first, lowest, highest and last value per pixel column, except where other lines cover them |
-| Map | Every visible point, except those that others cover. An even sample of more than 4 million visible rows of paths, or 500,000 directions |
+| Lines | The first, lowest, highest and last value per pixel column, except where other lines cover them. Rows in no order show a sample until the chart has sorted them |
+| Map | Every visible point, way and direction, except points and ways that others cover |
 | Histogram | Every row is counted |
 | Parallel coordinates | Every row counts for each pair of axes. Lines with a large share of the rows are drawn as lines |
 | Table | Only the rows in view, or bars over many rows in the overview |
@@ -83,8 +99,8 @@ its old search is dropped.
 ## Little on top
 
 The library has no framework, no layout engine and no animations. It creates a few elements,
-and one chart with gestures and axes adds between 40 and 130 KB, compressed, to your page. Your app draws
-the rest with its own means.
+and one chart with gestures and axes adds between 140 and 270 KB, compressed, to your page. About 55 KB of
+that are the WebAssembly, which all charts share. Your app draws the rest with its own means.
 
 Where the limits are is shown in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), including

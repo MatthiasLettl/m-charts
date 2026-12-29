@@ -1,16 +1,22 @@
 import type { ClientDataView } from './types.js';
+import { RowList } from './rowList.js';
 import { combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
 import { toDisposable, type Disposable } from '../../plot-engine/core/disposable.js';
+import { hasRowNumbers } from '../../plot-engine/core/rowNumbers.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 
 export type LinkSelectionKind = 'append' | 'replace';
+
+export type LinkSteps = Int16Array | Int32Array;
 
 /** One column cut into steps, so that a dragged range is a run of steps. */
 export interface LinkDimension {
   /** Equal keys mean equal steps for every row. */
   readonly key: string;
   readonly stepCount: number;
+  readonly values: ArrayLike<unknown>;
   /** The step of every row, or -1 for a row that no range reaches. */
-  createSteps(): Int16Array | Int32Array;
+  createSteps(): RowWork<LinkSteps>;
 }
 
 export interface LinkGesture {
@@ -21,6 +27,8 @@ export interface LinkGesture {
   readonly kind: LinkSelectionKind;
   /** Every row the gesture selects, also rows that the plot currently hides. */
   rows(): RowMask;
+  /** The same for later rows of a stream from `first` on, a multiple of 32. Without it, the gesture selects none of them. */
+  selectNew?(first: number, rowCount: number): RowMask;
   /** Set when the gesture is a set of steps on one column. */
   readonly range?: LinkRange & {
     /** Selected steps as `[start, end)`. */
@@ -53,8 +61,8 @@ export interface LinkListener {
 
 export interface LinkTile {
   readonly cellCount: number;
-  /** Counts some more rows. The tile can show ranges once this is true. Without it, all rows are counted. */
-  work?(): boolean;
+  /** Counts the rows, step by step. The tile can show ranges after it. Without it, all rows are counted. */
+  readonly work?: RowWork<void>;
   show(steps: readonly (readonly [number, number])[]): void;
 }
 
@@ -93,6 +101,9 @@ export interface LinkAdapter {
   showSelection(rows: RowMask): void;
 }
 
+/** @internal Gestures on a formula only select rows that have a value. `shown` is null when all of them have one. */
+export const limitRows = (rows: RowMask, shown: RowMask | null): RowMask => shown === null ? rows : combineRowMasks(rows, shown, 'intersect');
+
 const adapters = new WeakMap<object, LinkAdapter>();
 
 /** @internal */
@@ -121,7 +132,7 @@ export function createLinkHistory() {
       if (known === undefined) gestures = [...before, gesture];
       else {
         // Lists of rows would pile up.
-        const rows = combineRowMasks(known.rows(), gesture.rows(), 'union');
+        const rows = joinRows([known.rows(), gesture.rows()]);
         gestures = [...before.filter((other) => other !== known), { kind: 'append', known: true, rows: () => rows }];
       }
       for (const listener of listeners) listener.commit(gesture);
@@ -131,8 +142,8 @@ export function createLinkHistory() {
       return all.length === 0 ? null : {
         keepEmpty: all.some((gesture) => gesture.keepEmpty),
         kind: 'replace',
-        rows: () => all.map((gesture) => gesture.rows())
-          .reduce((left, right) => combineRowMasks(left, right, 'union')),
+        rows: () => joinRows(all.map((gesture) => gesture.rows())),
+        selectNew: joinNewRows(all),
       };
     },
     /** A gesture ended without a change. */
@@ -151,6 +162,17 @@ export function createLinkHistory() {
   };
 }
 
+/** Selections in a stream can know different numbers of rows. */
+function joinRows(masks: readonly RowMask[]): RowMask {
+  return masks.reduce((left, right) => left.length < right.length ? combineRowMasks(right, left, 'union') : combineRowMasks(left, right, 'union'));
+}
+
+/** @internal What several gestures together select among new rows. */
+export function joinNewRows(gestures: readonly Pick<LinkGesture, 'selectNew'>[]): LinkGesture['selectNew'] {
+  const tests = gestures.flatMap(({ selectNew }) => selectNew ?? []);
+  return tests.length === 0 ? undefined : (first, rowCount) => joinRows(tests.map((selectNew) => selectNew(first, rowCount)));
+}
+
 const visibleRows = new WeakSet<object>();
 
 /**
@@ -164,8 +186,15 @@ export function getVisibleLinkedRows(selection: RowMask, activeMask: RowMask): U
   return rows;
 }
 
+/** @internal The same rows without a list of them. */
+export function getVisibleLinkedRowList(selection: RowMask, activeMask: RowMask, rowCount: number): RowList {
+  const rows = new RowList(combineRowMasks(selection, activeMask, 'intersect'), rowCount);
+  visibleRows.add(rows);
+  return rows;
+}
+
 /** @internal */
-export function isVisibleLinkedRows(rows: Uint32Array | readonly number[] | undefined): rows is Uint32Array {
+export function isVisibleLinkedRows(rows: Uint32Array | readonly number[] | RowList | undefined): rows is Uint32Array {
   return rows !== undefined && visibleRows.has(rows);
 }
 
@@ -188,6 +217,7 @@ export function equalRows(rows: Uint32Array, other: Uint32Array | undefined): bo
 /** @internal Plots identify rows by position, so the source index must be the position. */
 export function hasPositionalRows(sourceIndex: ArrayLike<number> | undefined): boolean {
   if (sourceIndex === undefined) return true;
+  if (sourceIndex instanceof Uint32Array) return hasRowNumbers(sourceIndex);
   for (let row = 0; row < sourceIndex.length; row += 1) if (sourceIndex[row] !== row) return false;
   return true;
 }

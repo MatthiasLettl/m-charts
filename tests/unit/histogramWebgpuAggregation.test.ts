@@ -262,11 +262,8 @@ const customSourceIndexAggregation = customSourceIndexProvider.build(
     selectedSourceIndices: new Uint32Array([101]),
   },
 );
-assert.equal(customSourceIndexProvider.getDiagnostics().backend, 'typescript');
-assert.match(
-  customSourceIndexProvider.getDiagnostics().fallbackReason ?? '',
-  /outside the row range/u,
-);
+assert.equal(customSourceIndexProvider.getDiagnostics().backend, 'rust-wasm');
+assert.equal(customSourceIndexProvider.getDiagnostics().fallbackReason, undefined);
 assert.equal(
   customSourceIndexAggregation.subplots[0]?.bins.reduce(
     (sum, bin) => {
@@ -303,8 +300,8 @@ for (const backend of ['typescript', 'rust-wasm'] as const) {
   current.dispose();
 }
 
-// A sparse selection switches to TypeScript. It must not move a decimal
-// boundary value or propagate a bin size to a different subplot.
+// A sparse selection must not move a decimal boundary value or propagate
+// a bin size to a different subplot.
 const decimalColumns = {
   ids: ['external'], sourceIndex: Uint32Array.of(90),
   valuesByParameter: { value: Float64Array.of(1.2) },
@@ -332,7 +329,7 @@ for (const selected of [false, true, false]) {
     preparedState: decimalState,
     selectedSourceIndices: selected ? Uint32Array.of(90) : undefined,
   });
-  assert.equal(decimalProvider.getDiagnostics().backend, selected ? 'typescript' : 'rust-wasm');
+  assert.equal(decimalProvider.getDiagnostics().backend, 'rust-wasm');
   assert.deepEqual(result.subplots.map((p) => p.binCount), [7, 64]);
   for (const subplot of result.subplots) {
     const occupied = subplot.bins.find((bin) => bin.totalCount === 1)!;
@@ -360,7 +357,7 @@ const fractionalCategoryTypescript = buildHistogramAggregation(
   fractionalCategoryColumns,
   categoryRequest,
 );
-assert.equal(fractionalCategoryProvider.getDiagnostics().backend, 'typescript');
+assert.equal(fractionalCategoryProvider.getDiagnostics().backend, 'rust-wasm');
 assert.deepEqual(
   toComparableAggregation(fractionalCategoryAggregation),
   toComparableAggregation(fractionalCategoryTypescript),

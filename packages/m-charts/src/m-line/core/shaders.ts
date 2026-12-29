@@ -1,19 +1,52 @@
+import { READ_WORDS_GLSL } from '../../plot-engine/core/webglRecords.js';
+import { LINE_POINT_WORDS } from './linePoints.js';
+
 /** Steps of a round end. Lines this thin show no difference to a square one. */
 export const THIN_LINE_PX = 3;
 export const LINE_END_STEPS = 2;
 export const MARK_END_STEPS = 9;
 
-const HEADER = `#version 300 es
-precision highp float;
+const VERSION = '#version 300 es\n';
+const HEADER = `${VERSION}precision highp float;
 precision highp int;
 `;
 
 const POINT_INPUTS = `
+#ifdef RECORDS
+uniform highp usampler2D u_records;
+// First segment of the draw.
+uniform int u_first;
+uniform int u_corners;
+vec2 a_from;
+vec4 a_color;
+uint a_style;
+float a_distance;
+vec2 a_to;
+${READ_WORDS_GLSL}
+
+// Returns the corner of the segment.
+int readSegment() {
+  int word = (u_first + gl_VertexID / u_corners) * ${LINE_POINT_WORDS};
+  uvec4 point = readWords(u_records, word);
+  uvec4 next = readWords(u_records, word + 4);
+  a_from = uintBitsToFloat(point.xy);
+  a_color = vec4(uvec4(point.z, point.z >> 8u, point.z >> 16u, point.z >> 24u) & 255u) / 255.0;
+  a_style = point.w;
+  a_distance = uintBitsToFloat(next.x);
+  a_to = uintBitsToFloat(next.yz);
+  return gl_VertexID % u_corners;
+}
+#else
 layout(location = 0) in vec2 a_from;
 layout(location = 1) in vec4 a_color;
 layout(location = 2) in uint a_style;
 layout(location = 3) in float a_distance;
 layout(location = 4) in vec2 a_to;
+
+int readSegment() {
+  return gl_VertexID;
+}
+#endif
 uniform vec2 u_canvas;
 // Scale and place of a prepared picture.
 uniform vec4 u_transform;
@@ -31,7 +64,7 @@ vec4 toClip(vec2 pixel, float layer) {
 }
 `;
 
-/** A strip around the segment. Ends are square, or round with u_steps corners per quarter. */
+/** A strip around the segment. Ends are square, or round with u_steps corners per quarter. A thin line looks the same next to a wide one as without it. */
 export const LINE_VERTEX_SHADER = `${HEADER}${POINT_INPUTS}
 uniform int u_steps;
 out vec4 v_color;
@@ -43,6 +76,7 @@ flat out float v_radius;
 flat out uint v_dash;
 
 void main() {
+  int vertex = readSegment();
   float width = float(a_style & 8191u) / 32.0;
   uint dash = (a_style >> 13u) & 7u;
   if (width == 0.0) {
@@ -54,14 +88,14 @@ void main() {
   float len = length(delta);
   vec2 along = len > 0.0 ? delta / len : vec2(1.0, 0.0);
   float radius = width * 0.5;
-  int station = gl_VertexID / 2;
+  int station = vertex / 2;
   bool isEnd = station > u_steps;
   vec2 corner = vec2(-1.0, 1.0);
-  if (u_steps > 0) {
+  if (width > ${THIN_LINE_PX}.0 || u_steps > ${LINE_END_STEPS}) {
     float angle = float(isEnd ? 2 * u_steps + 1 - station : station) / float(u_steps) * 1.57079633;
     corner = vec2(-cos(angle), sin(angle));
   }
-  vec2 position = vec2(isEnd ? len - corner.x * radius : corner.x * radius, (gl_VertexID % 2 == 0 ? 1.0 : -1.0) * corner.y * radius);
+  vec2 position = vec2(isEnd ? len - corner.x * radius : corner.x * radius, (vertex % 2 == 0 ? 1.0 : -1.0) * corner.y * radius);
   vec2 pixel = start + along * position.x + vec2(-along.y, along.x) * position.y;
   gl_Position = toClip(pixel, -1.0);
   v_color = a_color;
@@ -120,6 +154,7 @@ uniform float u_baseline;
 out vec4 v_color;
 
 void main() {
+  int vertex = readSegment();
   if ((a_style & 8191u) == 0u) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
@@ -134,8 +169,11 @@ void main() {
     start, vec2(start.x, u_baseline), crosses ? crossing : end,
     crosses ? crossing : end, crosses ? vec2(end.x, u_baseline) : vec2(start.x, u_baseline), crosses ? end : vec2(end.x, u_baseline)
   );
-  gl_Position = toClip(corners[gl_VertexID], 0.0);
+  gl_Position = toClip(corners[vertex], 0.0);
   v_color = a_color;
 }`;
 
 export const AREA_FRAGMENT_SHADER = SOLID_LINE_FRAGMENT_SHADER;
+
+/** Reads the segments from a texture, for draws without instances. */
+export const withRecords = (vertexShader: string): string => vertexShader.replace(VERSION, `${VERSION}#define RECORDS\n`);

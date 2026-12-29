@@ -67,6 +67,17 @@ void main() {
 }
 `;
 
+// Marks lie behind the covered pixels, so the graphics card leaves those out before it shades them.
+const DEPTH_SHADER = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_source;
+out vec4 outColor;
+void main() {
+  if (texelFetch(u_source, ivec2(gl_FragCoord.xy), 0).a < ${COVERED_ALPHA.toFixed(8)}) discard;
+  outColor = vec4(0.0);
+}
+`;
+
 const COPY_SHADER = `#version 300 es
 precision highp float;
 uniform highp sampler2D u_source;
@@ -84,6 +95,8 @@ interface Target {
 export type WebglCoverageImage = Target;
 
 interface Images {
+  /** Nearer than the marks where pixels are covered. Belongs to the layer. */
+  depth: WebGLRenderbuffer | null;
   /** Pixels of the textures. A smaller image uses their bottom left part. */
   readonly height: number;
   readonly layer: Target;
@@ -97,7 +110,9 @@ interface Images {
 /** See `coverage.ts`. Holds the images of one plot at a time. */
 export class WebglCoverage {
   private readonly copyProgram: WebGLProgram;
+  private depthProgram: WebGLProgram | null = null;
   private readonly firstLevelProgram: WebGLProgram;
+  private hasDepth = false;
   private hasLevels = false;
   private images: Images | null = null;
   private isFirstPhase = true;
@@ -127,7 +142,7 @@ export class WebglCoverage {
   get byteLength(): number {
     const { images } = this;
     if (images === null) return 0;
-    return images.width * images.height * 16 + Math.ceil(images.width / 2) * Math.ceil(images.height / 2) * (images.levelCount + 2);
+    return images.width * images.height * (images.depth === null ? 16 : 18) + Math.ceil(images.width / 2) * Math.ceil(images.height / 2) * (images.levelCount + 2);
   }
 
   /** Starts an image. Its phases can follow in later tasks, but nothing else may use this object in between. */
@@ -144,29 +159,41 @@ export class WebglCoverage {
     own.result ??= this.createTarget(this.format, own.width, own.height);
     this.size = [width, height];
     this.levelCount = levelCount;
+    this.hasDepth = false;
     this.hasLevels = false;
     this.isFirstPhase = true;
   }
 
-  /** Binds the target and the covered pixels. The marks need colors that are multiplied with their opacity. */
+  /**
+   * Binds the target and the covered pixels. The marks need colors that are multiplied with their opacity.
+   * `isNext` goes on with a phase that has no end yet.
+   */
   beginPhase(
-    { isAbove = false, isRefreshed }: { readonly isAbove?: boolean; readonly isRefreshed: boolean }, unit: number,
+    { hidesPixels = false, isAbove = false, isNext = false, isRefreshed }: {
+      /** Whether to leave out covered pixels of marks that show in others. */
+      readonly hidesPixels?: boolean; readonly isAbove?: boolean; readonly isNext?: boolean; readonly isRefreshed: boolean;
+    }, unit: number,
   ): { readonly levelCount: number } {
     const { gl, isFirstPhase, size: [width, height] } = this;
     const images = this.images!;
-    if (isRefreshed) this.drawLevels(images);
+    if (isRefreshed) {
+      this.drawLevels(images);
+      this.hasDepth = hidesPixels;
+      if (hidesPixels) this.drawDepth(images);
+    }
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, images.levels);
     // The first phase has nothing above it.
-    this.isLayer = !isFirstPhase && !isAbove;
+    if (!isNext) this.isLayer = !isFirstPhase && !isAbove;
     gl.bindFramebuffer(gl.FRAMEBUFFER, (this.isLayer ? images.layer : images.result!).framebuffer);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(0, 0, width, height);
-    if (isFirstPhase || this.isLayer) {
+    if (!isNext && (isFirstPhase || this.isLayer)) {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
     this.isFirstPhase = false;
+    if (this.isLayer && this.hasDepth) gl.enable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     return { levelCount: this.hasLevels ? this.levelCount : 0 };
@@ -176,6 +203,7 @@ export class WebglCoverage {
   endPhase(): void {
     const { gl, isLayer, size: [width, height] } = this;
     if (!isLayer) return;
+    gl.disable(gl.DEPTH_TEST);
     const { layer, result } = this.images!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, result!.framebuffer);
     gl.viewport(0, 0, width, height);
@@ -214,13 +242,14 @@ export class WebglCoverage {
     if (images === null) return;
     for (const target of [images.layer, images.result, ...images.work]) if (target !== null) this.deleteImage(target);
     gl.deleteTexture(images.levels);
+    gl.deleteRenderbuffer(images.depth);
     this.images = null;
   }
 
   dispose(): void {
     const { gl } = this;
     this.release();
-    for (const program of [this.copyProgram, this.firstLevelProgram, this.nextLevelProgram]) gl.deleteProgram(program);
+    for (const program of [this.copyProgram, this.depthProgram, this.firstLevelProgram, this.nextLevelProgram]) gl.deleteProgram(program);
     gl.deleteVertexArray(this.vertexArray);
   }
 
@@ -246,6 +275,33 @@ export class WebglCoverage {
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, levels);
       gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, level, 0, 0, width, height);
     }
+  }
+
+  /** Tells the graphics card which pixels are covered. A mark that shows in a few pixels then only costs those. */
+  private drawDepth(images: Images): void {
+    const { gl, size: [width, height] } = this;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, images.layer.framebuffer);
+    if (images.depth === null) {
+      images.depth = gl.createRenderbuffer();
+      gl.bindRenderbuffer(gl.RENDERBUFFER, images.depth);
+      gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, images.width, images.height);
+      gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+      gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, images.depth);
+    }
+    gl.viewport(0, 0, width, height);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(true);
+    gl.clearDepth(1);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.depthFunc(gl.ALWAYS);
+    gl.depthRange(0, 0);
+    gl.colorMask(false, false, false, false);
+    this.drawImage(this.depthProgram ??= createWebglProgram(gl, FULL_VERTEX_SHADER, DEPTH_SHADER), images.result!.texture);
+    gl.colorMask(true, true, true, true);
+    gl.depthRange(0, 1);
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(false);
+    gl.disable(gl.DEPTH_TEST);
   }
 
   private drawImage(program: WebGLProgram, texture: WebGLTexture): void {
@@ -276,7 +332,7 @@ export class WebglCoverage {
     gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, levelWidth, levelHeight, levelCount);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
     return {
-      height,
+      depth: null, height,
       layer: this.createTarget(this.format, width, height),
       levelCount, levels,
       result: null,

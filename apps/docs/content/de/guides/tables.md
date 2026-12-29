@@ -1,11 +1,11 @@
 ---
 title: Tabellen
-description: Scrolle, sortiere, wähle aus und zoome in bis zu 25 Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
-source: c395ad2d14e8
+description: Scrolle, sortiere, wähle aus und zoome in Hunderten Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
+source: ef6a7cc0ca9a
 ---
 
 `createTablePlot` zeigt Zeilen und Spalten mit den Werten der anderen Diagramme. Datenformat, Gesten,
-Befehle und Ereignisse sind dieselben, und auch mit 25 Millionen Zeilen bleibt es flüssig. Zoom heraus,
+Befehle und Ereignisse sind dieselben, und auch mit Hunderten Millionen Zeilen bleibt es flüssig. Zoom heraus,
 bis alle Zeilen passen, und der Text wird zu Balken und Farben.
 
 ::example{name="table"}
@@ -112,9 +112,12 @@ Ein Klick auf den Kopf sortiert aufsteigend, dann absteigend, dann gar nicht meh
 
 ::code{name="sort"}
 
-Fehlende Werte stehen immer am Ende, und Zeilen mit demselben Wert behalten ihre Reihenfolge. Sortiert
-wird in kleinen Schritten, damit die Seite bedienbar bleibt. Bis die neue Reihenfolge fertig ist, zeigt
-die Tabelle die alte. Die Option `sort` setzt die erste Reihenfolge. Um die Ansicht in dieser Zeit
+Fehlende Werte stehen immer am Ende, und Zeilen mit demselben Wert behalten ihre Reihenfolge. Die ersten
+Zeilen der neuen Reihenfolge erscheinen sofort, auch bei 100 Millionen Zeilen, denn die Tabelle sucht nur
+die sichtbaren Zeilen, und andere erst beim Scrollen dorthin. Zuerst alle Zeilen sortiert sie, wenn eine Spalte
+kein typisiertes Array ist oder mehr als 4.096 Kategorien hat, oder wenn die Seite kein WebAssembly
+erlaubt. Das läuft in kleinen Schritten. Bis die neue Reihenfolge fertig ist, zeigt die Tabelle die alte,
+und `isOrdering` in `getStateSnapshot()` ist `true`. Die Option `sort` setzt die erste Reihenfolge. Um die Ansicht in dieser Zeit
 zurückzusetzen, nimm `commands.fitRows()`. Ein `viewport` in `update`, der die zuletzt gemeldete
 Ansicht wiederholt, gilt als zurückgereicht und ändert nichts.
 
@@ -269,7 +272,14 @@ und hat größere Ziele für Finger.
 ## Wie sie schnell bleibt
 
 - Die Tabelle fasst nur die sichtbaren Zeilen an. Beim Scrollen spielt ihre Zahl also keine Rolle.
-- Sortiert wird mit einem Radixsort über die typisierten Arrays, in Schritten von 8 ms.
+- Nach dem Sortieren schätzt die Tabelle an einer Stichprobe, welche Werte zu sehen sind, und findet ihre
+  Zeilen in einem Durchlauf. Die Idee stammt von
+  [Floyd und Rivest](https://doi.org/10.1145/360680.360691) (1975). Eine Liste aller
+  Zeilen in ihrer Reihenfolge folgt nur für die Übersicht, oder wenn du dir viele Stellen ansiehst. Ein Radixsort
+  erstellt sie im Hintergrund. Ab etwa 500 Millionen Zeilen passt sie nicht mehr in den Speicher eines Browsers.
+  Dann sucht die Tabelle weiter nur die sichtbaren Zeilen.
+- Eine Auswahl ist ein Bit pro Zeile. Zur Liste wird sie erst, wenn du `sourceIndices` liest. Die Markierungen
+  neben der Bildlaufleiste entstehen aus Zählungen, auch in einer sortierten Tabelle.
 - Die Übersicht liest vorbereitete Zusammenfassungen von je 128 Zeilen, für jede Spalte. Sie entstehen
   im Hintergrund, sobald du herauszoomst, in höchstens 5 ms pro Bild.
 

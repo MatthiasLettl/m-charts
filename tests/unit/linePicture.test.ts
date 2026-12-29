@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 
-import { getCoverWeight, LineCover } from '../../packages/m-charts/src/m-line/core/lineCover.ts';
+import { LineCover } from '../../packages/m-charts/src/m-line/core/lineCover.ts';
 import { LineScene, type LineDraw, type LineFrame, type LineSceneOptions } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
 import { resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
 
 let state = 3;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const range = (min: number, size: number) => ({ max: min + size, min });
 
 type Segment = readonly [x0: number, y0: number, x1: number, y1: number];
@@ -21,14 +21,24 @@ function createStrip([x0, y0, x1, y1]: Segment, radius: number, end: number): (x
   };
 }
 
+/** One line of a single segment. Null when it is hidden, or else the part that shows. */
+function coverSegment(cover: LineCover, [x0, y0, x1, y1]: Segment, radius: number, alpha: number): Segment | null {
+  const { found, looks, places } = cover.lists;
+  places.set([x0, y0, 0, 0, x1, y1, 0, 0]);
+  looks.set([Math.round(alpha * 255) * 2 ** 24, radius * 64, 0, 0]);
+  cover.coverPoints(2);
+  cover.finishLine();
+  return cover.foundCount === 0 ? null : [found[0]!, found[1]!, found[5]!, found[6]!];
+}
+
 // A segment only counts as hidden where the ones before it let nothing through.
-for (const alpha of [1, 0.8]) {
+for (const alpha of [1, 0.8]) for (const hasKernels of [true, false]) {
   const [width, height, step] = [160, 90, 0.5];
   let hiddenCount = 0;
   let cutCount = 0;
   for (let round = 0; round < 12; round += 1) {
     const [minWidth, maxWidth] = [1 + random(), 3 + random() * 6];
-    const cover = new LineCover(width, height, minWidth, maxWidth);
+    const cover = new LineCover(width, height, minWidth, maxWidth, 1, hasKernels);
     const columns = width / step;
     // Share of the light that still comes through at each place.
     const light = new Float64Array(columns * height / step).fill(1);
@@ -45,29 +55,29 @@ for (const alpha of [1, 0.8]) {
     };
     const maxLight = alpha === 1 ? 0 : 1 / 254;
     for (let line = 0; line < 900; line += 1) {
-      const radius = (line % 3 === 0 ? minWidth : minWidth + random() * (maxWidth - minWidth)) / 2;
+      const radius = Math.round((line % 3 === 0 ? minWidth : minWidth + random() * (maxWidth - minWidth)) * 32) / 64;
       const x = random() * width;
       const segment: Segment = line % 7 === 0 ? [x, random() * height, x + random() * 40, random() * height]
         : [x, 45 + (random() - 0.5) * 30, x + random() * 8, 45 + (random() - 0.5) * 30];
       const [x0, y0, x1, y1] = segment;
-      const isVisible = cover.find(x0, y0, x1, y1, radius);
-      const { from, to } = cover;
-      if (!isVisible) hiddenCount += 1;
-      else if (from > 0 || to < 1) cutCount += 1;
-      const getDrawnDistance = createStrip([x0 + from * (x1 - x0), y0 + from * (y1 - y0), x0 + to * (x1 - x0), y0 + to * (y1 - y0)], radius, radius);
+      const drawn = coverSegment(cover, segment, radius, alpha);
+      if (drawn === null) hiddenCount += 1;
+      else if (Math.hypot(drawn[2] - drawn[0], drawn[3] - drawn[1]) < Math.hypot(x1 - x0, y1 - y0) - 1) cutCount += 1;
+      const getDrawnDistance = createStrip(drawn ?? segment, radius, radius);
       const own = new Set<number>();
       visit(segment, radius, radius, (at, px, py) => {
         own.add(at);
-        if (!isVisible || getDrawnDistance(px, py) > 0) assert.ok(light[at]! <= maxLight, `Something visible is missing at ${px}, ${py}.`);
+        if (drawn === null || getDrawnDistance(px, py) > 1e-3) assert.ok(light[at]! <= maxLight, `Something visible is missing at ${px}, ${py}.`);
       });
-      cover.add(x0, y0, x1, y1, radius, radius, getCoverWeight(alpha));
-      cover.finishLine();
       for (const at of own) light[at]! *= 1 - alpha;
       if (line % 25 !== 0) continue;
       // All lines through a hidden part of a group are hidden.
       const group = Math.floor(random() * cover.groupCount);
       const top = 32 + random() * 20;
-      if (!cover.isGroupHidden(group, top, top + 6)) continue;
+      cover.lists.tops.fill(1).fill(top, group, group + 1);
+      cover.lists.bottoms.fill(0).fill(top + 6, group, group + 1);
+      assert.equal(cover.testGroups(), cover.lists.isVisible[group]);
+      if (cover.lists.isVisible[group] === 1) continue;
       const left = group * cover.groupPx;
       visit([left, top, left + cover.groupPx, top + 6], maxWidth / 2, 0, (at) => assert.ok(light[at]! <= maxLight));
     }
@@ -76,7 +86,39 @@ for (const alpha of [1, 0.8]) {
   assert.ok(cutCount > 100, `${cutCount} shorter segments of opacity ${alpha}`);
 }
 
-const [widthPx, heightPx] = [420, 220];
+// Rows far outside of the plot hide and show the same with and without kernels, and their lines stay where they are.
+{
+  const [width, height] = [160, 90];
+  const covers = [true, false].map((hasKernels) => new LineCover(width, height, 1.5, 6, 1, hasKernels));
+  const getFar = () => 10 ** (random() * 12) * (random() < 0.15 ? -1 : 1);
+  for (let round = 0; round < 3_000; round += 1) {
+    // Level and upright lines, almost level ones, and all others.
+    const [unitX, unitY] = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, random() * 1e-7], [random() - 0.5, random() - 0.5]][round % 6]!;
+    const [x, y, before, after] = [random() * width, random() * height, getFar(), round % 7 < 3 ? random() * 50 : getFar()];
+    const radius = Math.round((0.75 + random() * 2.25) * 64) / 64;
+    const dash = round % 5 === 0 ? 1 << 13 : 0;
+    const top = round % 2 === 0 ? getFar() : random() * height;
+    const bottom = top + (round % 4 < 2 ? getFar() : random() * 20);
+    const baseline = [getFar(), -getFar(), random() * height, NaN, Infinity][round % 5]!;
+    const results = covers.map((cover) => {
+      const { bottoms, cells, found, groups, isVisible, looks, places, tops } = cover.lists;
+      if (round % 500 === 0) for (const list of [cells, groups, cover.lists.areas]) list.fill(0);
+      places.set([x - before * unitX!, y - before * unitY!, 3, 7, x + after * unitX!, y + after * unitY!, 0, 0]);
+      looks.set([0xff00_0000, radius * 64 | dash, 0, 0]);
+      cover.coverPoints(2);
+      cover.finishLine();
+      if (round % 500 < 6 && before > 0 && after > 0) assert.ok(cover.foundCount > 0, `The line in round ${round} is missing.`);
+      tops.fill(top);
+      bottoms.fill(bottom);
+      return [found.slice(0, cover.foundCount * 5), cover.testGroups(), isVisible.slice(), cover.coverAreas(baseline, 3, 1, 5), isVisible.slice(), cells]
+        .map((part) => typeof part === 'number' ? String(part) : Buffer.from(part.buffer, part.byteOffset, part.byteLength).toString('base64'));
+    });
+    assert.ok(results[0]!.every((part, index) => part === results[1]![index]), `Kernels do something else in round ${round}.`);
+  }
+  for (const cover of covers) cover.release();
+}
+
+let [widthPx, heightPx] = [420, 220];
 /** Positions have fewer digits on the GPU. */
 const TOLERANCE = 0.03;
 
@@ -117,54 +159,73 @@ function drawPixels({ draws }: LineFrame): Uint32Array {
   return Uint32Array.from(uncertain, (index, pixel) => index > opaque[pixel]! || isAreaUncertain[pixel] === 1 ? 0
     : (Math.round(color[pixel * 3]!) << 16 | Math.round(color[pixel * 3 + 1]!) << 8 | Math.round(color[pixel * 3 + 2]!)) + 1);
 
+  function paint(pixel: number, rgba: number, alpha: number): void {
+    const at = pixel * 3;
+    color[at] = color[at]! * (1 - alpha) + (rgba & 255) * alpha;
+    color[at + 1] = color[at + 1]! * (1 - alpha) + (rgba >>> 8 & 255) * alpha;
+    color[at + 2] = color[at + 2]! * (1 - alpha) + (rgba >>> 16 & 255) * alpha;
+  }
+
   /** Fills between a segment and the baseline. */
   function drawArea({ baselinePx, opacity, scissor, transform }: LineDraw, floats: Float32Array, words: Uint32Array, point: number): void {
-    const style = words[point * 5 + 3]!;
+    const at = point * 5;
+    const style = words[at + 3]!;
     if ((style & 8191) === 0) return;
-    const [x0, x1] = [0, 5].map((at) => floats[point * 5 + at]! * transform.scaleX + transform.x) as [number, number];
-    const [y0, y1] = [1, 6].map((at) => floats[point * 5 + at]! * transform.scaleY + transform.y) as [number, number];
-    const rgba = words[point * 5 + 2]!;
+    const x0 = floats[at]! * transform.scaleX + transform.x;
+    const x1 = floats[at + 5]! * transform.scaleX + transform.x;
+    const y0 = floats[at + 1]! * transform.scaleY + transform.y;
+    const y1 = floats[at + 6]! * transform.scaleY + transform.y;
+    const index = style >>> 16;
+    const rgba = words[at + 2]!;
     const alpha = (rgba >>> 24) / 255 * opacity;
-    for (let column = Math.max(scissor.x, Math.ceil(x0 - 0.5)); column < Math.min(scissor.x + scissor.width, x1 - 0.5); column += 1) {
+    const lastColumn = Math.min(scissor.x + scissor.width, x1 - 0.5);
+    for (let column = Math.max(scissor.x, Math.ceil(x0 - 0.5)); column < lastColumn; column += 1) {
       const y = y0 + (y1 - y0) * (column + 0.5 - x0) / (x1 - x0);
-      const [from, to] = [Math.min(y, baselinePx), Math.max(y, baselinePx)];
+      const from = Math.min(y, baselinePx);
+      const to = Math.max(y, baselinePx);
       const lastRow = Math.min(scissor.y + scissor.height, to + TOLERANCE - 0.5);
       for (let row = Math.max(scissor.y, Math.ceil(from - TOLERANCE - 0.5)); row < lastRow; row += 1) {
         const pixel = row * widthPx + column;
-        if (style >>> 16 <= areaDepth[pixel]!) continue;
+        if (index <= areaDepth[pixel]!) continue;
         if (row + 0.5 < from + TOLERANCE || row + 0.5 > to - TOLERANCE) {
           isAreaUncertain[pixel] = 1;
           continue;
         }
         if (alpha === 1) isAreaUncertain[pixel] = 0;
-        areaDepth[pixel] = style >>> 16;
-        for (let channel = 0; channel < 3; channel += 1) {
-          color[pixel * 3 + channel] = color[pixel * 3 + channel]! * (1 - alpha) + (rgba >>> channel * 8 & 255) * alpha;
-        }
+        areaDepth[pixel] = index;
+        paint(pixel, rgba, alpha);
       }
     }
   }
 
   function drawSegment({ scissor, transform }: LineDraw, floats: Float32Array, words: Uint32Array, point: number): void {
-    const style = words[point * 5 + 3]!;
+    const at = point * 5;
+    const style = words[at + 3]!;
     const radius = (style & 8191) / 64;
     if (radius === 0) return;
-    const toX = (at: number) => floats[at * 5]! * transform.scaleX + transform.x;
-    const toY = (at: number) => floats[at * 5 + 1]! * transform.scaleY + transform.y;
-    const [x0, y0, x1, y1] = [toX(point), toY(point), toX(point + 1), toY(point + 1)];
-    const getDistance = createStrip([x0, y0, x1, y1], radius, radius);
-    const rgba = words[point * 5 + 2]!;
+    const x0 = floats[at]! * transform.scaleX + transform.x;
+    const x1 = floats[at + 5]! * transform.scaleX + transform.x;
+    const y0 = floats[at + 1]! * transform.scaleY + transform.y;
+    const y1 = floats[at + 6]! * transform.scaleY + transform.y;
+    const length = Math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2);
+    const unitX = length === 0 ? 1 : (x1 - x0) / length;
+    const unitY = length === 0 ? 0 : (y1 - y0) / length;
+    const index = style >>> 16;
+    const rgba = words[at + 2]!;
     const alpha = (rgba >>> 24) / 255;
     const firstRow = Math.max(scissor.y, Math.floor(Math.min(y0, y1) - radius - 1));
     const lastRow = Math.min(scissor.y + scissor.height, Math.ceil(Math.max(y0, y1) + radius + 1));
     const firstColumn = Math.max(scissor.x, Math.floor(Math.min(x0, x1) - radius - 1));
     const lastColumn = Math.min(scissor.x + scissor.width, Math.ceil(Math.max(x0, x1) + radius + 1));
     for (let row = firstRow; row < lastRow; row += 1) {
+      const down = row + 0.5 - y0;
       for (let column = firstColumn; column < lastColumn; column += 1) {
         const pixel = row * widthPx + column;
-        const index = style >>> 16;
         if (index <= depth[pixel]!) continue;
-        const distance = getDistance(column + 0.5, row + 0.5);
+        const right = column + 0.5 - x0;
+        const along = right * unitX + down * unitY;
+        // As in `createStrip`, which would be slow for so many segments.
+        const distance = Math.max(Math.abs(down * unitX - right * unitY), Math.max(-along, along - length)) - radius;
         if (distance > TOLERANCE) continue;
         if (distance > -TOLERANCE) {
           uncertain[pixel] = Math.max(uncertain[pixel]!, index);
@@ -175,15 +236,13 @@ function drawPixels({ draws }: LineFrame): Uint32Array {
           isAreaUncertain[pixel] = 0;
         }
         depth[pixel] = index;
-        for (let channel = 0; channel < 3; channel += 1) {
-          color[pixel * 3 + channel] = color[pixel * 3 + channel]! * (1 - alpha) + (rgba >>> channel * 8 & 255) * alpha;
-        }
+        paint(pixel, rgba, alpha);
       }
     }
   }
 }
 
-function assertSamePixels(scene: LineScene, reference: LineScene, message: string, { edgePx = 2, maxCount = 0, maxDifference = 0 } = {}): void {
+function assertSamePixels(scene: LineScene, reference: LineScene, message: string, { edgePx = 2, maxCount = 0, maxDifference = 0, minShare = 1 / 3 } = {}): void {
   assert.equal(scene.isCoarse, false, message);
   const [own, expected] = [drawPixels(scene.getFrame()), drawPixels(reference.getFrame())];
   const { width, x: left } = scene.getFrame().draws[0]!.scissor;
@@ -195,7 +254,7 @@ function assertSamePixels(scene: LineScene, reference: LineScene, message: strin
     comparedCount += 1;
     if ([0, 8, 16].some((shift) => Math.abs((own[pixel]! - 1 >>> shift & 255) - (expected[pixel]! - 1 >>> shift & 255)) > maxDifference)) differentCount += 1;
   }
-  assert.ok(comparedCount > own.length / 3, `${message}: ${comparedCount} pixels are certain`);
+  assert.ok(comparedCount > own.length * minShare, `${message}: ${comparedCount} pixels are certain`);
   assert.ok(differentCount <= maxCount, `${message}: ${differentCount} of ${comparedCount} pixels are different`);
 }
 
@@ -241,6 +300,12 @@ for (const [name, columns, options, limits] of [
   ['connected gaps', createColumns(300, 100, (row) => row % 7 === 3 ? Number.NaN : noise()), { connectGaps: true }, {}],
   ['wide', createColumns(300, 100, noise), { lineWidthScale: 1.9 }, {}],
   ['transparent', createColumns(300, 100, noise), { opacityScale: 0.4 }, { maxDifference: 2 }],
+  // Hidden lines are one step of a color at most, and every line in front of them rounds once.
+  ['faint', createColumns(4_000, 60, noise), { opacityScale: 0.06 }, { maxDifference: 2, minShare: 0.1 }],
+  // Every row looks different, so it shows which part of a line is in front of the others.
+  ['own looks', ((columns) => ({
+    ...columns, color: Uint32Array.from(columns.x, () => (Math.floor(random() * 0xffffff) << 8 | 100) >>> 0), width: Float32Array.from(columns.x, () => 1 + random() * 5),
+  }))(createColumns(100, 300, noise)), {}, { maxDifference: 2 }],
   ['selection', createColumns(300, 100, noise), { selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => 12_000 + index * 2) }, { maxDifference: 1 }],
   ['few digits', (({ x, y: { a }, ...columns }) => ({ ...columns, x: x.map(toNow) as Float64Array, y: { a: Float64Array.from(a!, toNow) } }))(
     createColumns(4_000, 100, noise)), {}, {}],
@@ -249,10 +314,17 @@ for (const [name, columns, options, limits] of [
   const reference = createReference(columns, options);
   for (const viewport of name === 'few digits' ? nowViews : views) {
     for (const own of [scene, reference]) own.update({ viewport });
-    // Little time per frame gives the same picture, only later.
+    // Little time per frame gives the same picture, only later. What is on the GPU stays there meanwhile.
+    const sent = new Map<LineDraw['points'], number>();
     for (let frame = 0; frame === 0 || scene.isCoarse; frame += 1) {
-      scene.getFrame(performance.now() + 0.5, true);
+      const { draws } = scene.getFrame(performance.now() + 0.5, true);
+      for (const { points } of draws) {
+        assert.equal(sent.get(points) ?? points.version, points.version, `${name}: points only go to the GPU once`);
+        if (points.isFinal && points.count >= 2 ** 14) sent.set(points, points.version);
+      }
       assert.ok(frame < 10_000, 'A picture gets ready.');
+      // The rows of a large table are put in order between two frames.
+      await new Promise((resolve) => setImmediate(resolve));
     }
     while (!scene.prepareMargins(performance.now() + 0.5));
     assertSamePixels(scene, reference, name, limits);
@@ -273,6 +345,8 @@ for (const [low, high] of [[-10, 20], [6.5, 12.8], [-2.8, 3.5]] as const) {
 }
 
 // An area reaches from its line to the baseline, also where the view shows neither of them. An edge of the view moves with it.
+// So many large areas take long to draw here, so the view is smaller.
+[widthPx, heightPx] = [260, 120];
 for (const [low, high] of [[1, 9], [15, 16], [-6, -5]] as const) {
   const columns = createColumns(300, 100, () => low + random() * (high - low));
   for (const areaBaseline of [0, 5, 30, Number.NaN, 'bottom', 'top'] as const) {
@@ -289,6 +363,7 @@ for (const [low, high] of [[1, 9], [15, 16], [-6, -5]] as const) {
     }
   }
 }
+[widthPx, heightPx] = [420, 220];
 
 // New rows give the same picture as all rows at once, in a view that stays and in one that follows them. Some come late.
 for (const isFollowing of [false, true]) {
@@ -364,6 +439,75 @@ for (const isFollowing of [false, true]) {
     // The reference draws dots last, and so loses the ones behind a transparent selection.
     assertSamePixels(scene, reference, `step ${step}`, { edgePx: 8, maxCount: 20, maxDifference: 1 });
   }
+}
+
+// A few long lines take several frames, too. Until then nobody sees half of one, and no subplot waits for the others.
+for (const looks of ['same', 'own'] as const) {
+  const count = 200_000;
+  const createY = (gap: number) => Float32Array.from({ length: count }, (_, row) => row % 5_000 < gap ? Number.NaN : noise());
+  const columns: LineColumns = {
+    ids: [], x: Float64Array.from({ length: count }, (_, row) => row / count * 10), y: { a: createY(0), b: createY(40) },
+    ...(looks === 'own' && { color: Uint32Array.from({ length: count }, (_, row) => (row * 7_919 << 8 | 160) >>> 0), width: Float32Array.from({ length: count }, (_, row) => 1 + row % 5) }),
+  };
+  const spec = resolveLineSpec({ plots: ['p', 'q', 'r'].map((id) => ({ id, label: id, lines: [{ yKey: 'a' }, { yKey: 'b' }] })), xLabel: 'X' });
+  const getViewport = (step: number) => ({ x: range(4 - step / 80, 2 + step / 40), yByPlot: { p: range(0, 10), q: range(2, 6), r: range(-1, 12) } });
+  const options = { columns, navigatorCssPx: 0, spec, viewport: getViewport(0) };
+  const scene = new LineScene(options);
+  scene.resize(2_400, heightPx, 2_400);
+  scene.getFrame();
+  const shown = new Map<number, Set<LineDraw['points']>>();
+  let coarseCount = 0;
+  const check = () => {
+    const { draws } = scene.getFrame(performance.now(), true);
+    if (scene.isCoarse) coarseCount += 1;
+    for (const { count: drawn, first, kind, points, scissor } of draws) {
+      if (kind !== 'line') continue;
+      assert.equal(points.words[(first + drawn) * 5 - 2], 0, 'The last line has an end.');
+      shown.set(scissor.y, (shown.get(scissor.y) ?? new Set()).add(points));
+    }
+  };
+  for (let step = 1; step <= 240; step += 1) {
+    scene.update({ viewport: getViewport(step) });
+    check();
+  }
+  assert.equal(shown.size, 3);
+  for (const lists of shown.values()) assert.ok(lists.size > 2, `${lists.size} pictures of a subplot`);
+  assert.equal(coarseCount, 240);
+  // Every point is the same as without pauses.
+  const other = new LineScene(options);
+  other.resize(2_400, heightPx, 2_400);
+  other.getFrame();
+  for (const own of [scene, other]) own.update({ viewport: { ...getViewport(0), x: range(4, 2) } });
+  for (let frame = 0; frame === 0 || scene.isCoarse; frame += 1) {
+    assert.ok(frame < 1_000);
+    check();
+  }
+  const [inSteps, atOnce] = [scene, other].map((own) => Buffer.concat(own.getFrame().draws.filter(({ kind }) => kind === 'line')
+    .map(({ count: drawn, first, points }) => Buffer.from(points.words.slice(first * 5, (first + drawn) * 5).buffer))));
+  assert.ok(inSteps!.length > 1_000 && inSteps!.equals(atOnce!), `Long lines with ${looks} looks are the same in steps.`);
+}
+
+// Time decides how many draw calls the lines take, but not their order, which shows at the smooth edges.
+for (const [name, isTransparent] of [
+  ['solid', () => false], ['transparent in front', (series: number) => series > 280], ['transparent behind', (series: number) => series < 40],
+  ['one of them transparent', (series: number) => series === 150], ['transparent', () => true],
+] as const) for (const visualizationMode of ['line', 'area'] as const) {
+  const { ids, series, x, y } = createColumns(300, 400, (row) => row % 11 < 2 ? Number.NaN : row % 300 / 30 + random());
+  const color = Uint32Array.from(series!, (own) => (own * 7_919 << 8 | (isTransparent(own) ? 100 : 255)) >>> 0);
+  const [inSteps, atOnce] = [true, false].map((hasSteps) => {
+    const scene = createScene({ color, ids, series: series!, x, y }, { areaOpacity: 1, visualizationMode });
+    scene.resize(1_600, 900, 1_600);
+    for (let frame = 0; hasSteps && (frame === 0 || scene.isCoarse); frame += 1) scene.getFrame(performance.now(), true);
+    const draws = scene.getFrame().draws.slice(1);
+    const kinds = ['area', 'line', 'mark'].map((kind) => Buffer.concat(draws.filter((draw) => draw.kind === kind).map(({ count, first, points }) => {
+      const { buffer, byteOffset } = points.getUpload();
+      return Buffer.from(buffer as ArrayBuffer, byteOffset + first * 20, count * 20);
+    })));
+    return { drawCount: draws.length, kinds };
+  });
+  const message = `${visualizationMode}s, ${name}`;
+  assert.ok(inSteps!.drawCount > atOnce!.drawCount, `${message}: ${inSteps!.drawCount} and ${atOnce!.drawCount} draw calls`);
+  assert.ok(inSteps!.kinds.every((own, kind) => own.equals(atOnce!.kinds[kind]!)), `${message}: the order is the same`);
 }
 
 console.log('line picture tests passed');

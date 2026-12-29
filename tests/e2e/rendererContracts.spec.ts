@@ -56,6 +56,18 @@ for (const chart of charts) {
     expect(result).toMatchObject({ renderer: 'webgpu', state: 'ready' });
   });
 
+  test(`${chart} draws again after each lost graphics card, and stops when that never works`, async ({ page }) => {
+    test.skip(!hardware);
+    const lose = (when: string) => page.evaluate(async ({ fixture, chart, when }) => (await import(fixture)).loseDevices(chart, when), { fixture, chart, when });
+    expect(await lose('afterPicture')).toEqual({ events: Array.from({ length: 5 }, () => ['lost', 'restored']).flat(), state: 'ready' });
+    const error = 'The graphics card was lost several times before the chart was drawn. Its memory may not be enough.';
+    expect(await lose('atStart')).toEqual({ events: ['lost', 'lost', 'lost', 'lost', error], state: 'error' });
+    // Scatter plots draw soon after they report that the graphics card is back.
+    const { events, state } = await lose('atPicture');
+    expect(events.filter((event: string) => event !== 'restored')).toEqual(['lost', 'lost', 'lost', 'lost', error]);
+    expect(state).toBe('error');
+  });
+
   for (const renderer of ['webgl2', 'webgpu', 'auto'] as const) {
     test(`${chart} ${renderer} consumes one stream exactly once and preserves its first batch`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
@@ -251,6 +263,15 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       await plot.evaluate((p) => p.dispose());
       await plot.dispose();
     }
+  });
+
+  test(`${renderer} draws the bars that a listener changed during the upload`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const drawn = await page.evaluate(async ({ fixture, renderer }) => (
+      await import(fixture)
+    ).redrawDuringUpload(renderer), { fixture, renderer });
+    expect(drawn).toHaveLength(2);
+    expect(drawn[1]).toBe(drawn[0]);
   });
 
   test(`${renderer} distinguishes external histogram bars from computed bins`, async ({ page }) => {
@@ -968,7 +989,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       const difference = await page.evaluate(async ({ fixture, shots }) => (await import(fixture)).comparePngs(...shots), { fixture, shots });
       expect(difference.painted).toBeGreaterThan(0.2);
       // Wide lines have round ends. The selection gives them to every line of the reference, but not to those of a picture.
-      expect(difference.mean).toBeLessThan(look === 'selected' ? 1 : 0.02);
+      // Without a GPU that changes three times as many pixels at the edges of the lines, each by about one sample of four.
+      expect(difference.mean).toBeLessThan(look !== 'selected' ? 0.02 : hardware ? 1 : 2);
       expect(difference.strong).toBeLessThan(look === 'selected' ? 0.005 : 0.0002);
     });
   }

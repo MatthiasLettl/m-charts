@@ -7,8 +7,9 @@ const SLOW_FRAME_MS = 20;
 const SLOW_REST_MS = 60;
 /** Below this time a whole image is as good as drawing directly. */
 const FAST_IMAGE_MS = 14;
+/** So many times the duration of `SLOW_FRAME_MS` within a few frames, and images are better. */
 const SLOW_FRAMES = 3;
-/** Frames to measure after a late one. */
+/** Frames to measure after a late one, or after one with more marks than before. */
 const MEASURED_FRAMES = 8;
 /** Space around the view that a gesture can reveal, as a share of its shorter side. */
 const ROOM = 0.15;
@@ -35,15 +36,18 @@ export interface MovingImageStep {
   readonly kind: MapPart['kind'];
 }
 
-/** What a renderer does for one image at a time. */
+/** What images are for: gestures, or all strokes of a view at rest. */
+export type MovingImagePurpose = 'moving' | 'strokes';
+
+/** What a renderer does for one image of each purpose at a time. */
 export interface MovingImageBackend {
   /** False when there is no GPU to draw with. */
-  beginMovingImage(frame: MapFrame): boolean;
+  beginMovingImage(frame: MapFrame, purpose: MovingImagePurpose): boolean;
   /** Draws above everything that the steps before it have drawn. */
-  drawMovingImageStep(frame: MapFrame, step: MovingImageStep): void;
-  endMovingImage(): MapImage;
+  drawMovingImageStep(frame: MapFrame, step: MovingImageStep, purpose: MovingImagePurpose): void;
+  endMovingImage(purpose: MovingImagePurpose): MapImage;
   /** Frees what only drawing needs. */
-  releaseMovingImageWork(): void;
+  releaseMovingImageWork(purpose: MovingImagePurpose): void;
   /** Resolves when the GPU is done with everything so far. */
   waitForGpu(): Promise<unknown>;
 }
@@ -70,6 +74,8 @@ export class MovingImages {
   private front: MovedImage | null = null;
   private isActive = false;
   private measuredAt = 0;
+  /** When `onSlow` was called. */
+  private reducedAt = 0;
   /** How long the page waits to hear about the end of a step, besides the time of the step itself. */
   private reportMs = 0;
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,39 +85,53 @@ export class MovingImages {
   private toMeasure = 0;
   private work: Moved | null = null;
 
-  constructor(private readonly backend: MovingImageBackend, private readonly onNeeded: () => void) {}
+  constructor(private readonly backend: MovingImageBackend, private readonly onNeeded: () => void, private readonly onSlow: (share: number) => void) {}
 
-  /** Call it after a frame that has all marks. */
-  measure(isPreview: boolean): void {
+  /**
+   * Call it after a frame that has drawn its marks itself. `onSlow` hears which share of them there would be time for.
+   * Some browsers ask for no other frame before the GPU is done, so it is never behind.
+   */
+  measure(scene: MapScene, isPreview: boolean): void {
+    const hasImages = canMove(scene);
     const startedAt = performance.now();
     // Also at the start of a gesture. Some browsers wait for the GPU before the next frame.
-    if (startedAt - this.drawnAt > SLOW_FRAME_MS) this.toMeasure = MEASURED_FRAMES;
+    if (scene.isGrowing || startedAt - this.drawnAt > SLOW_FRAME_MS) this.toMeasure = MEASURED_FRAMES;
     this.drawnAt = startedAt;
-    if (this.isActive || this.toMeasure === 0) return;
+    if (this.toMeasure === 0) return;
     this.toMeasure -= 1;
     void this.backend.waitForGpu().then(() => {
       const at = performance.now();
       const durationMs = at - Math.max(startedAt, this.measuredAt);
       this.measuredAt = at;
-      if (isPreview) this.slowFrames = durationMs > SLOW_FRAME_MS ? this.slowFrames + 1 : 0;
+      const isSlow = durationMs > SLOW_FRAME_MS;
+      // The frames that are already on their way still have as many marks.
+      if (isSlow && startedAt >= this.reducedAt) {
+        this.reducedAt = at;
+        this.onSlow(SLOW_FRAME_MS / durationMs);
+      }
+      if (!hasImages) return;
+      if (isPreview) this.slowFrames = isSlow ? this.slowFrames + durationMs / SLOW_FRAME_MS : Math.max(0, this.slowFrames - 1);
       if (this.isActive || (this.slowFrames < SLOW_FRAMES && durationMs <= SLOW_REST_MS)) return;
       this.isActive = true;
       this.onNeeded();
     });
   }
 
-  /** A frame with the last image. Null when the GPU keeps up, or when the ground is not flat. */
-  getFrame(scene: MapScene): MapFrame | null {
+  /**
+   * A frame with the last image. Null when the GPU keeps up, or when the ground is not flat. With `parts` the view is
+   * at rest, and the image only stands for these ones until they have an image of their own.
+   */
+  getFrame(scene: MapScene, parts?: readonly MapPart[]): MapFrame | null {
     if (!this.isActive || !canMove(scene)) return null;
-    if (this.front === null) this.drawNow(scene);
+    if (this.front === null && parts === undefined) this.drawNow(scene);
     const { front } = this;
     if (front === null) return null;
     const { camera } = scene;
     const ground = getImageMatrix(front.frame.camera, camera);
     if (ground === null) return null;
-    if (this.work === null && !isSameView(front.camera, camera)) this.start(scene, true);
+    if (parts === undefined && this.work === null && !isSameView(front.camera, camera)) this.start(scene, true);
     const { heightPx, pixelRatio, sizeScale, widthPx } = scene.getSize();
-    const image = { ground, image: front.image, kept: this.work?.frame.parts ?? [], kind: 'image' as const, parts: front.frame.parts };
+    const image = { ground, image: front.image, kept: [...this.work?.frame.parts ?? [], ...parts ?? []], kind: 'image' as const, parts: front.frame.parts };
     return { camera, heightPx, parts: [image, ...scene.getHoverParts()], pixelRatio, sizeScale, widthPx };
   }
 
@@ -119,6 +139,11 @@ export class MovingImages {
   prepare(scene: MapScene): void {
     if (!this.isActive || this.work !== null || !canMove(scene) || !scene.areOrdersSettled()) return;
     if (this.front === null || !isSameView(this.front.camera, scene.camera)) this.start(scene, false);
+  }
+
+  /** The processor does the work of the GPU. */
+  useSoftware(): void {
+    for (const kind of ['point', 'stroke'] as const) this.stepCounts[kind] = STEP_LIMITS[kind].min;
   }
 
   /** Forgets the images, since the marks changed. */
@@ -141,7 +166,7 @@ export class MovingImages {
     const sides = widthPx + heightPx;
     const maxRoom = (Math.sqrt(sides * sides + 4 * Math.max(0, MAX_ROOM_PIXELS - pixels)) - sides) / 4;
     const room = Math.floor(Math.min(maxRoom, Math.min(widthPx, heightPx) * ROOM));
-    const frame = scene.getFrame(isPreview, room / pixelRatio);
+    const frame = scene.getImageFrame(isPreview, room / pixelRatio);
     return { camera: scene.camera, frame, versions: getVersions(frame.parts) };
   }
 
@@ -149,7 +174,7 @@ export class MovingImages {
     this.work = null;
     const work = this.createWork(scene, true);
     if (work === null || !this.begin(work)) return;
-    for (const step of createMovingSteps(work.frame.parts, () => Infinity)) this.backend.drawMovingImageStep(work.frame, step);
+    for (const step of createMovingSteps(work.frame.parts, () => Infinity)) this.backend.drawMovingImageStep(work.frame, step, 'moving');
     this.finish(work);
   }
 
@@ -173,7 +198,7 @@ export class MovingImages {
       }
       isBegun = true;
       const startedAt = performance.now();
-      this.backend.drawMovingImageStep(frame, step);
+      this.backend.drawMovingImageStep(frame, step, 'moving');
       await this.backend.waitForGpu();
       gpuMs += this.finishStep(step, performance.now() - startedAt);
     }
@@ -204,15 +229,15 @@ export class MovingImages {
 
   private begin({ frame }: Moved): boolean {
     clearTimeout(this.releaseTimer);
-    return this.backend.beginMovingImage(frame);
+    return this.backend.beginMovingImage(frame, 'moving');
   }
 
   private finish(work: Moved): void {
-    const image = this.backend.endMovingImage();
+    const image = this.backend.endMovingImage('moving');
     this.front?.image.dispose();
     this.front = { ...work, image };
     this.releaseTimer = setTimeout(() => {
-      if (this.work === null) this.backend.releaseMovingImageWork();
+      if (this.work === null) this.backend.releaseMovingImageWork('moving');
     }, RELEASE_DELAY_MS);
   }
 }

@@ -4,6 +4,7 @@ import { createFastScatterClientDataView } from '../../packages/m-charts/src/m-s
 import { withScatterXOrder } from '../../packages/m-charts/src/m-scatter/core/xOrder.ts';
 import { createFastScatterPlot } from '../../packages/m-charts/src/m-scatter/engine/index.ts';
 import { createFastScatterEngine } from '../../packages/m-charts/src/m-scatter/engine/createScatterEngine.ts';
+import { appendXyEngineData } from '../../packages/m-charts/src/xy-plot/engine/createXyEngine.ts';
 import type {
   FastScatterEngineRendererLifecycleHandlers,
   FastScatterPlotOptions,
@@ -1094,5 +1095,137 @@ sharedColumns.x.set([0, 1]);
 const closeLast = mountShared();
 assert.equal(order(), undefined);
 closeLast();
+
+// A selection stays a mask of rows, and lists them only for those who read the list.
+{
+  const count = 5000;
+  const at = (row: number, step: number) => (row * step % 1009) / 1009;
+  const x = Float32Array.from({ length: count }, (_, row) => row % 97 === 0 ? Number.NaN : at(row, 389));
+  const y = Float32Array.from({ length: count }, (_, row) => at(row, 631));
+  const activeMask = Uint32Array.from({ length: Math.ceil(count / 32) }, (_, word) => word === count >> 5 ? 0xff : 0xffff_0f0f);
+  const isActive = (row: number) => (activeMask[row >>> 5]! >>> (row & 31) & 1) === 1;
+  const inside = (bounds: { x: { max: number; min: number }; y: { max: number; min: number } }) =>
+    Uint32Array.from({ length: count }, (_, row) => row).filter((row) => isActive(row) &&
+      x[row]! >= bounds.x.min && x[row]! <= bounds.x.max && y[row]! >= bounds.y.min && y[row]! <= bounds.y.max);
+  const isLazy = (source: object | undefined, key: string) => Object.getOwnPropertyDescriptor(source ?? {}, key)?.get !== undefined;
+  const maskHost = new FakeElement(document);
+  maskHost.setRect(320, 180);
+  const base = createOptions(rendererFactory);
+  const masked = createFastScatterPlot(maskHost as unknown as HTMLElement, {
+    ...base, columns: { activeMask, ids: Array.from({ length: count }, (_, row) => `row ${row}`), x, y: { y } },
+  });
+  const drawn = renderers.at(-1)!;
+  const [first, second] = [
+    { x: { max: 0.6, min: 0.2 }, y: { max: 0.9, min: 0.1 } }, { x: { max: 0.9, min: 0.5 }, y: { max: 0.4, min: 0 } },
+  ];
+  const plotId = base.spec.plots[0]!.id;
+  const event = masked.commands.selectRectangle({ bounds: { ...first, yKey: 'y' }, plotId })!;
+  const update = drawn.updates.at(-1)!;
+  assert.ok(isLazy(event, 'sourceIndices') && isLazy(update, 'selectedSourceIndices'));
+  assert.ok(isLazy(masked.commands.getStateSnapshot(), 'selectedSourceIndices'));
+  const expected = inside(first);
+  assert.equal(event.selectedCount, expected.length);
+  assert.deepEqual(event.sampleIds, [...expected.subarray(0, 5)].map((row) => `row ${row}`));
+  // Changes of anything else leave the selection as it is.
+  masked.commands.setViewport(createViewport(0, 0.5));
+  masked.update({ mode: 'pan' });
+  assert.ok(isLazy(masked.commands.getStateSnapshot(), 'selectedSourceIndices'));
+  assert.deepEqual(event.sourceIndices, expected);
+  assert.equal(event.sourceIndices, event.sourceIndices);
+  assert.equal(masked.commands.getStateSnapshot().selectedSourceIndices, event.sourceIndices);
+  assert.equal(update.selectedSourceIndices, event.sourceIndices);
+  // An app that keeps the selection itself gives the same list back.
+  masked.update({ selectedSourceIndices: event.sourceIndices });
+  assert.equal(masked.commands.getStateSnapshot().selectionFilters.length, 1);
+  assert.ok(isLazy(drawn.updates.at(-1), 'selectedSourceIndices'));
+
+  const union = Uint32Array.from(new Set([...expected, ...inside(second)])).sort();
+  const more = masked.commands.selectRectangle({ bounds: { ...second, yKey: 'y' }, kind: 'append', plotId })!;
+  assert.equal(more.selectedCount, union.length);
+  assert.deepEqual(more.sourceIndices, union);
+  // Rows from the app, some of which are not there yet.
+  masked.update({ selectedSourceIndices: Uint32Array.of(3, 1, count + 7) });
+  assert.equal(masked.commands.getStateSnapshot().selectionFilters.length, 0);
+  const mixed = masked.commands.selectRectangle({ bounds: { ...first, yKey: 'y' }, kind: 'append', plotId })!;
+  assert.deepEqual(mixed.sourceIndices, Uint32Array.from(new Set([1, 3, count + 7, ...expected])).sort());
+  const corners = [[0.1, 0.1], [0.8, 0.2], [0.4, 0.9]].map(([left, top]) => ({ x: left!, y: top! }));
+  const lasso = masked.commands.selectLasso({ plotId, points: corners })!;
+  const sameLasso = (await masked.commands.selectLassoAsync({ plotId, points: corners }))!;
+  assert.ok(lasso.selectedCount > 0);
+  assert.deepEqual(sameLasso.sourceIndices, lasso.sourceIndices);
+  assert.equal(masked.commands.clearSelection()?.selectedCount, 0);
+  assert.equal(masked.commands.getStateSnapshot().selectedSourceIndices.length, 0);
+  masked.dispose();
+}
+
+// The domain of many rows is measured in slices, so their navigator comes later.
+{
+  const manyHost = new FakeElement(document);
+  manyHost.setRect(320, 180);
+  const count = 2 ** 22 + 1;
+  const createColumns = (last: number) => {
+    const x = new Float32Array(count);
+    x[count - 1] = last;
+    return { ids: [], x, xKey: 'x', y: { y: new Float32Array(count) } };
+  };
+  const many = createFastScatterPlot(manyHost as unknown as HTMLElement, {
+    ...createOptions(() => new MockRenderer(() => {})), columns: createColumns(5),
+  });
+  const largest: number[] = [];
+  let wake = () => {};
+  many.on('overlaychange', ({ overlays }) => {
+    const navigator = overlays.find(({ kind }) => kind === 'navigator');
+    if (navigator?.kind !== 'navigator') return;
+    largest.push(Math.round(navigator.domain.max));
+    wake();
+  });
+  const appears = () => new Promise<void>((resolve) => { wake = resolve; });
+  // Rows that were replaced meanwhile must not leave their domain behind.
+  many.update({ columns: createColumns(90) });
+  await appears();
+  assert.deepEqual(largest, [95]);
+  // The old one stays until the new one is there.
+  many.update({ columns: createColumns(20) });
+  assert.equal(largest.at(-1), 95);
+  await appears();
+  assert.equal(largest.at(-1), 21);
+  // Nor may values that the app replaced in the same array.
+  const refilled = createColumns(40);
+  many.update({ columns: refilled });
+  refilled.x[count - 1] = 10;
+  many.update({ columns: { ...refilled } });
+  await appears();
+  assert.equal(largest.at(-1), 11);
+  // Nor the range of an axis that the app replaced for the same array.
+  const described = createColumns(10);
+  many.update({ columns: described });
+  many.update({ columns: { ...described, axisByColumn: { x: { domain: { max: 100, min: 0 }, encodedScale: 1, kind: 'numeric' } } } as typeof described });
+  await appears();
+  assert.equal(largest.at(-1), 105);
+  many.update({ columns: createColumns(4) });
+  many.dispose();
+}
+
+// A filter that changes while the GPU still takes the new rows of a stream stays.
+{
+  const getColumns = (count: number, mask: number) => ({
+    activeMask: Uint32Array.of(mask), ids: [], x: new Float64Array(count).fill(0.5), y: { y: new Float64Array(count).fill(0.5) },
+  });
+  let finish = () => {};
+  const createRenderer: FastScatterRendererFactory = () => Object.assign(new MockRenderer(() => {}), {
+    appendData: () => new Promise<void>((resolve) => { finish = resolve; }),
+  });
+  const stream = createFastScatterPlot(host as unknown as HTMLElement, { ...createOptions(createRenderer), columns: getColumns(2, 0b11) });
+  const added = appendXyEngineData(stream, () => ({
+    capacity: 4, columns: getColumns(4, 0b1111), dataDomain: { x: { max: 1, min: 0 }, yByPlot: {} }, startPoint: 2,
+  }));
+  await Promise.resolve();
+  stream.update({ columns: getColumns(4, 0b1010) });
+  finish();
+  await added;
+  const bounds = { x: { max: 1, min: 0 }, y: { max: 1, min: 0 }, yKey: 'y' };
+  assert.deepEqual([...stream.commands.selectRectangle({ bounds, plotId: 'plot-y' })!.sourceIndices], [1, 3]);
+  stream.dispose();
+}
 
 console.log('scatter-fast engine lifecycle tests passed');

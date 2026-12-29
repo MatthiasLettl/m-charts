@@ -1,11 +1,19 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
-import { decodeClientField, isClientSource } from '../../client-data-view/core/encoding.js';
+import { decodeClientField, getClientSource, isClientSource, type ClientAxisEncoding } from '../../client-data-view/core/encoding.js';
+import { startsWith, type ColumnCodes } from '../../client-data-view/core/fieldAccess.js';
+import { getFormula, getValueFormula } from '../../client-data-view/core/formulaColumn.js';
+import { createListField, type ClientDataFields } from '../../client-data-view/core/growingFields.js';
+import type { ClientDataFieldKind, ClientDataValue, ClientDataViewEvaluation } from '../../client-data-view/core/types.js';
 import {
-  createClientDataView, type ClientDataField, type ClientDataSet, type ClientDataView, type ClientDataViewEvaluation, type ClientDataViewState,
+  createClientDataView, type ClientDataField, type ClientDataSet, type ClientDataView, type ClientDataViewState,
   type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { createColumnSource, getColumnId, getColumnKey, getTableRowCount, NO_VALUES, resolveIndexDisplay, type TableColumnSource } from './columns.js';
-import type { TableColumns, TablePlotSpec } from './types.js';
+import { createRowLooks, createStyledLooks, type TableRowLooks } from './looks.js';
+import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
+import { getRowMaskCount } from '../../client-data-view/core/rowMask.js';
+import type { TableColumnKind, TableColumns, TablePlotSpec } from './types.js';
 
 /** Decoded columns of larger tables would need too much memory. They decode a value when it is read. */
 const MAX_DECODED_ROWS = 2_000_000;
@@ -56,12 +64,77 @@ export function createTableClientDataSet(
 /** @internal Columns that a client view changed or added, by the columns that the engine gets. */
 export const viewSources = new WeakMap<TableColumns, Readonly<Record<string, TableColumnSource>>>();
 
-/** @internal Reads a view. Columns that it does not change keep their arrays. */
-export function createTableViewReader({ fieldByKey, view }: TableClientViewBinding, columns: TableColumns) {
-  const rowCount = getTableRowCount(columns);
-  let styled: { readonly key: string; readonly looks: Pick<TableColumns, 'color' | 'colorFormat' | 'opacity'>; readonly styles: unknown } | null = null;
-  return (spec: TablePlotSpec): { readonly activeMask: Uint32Array; readonly columns: TableColumns } => {
+const viewLooks = new WeakMap<TableColumns, TableRowLooks>();
+
+/** @internal */
+export function getRowLooks(columns: TableColumns): TableRowLooks {
+  return viewLooks.get(columns) ?? createRowLooks(columns);
+}
+
+/** Lists of a stream, which get longer in place, by their fields. */
+const streamedLists = new WeakMap<ClientDataField, ArrayLike<ClientDataValue>>();
+
+/** @internal The columns of a stream as fields. `kinds` has the ones that the first batch tells. */
+export function createStreamedTableFields(columns: TableColumns, kinds: Map<string, ClientDataFieldKind>, extra: ClientDataFields): ClientDataFields {
+  const length = getTableRowCount(columns);
+  const fields: Record<string, ClientDataField> = { ...extra };
+  for (const [key, values] of Object.entries(columns.values)) {
+    if (extra[key] !== undefined) continue;
+    const axis = columns.axisByColumn?.[key];
+    let kind = kinds.get(key);
+    if (kind === undefined) kinds.set(key, kind = axis?.kind ?? createColumnSource(values, length).kind);
+    if (ArrayBuffer.isView(values)) fields[key] = axis === undefined ? { kind, values } : decodeClientField(values, axis as ClientAxisEncoding, true);
+    else {
+      const list = createListField(kind, length, (row) => values[row]);
+      streamedLists.set(fields[key] = axis === undefined ? list : decodeClientField(list.values, axis as ClientAxisEncoding, true), values);
+    }
+  }
+  return fields;
+}
+
+interface CodedAxis {
+  readonly axis: XyEncodedAxis;
+  readonly codes: ColumnCodes;
+}
+
+const axesByCodes = new WeakMap<object, CodedAxis>();
+
+/** The axis of `known` still fits when a stream only added rows. */
+function createCodedAxis(codes: ColumnCodes, kind: TableColumnKind, known: CodedAxis | undefined): CodedAxis {
+  // Another formula can have the same codes for other values.
+  const isLonger = known !== undefined && known.axis.kind === kind && continues(codes.codes, known.codes.codes) && startsWith(codes.values, known.codes.values);
+  if (isLonger && codes.values.length === known.codes.values.length) return { axis: known.axis, codes };
+  const categories = codes.values.flatMap((value, encoded) => value === null ? [] : [{ encoded, label: String(value), value }]);
+  const axis = { categories, kind } as unknown as XyEncodedAxis;
+  if (isLonger) markAppended(axis, known.axis);
+  return { axis, codes };
+}
+
+/** The values of a formula stay the same when a filter hides some of them, so that the table keeps what it knows about them. */
+function createFieldSource(field: ClientDataField, rowCount: number, kind: TableColumnKind, known: Map<string, CodedAxis>, id: string): TableColumnSource {
+  const { activeMask, column } = getFormula(field) ?? getValueFormula(field) ?? {};
+  // Without the hidden rows, for what a table measures.
+  const withRows = (source: TableColumnSource): TableColumnSource =>
+    activeMask === undefined || getRowMaskCount(activeMask) === rowCount ? source : { ...source, valueRows: activeMask };
+  const codes = column !== undefined && 'codes' in column ? column.codes : null;
+  // An application gets every value as the formula has it.
+  const isPlain = codes?.values.every((value) => value === null || typeof value === (kind === 'boolean' ? 'boolean' : 'string'));
+  if (!codes || !isPlain || (kind !== 'categorical' && kind !== 'boolean')) return withRows(createColumnSource(column?.getValues() ?? field.values, rowCount, undefined, kind));
+  let coded = axesByCodes.get(codes);
+  if (coded === undefined) axesByCodes.set(codes, coded = createCodedAxis(codes, kind, known.get(id)));
+  known.set(id, coded);
+  const source = createColumnSource(codes.codes, rowCount, coded.axis, kind);
+  const missingCode = codes.values.indexOf(null);
+  return withRows(missingCode < 0 ? source : { ...source, missingCode });
+}
+
+/** @internal Reads a view. Columns that it does not change keep their arrays. A stream passes longer ones later. */
+export function createTableViewReader({ fieldByKey, view }: TableClientViewBinding, first: TableColumns) {
+  const codedAxes = new Map<string, CodedAxis>();
+  let styled: { readonly key: string; readonly looks: TableRowLooks; readonly styles: unknown } | null = null;
+  return (spec: TablePlotSpec, columns = first): { readonly activeMask: Uint32Array; readonly columns: TableColumns; readonly source: ClientDataViewEvaluation } => {
     const evaluation = view.evaluate();
+    const rowCount = getTableRowCount(columns);
     if (evaluation.metrics.rowCount !== rowCount) {
       throw new TypeError(`The client view has ${evaluation.metrics.rowCount} rows for ${rowCount} rows of the table.`);
     }
@@ -74,42 +147,23 @@ export function createTableViewReader({ fieldByKey, view }: TableClientViewBindi
       if (field === undefined) throw new TypeError(`Client-view field "${name}" is missing.`);
       const own = columns.values[key];
       const shown = own && resolveIndexDisplay(own, columns.axisByColumn?.[key]).values;
-      const isUnchanged = own !== undefined && isClientSource(field, shown!);
-      return [getColumnId(column), isUnchanged
-        ? createColumnSource(own, rowCount, columns.axisByColumn?.[key], kind) : createColumnSource(field.values, rowCount, undefined, kind ?? field.kind)];
+      const isUnchanged = own !== undefined && (isClientSource(field, shown!) || streamedLists.get(field) === own);
+      // A view has another object for a column that was filled again.
+      const values = isUnchanged ? own : own !== undefined && own === shown ? getClientSource(field, own) : undefined;
+      return [getColumnId(column), values !== undefined
+        ? createColumnSource(values, rowCount, columns.axisByColumn?.[key], kind)
+        : createFieldSource(field, rowCount, kind ?? field.kind, codedAxes, getColumnId(column))];
     }));
     const mode = view.getState().sourceStyleMode ?? 'preserve';
     if (styled === null || styled.styles !== evaluation.styles || styled.key !== mode) {
-      styled = { key: mode, looks: mergeStyles(columns, evaluation, mode === 'preserve', rowCount), styles: evaluation.styles };
+      const own = mode === 'preserve' ? createRowLooks(columns) : {};
+      styled = { key: mode, looks: createStyledLooks(own, evaluation.styles), styles: evaluation.styles };
     }
     const { color: _color, colorFormat: _format, opacity: _opacity, ...rest } = columns;
     void [_color, _format, _opacity];
-    const next = { ...rest, ...styled.looks, activeMask: evaluation.activeMask };
+    const next = { ...rest, activeMask: evaluation.activeMask };
     viewSources.set(next, sources);
-    return { activeMask: evaluation.activeMask, columns: next };
+    viewLooks.set(next, styled.looks);
+    return { activeMask: evaluation.activeMask, columns: next, source: evaluation };
   };
-}
-
-/** Rows without a style keep no mark. */
-function mergeStyles(
-  source: TableColumns, { styles: { color, opacity } }: ClientDataViewEvaluation, isPreserved: boolean, rowCount: number,
-): Pick<TableColumns, 'color' | 'colorFormat' | 'opacity'> {
-  const own = isPreserved ? source : {} as TableColumns;
-  let colors: Pick<TableColumns, 'color' | 'colorFormat'> = { color: own.color, colorFormat: own.colorFormat };
-  if (color !== undefined) {
-    const merged = new Uint32Array(rowCount);
-    if (own.color instanceof Uint32Array) merged.set(own.color.subarray(0, rowCount));
-    else if (own.color !== undefined) {
-      const bytes = own.color;
-      for (let row = 0, at = 0; row < rowCount; row += 1, at += 4) {
-        merged[row] = (bytes[at]! << 24 | bytes[at + 1]! << 16 | bytes[at + 2]! << 8 | bytes[at + 3]!) >>> 0;
-      }
-    }
-    for (let row = 0; row < rowCount; row += 1) if (color.assigned[row] !== 0) merged[row] = color.values[row]!;
-    colors = { color: merged, colorFormat: 'rgba32' };
-  }
-  if (opacity === undefined) return { ...colors, opacity: own.opacity };
-  const merged = own.opacity?.slice(0, rowCount) ?? new Float32Array(rowCount).fill(1);
-  for (let row = 0; row < rowCount; row += 1) if (opacity.assigned[row] !== 0) merged[row] = opacity.values[row]!;
-  return { ...colors, opacity: merged };
 }

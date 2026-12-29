@@ -12,6 +12,8 @@ export class ColumnHash {
 
   add(values: ArrayLike<number>, from: number, to: number): void {
     if (values instanceof Float32Array || values instanceof Int32Array || values instanceof Uint32Array) {
+      // The same bits are other numbers in another type.
+      this.chains[0]! ^= values instanceof Float32Array ? 1 : values instanceof Int32Array ? 2 : 3;
       this.addWords(new Uint32Array(values.buffer, values.byteOffset + from * 4, to - from));
       return;
     }

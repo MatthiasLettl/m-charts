@@ -4,8 +4,7 @@ import type { MapColumns, MapGesturePreset, MapHoverEvent, MapPlotInstance } fro
 
 import { Button } from '../../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../../components/ui/segmented-control.tsx';
-import type { Flight } from '../../data/flights.ts';
-import { ALTITUDE_COLORS, MAX_ALTITUDE_METERS } from '../../data/mapDemoData.ts';
+import { ALTITUDE_COLORS, type Flight, FLIGHTS_START_MS, MAX_ALTITUDE_METERS } from '../../data/flights.ts';
 import { Tooltip, Value } from '../PlotTooltip.tsx';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getMapTexts } from '../../intl/texts/map.ts';
@@ -64,7 +63,7 @@ export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGes
         <div className={`${PANEL} max-w-[21rem] p-1.5`}>
           <SegmentedControl aria-label={t('Gestures')} data-testid="map-gestures" onValueChange={(value) => onGestures(value as MapGesturePreset)} value={gestures}>
             {PRESETS.map(([value, label]) => (
-              <SegmentedControlItem className="px-2.5 pr-5 whitespace-nowrap pointer-coarse:py-2.5 max-[430px]:px-1.5 max-[430px]:pr-4.5 max-[389px]:pl-1 max-[389px]:pr-4 max-[389px]:text-[0.6875rem] max-[340px]:text-[0.5625rem]" key={value} value={value}>{t(label)}</SegmentedControlItem>
+              <SegmentedControlItem className="px-2.5 pr-5 whitespace-nowrap pointer-coarse:py-2.5 pointer-coarse:[&>span]:top-3 max-[430px]:px-1.5 max-[430px]:pr-4.5 max-[389px]:pl-1 max-[389px]:pr-4 max-[389px]:text-[0.6875rem] max-[340px]:text-[0.5625rem]" key={value} value={value}>{t(label)}</SegmentedControlItem>
             ))}
           </SegmentedControl>
           <p className="m-0 mx-1 mt-1.5 text-[0.6875rem] leading-snug text-muted-foreground">
@@ -102,12 +101,14 @@ function FlightTooltip({ columns, flight, hover, layout }: {
 }) {
   const t = useTexts(getMapTexts);
   const read = (key: string) => columns?.y[key]?.[hover.sourcePointIndex] ?? Number.NaN;
-  const time = read('time');
+  /** Compact columns leave some out. */
+  const has = (key: string) => columns?.y[key] !== undefined;
+  const hour = read('hour');
   return (
     <Tooltip layout={layout} place={hover.canvasPoint} subtitle={t('{$from} to {$to}', { from: t.known(flight.from), to: t.known(flight.to) })} testId="map-tooltip" title={t('Flight {$name}', { name: flight.name })}>
-      <Value label={t('Time (UTC)')} value={Number.isFinite(time) ? new Date(time).toISOString().slice(11, 19) : t('missing')} />
+      {has('hour') ? <Value label={t('Time (UTC)')} value={Number.isFinite(hour) ? new Date(FLIGHTS_START_MS + hour * 3_600_000).toISOString().slice(11, 19) : t('missing')} /> : null}
       <Value label={t('Altitude')} value={`${t.number(Math.round(read('altitude')))} m`} />
-      <Value label={t('Speed')} value={`${t.number(Math.round(read('speed')))} km/h`} />
+      {has('speed') ? <Value label={t('Speed')} value={`${t.number(Math.round(read('speed')))} km/h`} /> : null}
       {flight.note === undefined ? null : <Value label={t('Note')} value={t.known(flight.note)} />}
       {hover.stackCount > 1 ? <Value label={t('Here')} value={t('{$count :number} positions', { count: hover.stackCount })} /> : null}
     </Tooltip>

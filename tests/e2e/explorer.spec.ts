@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
 import { answerMapTiles } from './basemapTiles.ts';
+import { serveHalves } from './halfServer.ts';
 
 const RENDERERS = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1' ? ['webgl2', 'webgpu'] as const : ['webgl2'] as const;
 const PARQUET = new URL('../unit/fixtures/table.parquet', import.meta.url).pathname;
@@ -595,6 +596,125 @@ test('a dropped Parquet file opens, and other files explain the problem', async 
   await ready(page);
 });
 
+test('the panel of the address stays open while a phone makes room for its keyboard', async ({ page }) => {
+  await page.setViewportSize({ height: 300, width: 800 });
+  await open(page);
+  const address = page.getByLabel('Address of a CSV or Parquet file');
+  await page.getByRole('button', { name: 'Open from a server' }).click();
+  await address.fill('https://example.com/rides.csv');
+  // Safari does this when the keyboard would cover the field, even though the panel does not move with the page.
+  await page.evaluate(() => scrollTo(0, 80));
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(80);
+  await expect(address).toBeInViewport({ ratio: 1 });
+  // The page gets lower with a keyboard on the screen.
+  await page.setViewportSize({ height: 120, width: 800 });
+  await expect(address).toBeInViewport({ ratio: 1 });
+  await expect(address).toHaveValue('https://example.com/rides.csv');
+  // Without a field, the panel would only stand in the way.
+  await page.setViewportSize({ height: 300, width: 800 });
+  await address.blur();
+  await page.evaluate(() => scrollTo(0, 90));
+  await expect(address).toBeHidden();
+});
+
+test('a file on a server shows its first rows while the rest is on its way', async ({ page }) => {
+  const { close, host, sendRest } = await serveHalves();
+  try {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await open(page);
+    const enter = async (address: string) => {
+      await page.getByRole('button', { name: 'Open from a server' }).click();
+      await page.getByLabel('Address of a CSV or Parquet file').fill(address);
+      await page.getByRole('button', { exact: true, name: 'Open' }).click();
+    };
+    await enter(`http://${host}/missing.csv`);
+    await expect(page.getByRole('alert')).toContainText('There is no file at this address.');
+    await enter(`http://${host}/private.csv`);
+    await expect(page.getByRole('alert')).toContainText('does not let other websites read its files');
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
+
+    await enter(`http://${host}/my%20rides.csv`);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    const notes = page.getByTestId('explorer-file').first();
+    await expect(notes).toContainText(`my rides.csv from ${host}. Shows the first`);
+    // Most of the first half, in one layer.
+    await expect(page.getByTestId('linked-count')).toHaveText([/^1\d\d,\d{3} of /u], { timeout: 25_000 });
+    await ready(page);
+    await expect(page.getByRole('status')).toContainText('Reading my rides.csv…');
+    // They are charts like all others, and keep how somebody set them.
+    await page.getByLabel('Distribution 1').selectOption({ label: 'tip' });
+    await page.getByRole('radio', { exact: true, name: 'Heat map' }).check({ force: true });
+    const place = (await panel(page, 'Distributions').boundingBox())!;
+    sendRest();
+    await expect(page.getByTestId('linked-count')).toHaveText(['400,000 of 400,000 rows'], { timeout: 25_000 });
+    await ready(page);
+    await expect(notes).toHaveText(`my rides.csv from ${host}.`);
+    await expect(page.getByLabel('Distribution 1')).toHaveValue('c1');
+    await expect(page.getByRole('radio', { exact: true, name: 'Heat map' })).toBeChecked();
+    expect(await panel(page, 'Distributions').boundingBox()).toEqual(place);
+
+    // The address of the page names the file. Another one closes it.
+    await expect(page).toHaveURL(/file=http/u);
+    await page.goBack();
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
+    await expect(page.getByTestId('explorer-file')).toHaveCount(0);
+  } finally {
+    close();
+  }
+});
+
+test('going back during a download ends it and shows the sample again', async ({ page }) => {
+  const { close, host } = await serveHalves();
+  try {
+    await page.goto('/explorer?renderer=webgl2&points=5000');
+    await ready(page);
+    const enter = async (address: string) => {
+      await page.getByRole('button', { name: 'Open from a server' }).click();
+      await page.getByLabel('Address of a CSV or Parquet file').fill(address);
+      await page.getByRole('button', { exact: true, name: 'Open' }).click();
+    };
+    await enter(`http://${host}/my%20rides.csv`);
+    await expect(page.getByTestId('linked-count')).toHaveText([/^1\d\d,\d{3} of /u], { timeout: 25_000 });
+    await expect(page.getByRole('status')).toContainText('Reading my rides.csv…');
+    await page.goBack();
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
+    await expect(page.getByText('Reading my rides.csv…')).toHaveCount(0);
+
+    // Neither does a problem stay without its file.
+    await enter(`http://${host}/missing.csv`);
+    await expect(page.getByRole('alert')).toContainText('There is no file at this address.');
+    await page.goBack();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  } finally {
+    close();
+  }
+});
+
+test('later rows of a file can take a column away and bring another one', async ({ page }) => {
+  // In the second half every place is another text, which no chart can show. The weight starts after the 3.9 MB that show first,
+  // but within the 4.2 MB that decide what a column holds.
+  const { close, host, sendRest } = await serveHalves('id,tip,weight,place,note', (row) =>
+    `${1_000_000 + row},${10 + row % 80},${row < 120_500 ? '' : row % 31},${row < 200_000 ? ['a', 'b'][row % 2] : `text ${row}`},the same every time`);
+  const errors: string[] = [];
+  page.on('pageerror', ({ message }) => errors.push(message));
+  try {
+    await page.goto(`/explorer?renderer=webgl2&points=5000&file=http://${host}/my%2520rides.csv`);
+    await expect(page.getByTestId('linked-count')).toHaveText([/^\d+,\d{3} of \d+,\d{3} rows/u], { timeout: 25_000 });
+    await ready(page);
+    await expect(page.getByLabel('Color', { exact: true })).toHaveValue('c3');
+    await expect(page.getByTestId('explorer-file')).toContainText('repeated values: weight.');
+    sendRest();
+    await expect(page.getByTestId('linked-count')).toHaveText(['400,000 of 400,000 rows'], { timeout: 25_000 });
+    await ready(page);
+    await expect(page.getByTestId('explorer-file')).toContainText('repeated values: place.');
+    await expect(page.getByLabel('Color', { exact: true })).toHaveValue('');
+    await expect(page.getByLabel('Vertical axis')).toHaveValue('c2');
+    expect(errors).toEqual([]);
+  } finally {
+    close();
+  }
+});
+
 test.describe('on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
 
@@ -697,3 +817,26 @@ test.describe('on a phone', () => {
     await expect(page).toHaveURL('/explorer?theme=dark');
   });
 });
+
+for (const renderer of RENDERERS) {
+  test(`workers make the colors of many rows on ${renderer}, and the charts before stay until then`, async ({ page }) => {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await open(page, `/explorer?renderer=${renderer}&points=1200000`);
+    // The plot is another one with every color, but its place stays.
+    const clip = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
+    const chart = () => page.screenshot({ clip });
+    const pictures = [await chart()];
+    for (const color of ['Fare', 'Tip', null]) {
+      const select = page.getByLabel('Color', { exact: true });
+      const index = color === null ? 0 : await select.evaluate((element, name) => [...(element as HTMLSelectElement).options].findIndex(({ text }) => text.startsWith(name)), color);
+      await select.selectOption({ index });
+      await expect.poll(async () => {
+        await ready(page);
+        const picture = await chart();
+        return pictures.some((before) => before.equals(picture));
+      }).toBe(false);
+      pictures.push(await chart());
+    }
+    await expect(page.getByText('This chart could not start')).toHaveCount(0);
+  });
+}

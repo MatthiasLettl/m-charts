@@ -1,49 +1,71 @@
 import {
-  EARTH_RADIUS_METERS, encodePositions, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS,
+  EARTH_RADIUS_METERS, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS, wrapLongitude,
   type MapPositions,
 } from './mercator.js';
+import { getColumnRange } from './columnRange.js';
+import { findEndsWithKernels } from './mapKernels.js';
+import { encodePositions, readRows } from './positions.js';
+import { MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { hasPosition, type BlockEnds } from './spatialOrder.js';
 import { DEFAULT_MAP_RAY_LENGTH_METERS } from './spec.js';
 import type { MapColumns, MapPosition, MapRayLayer, MapSegmentLayer } from './types.js';
 
 /** The shortest way over the ground is a visible curve above this length. */
 const CURVE_METERS = 50_000;
-const MAX_PIECES = 256;
+export const MAX_PIECES = 256;
 
 /** Where the strokes of a layer end, one position per row. */
-export interface StrokeEnds extends MapPositions {
-  readonly isCurved?: boolean;
-}
+export type StrokeEnds = BlockEnds;
 
 /** With `previous` only the rows after them are new. */
 export function createStrokeEnds(layer: MapRayLayer | MapSegmentLayer, columns: MapColumns, previous?: StrokeEnds): StrokeEnds {
   const start = previous?.count ?? 0;
   if (layer.type === 'segment') return encodePositions(columns.y[layer.endXKey]!, columns.y[layer.endYKey]!, { previous, start });
   const count = columns.x.length;
-  const longitudes = new Float64Array(count - start);
-  const latitudes = new Float64Array(count - start);
-  let isCurved = previous?.isCurved ?? false;
-  for (let row = start; row < count; row += 1) {
-    if (getRayLength(layer, columns, row) > CURVE_METERS) isCurved = true;
-    const end = getStrokeEnd(layer, columns, row);
-    longitudes[row - start] = end?.x ?? Number.NaN;
-    latitudes[row - start] = end?.y ?? Number.NaN;
+  let ends = previous ?? encodePositions([], [], { capacity: count });
+  for (let from = start; from < count;) {
+    const to = Math.min(count, (Math.floor(from / RAY_ROWS) + 1) * RAY_ROWS);
+    const { x, y } = findRayEnds(layer, columns, from, to);
+    ends = encodePositions(x, y, { capacity: count, isTail: true, previous: ends, start: from });
+    from = to;
   }
-  return { ...encodePositions(longitudes, latitudes, { isTail: true, previous, start }), isCurved };
+  const isCurved = previous?.isCurved === true || hasCurvedRays(layer, columns, start);
+  return { ...ends, isCurved, ...(!isCurved && layer.lengthKey === undefined && { reach: layer.length ?? DEFAULT_MAP_RAY_LENGTH_METERS }) };
 }
 
-/** Null for a ray without a length. The numbers can still be missing. */
-export function getStrokeEnd(layer: MapRayLayer | MapSegmentLayer, columns: MapColumns, row: number): MapPosition | null {
-  const { x, y } = columns;
-  if (layer.type === 'segment') return { x: y[layer.endXKey]![row]!, y: y[layer.endYKey]![row]! };
-  const meters = getRayLength(layer, columns, row);
-  if (!(meters > 0)) return null;
-  return movePosition({ x: (layer.xKey === undefined ? x : y[layer.xKey]!)[row]!, y: y[layer.yKey]![row]! }, y[layer.angleKey]![row]!, meters);
+/** Rows whose ends are worked out at once, so that they stay in the caches of the processor. */
+export const RAY_ROWS = 2 ** 16;
+
+/** Where the rays of some rows end, in degrees, and NaN for the ones without an end. Only the rows of `own` have a length of their own, if given. */
+export function findRayEnds(
+  layer: MapRayLayer, columns: MapColumns, from: number, to: number, own: Uint32Array | null = null,
+): { readonly x: Float64Array; readonly y: Float64Array } {
+  const { angleKey, length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey, xKey, yKey } = layer;
+  const read = (values: ArrayLike<number>) => readRows(values, from, to);
+  const [x, y, angle] = [xKey === undefined ? columns.x : columns.y[xKey]!, columns.y[yKey]!, columns.y[angleKey]!].map(read) as [Float64Array, Float64Array, Float64Array];
+  const known = lengthKey === undefined ? undefined : read(columns.y[lengthKey]!);
+  const lengths = own === null ? known : known && Float64Array.from(known, (value, index) => (hasPosition(own, from + index) ? value : Number.NaN));
+  const out = { x: new Float64Array(to - from), y: new Float64Array(to - from) };
+  const findEnd = (row: number) => {
+    const meters = lengths === undefined || Number.isNaN(lengths[row]!) ? length : lengths[row]!;
+    const end = meters > 0 ? movePosition({ x: x[row]!, y: y[row]! }, angle[row]!, meters) : { x: Number.NaN, y: Number.NaN };
+    // Rows go up to 540 degrees, and a ray from there can end beyond.
+    out.x[row] = Math.abs(end.x) > 540 ? wrapLongitude(end.x) : end.x;
+    out.y[row] = end.y;
+  };
+  if (to - from >= MIN_KERNEL_ROWS && findEndsWithKernels({ angle, length, lengths, x, y }, out, findEnd)) return out;
+  for (let row = 0; row < to - from; row += 1) findEnd(row);
+  return out;
 }
+
+/** Whether rays from the row `start` on can be curves. */
+export const hasCurvedRays = ({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, columns: MapColumns, start = 0): boolean =>
+  length > CURVE_METERS || (lengthKey !== undefined && getColumnRange(columns, columns.y[lengthKey]!, start).max > CURVE_METERS);
 
 /** The places closest to a pole on the way of a long ray. They can be far beyond both ends. */
 export function getRayPeaks(layer: MapRayLayer, columns: MapColumns, row: number, from: MapPosition): MapPosition[] {
   const meters = getRayLength(layer, columns, row);
-  if (!(meters > CURVE_METERS)) return [];
+  if (!(meters > CURVE_METERS && meters < Infinity)) return [];
   const bearing = columns.y[layer.angleKey]![row]!;
   const angle = Math.atan2(Math.cos(bearing * Math.PI / 180), Math.tan(from.y * Math.PI / 180));
   // The other pole is half a turn away.
@@ -51,7 +73,10 @@ export function getRayPeaks(layer: MapRayLayer, columns: MapColumns, row: number
     .flatMap((peak) => peak > 0 && peak < meters ? movePosition(from, bearing, peak) : []);
 }
 
-function getRayLength({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, { y }: MapColumns, row: number): number {
+/** Whether a ray is drawn as a curve. */
+export const isCurvedRay = (layer: MapRayLayer, columns: MapColumns, row: number): boolean => getRayLength(layer, columns, row) > CURVE_METERS;
+
+export function getRayLength({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, { y }: MapColumns, row: number): number {
   const own = lengthKey === undefined ? Number.NaN : y[lengthKey]![row]!;
   return Number.isNaN(own) ? length : own;
 }

@@ -1,7 +1,7 @@
 ---
 title: Streudiagramme
 description: Zeichne Millionen Punkte, gestalte jeden einzeln, und wechsle zu Blasen, einer Heatmap oder einem Dichtebild.
-source: a73ac968936c
+source: fda3ce38795c
 ---
 
 `createScatterPlot` zeichnet einen Punkt pro Zeile, in einem oder mehreren Teildiagrammen mit
@@ -51,7 +51,7 @@ Du kannst Punkte auf drei Arten gestalten, von einfach bis flexibel:
 
 ## Blasen, Heatmap und Dichte
 
-Ein Diagramm zeigt jeden Punkt im sichtbaren Bereich, auch bei 25 Millionen. Punkte, die andere ganz
+Ein Diagramm zeigt jeden Punkt im sichtbaren Bereich, auch bei Hunderten Millionen. Punkte, die andere ganz
 verdecken, lässt es beim Zeichnen weg. Am Bild ändert das nichts
 ([so funktioniert es](/explanation/how-it-works/#nichts-was-andere-verdecken)).
 
@@ -105,9 +105,14 @@ Soll das Mausrad stattdessen zoomen, [ändere die Geste](/guides/gestures/).
 ## Was dich bei vielen Punkten erwartet
 
 - Jeder Punkt im sichtbaren Bereich ist zu sehen, mit WebGPU und WebGL2 und bei jeder Zahl von Zeilen.
-- Spätere Zeilen liegen über früheren. Es gibt eine Ausnahme: Sind mehr als eine Million sichtbare
-  Zeilen nach X sortiert und haben eigene Farben, gilt eine feste gemischte Reihenfolge. Sonst würden
-  die Punkte rechts die links davon verdecken.
+- Spätere Zeilen liegen über früheren. Es gibt eine Ausnahme: Sind mehr als eine Million
+  Zeilen nach X sortiert und haben eigene Farben, behält nur eine gleichmäßige Stichprobe diese Reihenfolge und
+  liegt oben. Die übrigen liegen darunter in einer festen gemischten Reihenfolge. Sonst würden die Punkte rechts
+  die links davon verdecken.
+- Solange viele neue Zeilen auf dem Weg zur Grafikkarte sind, siehst du eine gleichmäßige Stichprobe. Das genaue Bild
+  folgt einen Moment später.
+- Ändert ein Regler die Größe, die Deckkraft oder einen Filter schneller, als das Diagramm zeichnen kann, siehst du einige
+  der Bilder dazwischen. Das letzte ist immer genau.
 - Auswahl und Zählungen umfassen immer alle Zeilen.
 - Während sich die Ansicht bewegt, verschiebt ein Diagramm mit vielen Punkten das letzte Bild, bis das
   nächste fertig ist. Das gilt für Gesten und für deine eigenen Animationen.

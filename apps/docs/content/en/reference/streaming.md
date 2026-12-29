@@ -8,10 +8,19 @@ How to use it is described in [Live data](/guides/streaming/).
 ## Options
 
 The functions with `Streaming` in their name take the options of the normal chart. Left out is what
-the source brings: `columns`, `spec`, `dataDomain`, `buffers` of parallel coordinates, `aggregation` of
-histograms, and `clientView`. In addition:
+the source brings: `columns`, `spec`, `dataDomain`, `buffers` of parallel coordinates and `aggregation` of
+histograms. In addition:
 
 ::api{name="LineStreamingPlotOptions" only="dataSource,viewportPolicy,pauseViewportFollowingOnInteraction,onStreamProgress,signal"}
+
+`clientView` has no `view` here, since the stream makes it from its rows:
+
+| Chart | Fields of `clientView` |
+| --- | --- |
+| Scatter, lines, map | `state`, `xField`, `yFieldByKey`, `onListenerError` |
+| Histogram | `state`, `fieldByParameter`, `onListenerError` |
+| Parallel coordinates | `state`, `fieldByAxis`, `onListenerError` |
+| Table | `state`, `fieldByKey`, `onListenerError` |
 
 ## The source
 
@@ -24,8 +33,8 @@ The others differ in what they know in advance:
 | Chart | Fields |
 | --- | --- |
 | Map | As above. `domain` is an area with `x` and `y`, each with `min` and `max`. |
-| Histogram | `batches`, `spec`, `expectedCount`, `initialCapacity` |
-| Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
+| Histogram | `batches`, `spec`, `expectedCount`, `idAt`, `initialCapacity` |
+| Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `idAt`, `initialCapacity`, `missingValueCountByAxis` |
 | Table | `batches`, `spec`, `expectedCount`, `initialCapacity` |
 
 ## The controller
@@ -51,5 +60,6 @@ or `axisviewportchange` in parallel coordinates.
 
 | Function | Result |
 | --- | --- |
+| `readColumnBatches(body, { columns, rowsPerBlock, signal })` | Batches of columns from a [binary response](/guides/streaming/#from-your-server) |
 | `createScatterJsonRecordBatchSource(stream, { schema })` | Batches of rows from `{ "records": [ … ] }` |
 | `createScatterStreamSourceFromRecordBatches(batches)` | A source for `createScatterStreamingPlot` |

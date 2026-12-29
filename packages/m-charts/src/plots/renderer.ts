@@ -1,5 +1,6 @@
 import type { ResolvedAggregationBackend } from '../plot-engine/core/aggregationWasm.js';
 import { hasHardwareWebgl2, readWebgpuGpuInfo, type GpuInfo } from '../plot-engine/core/gpuInfo.js';
+import { prepareRowKernels } from '../plot-engine/core/rowKernels.js';
 import { WEBGPU_UNAVAILABLE_MESSAGE } from '../plot-engine-webgpu/core/context.js';
 
 type Computation = ResolvedAggregationBackend | 'external';
@@ -89,14 +90,56 @@ async function findWebgpuObstacle(gpu: GPU): Promise<Error | undefined> {
   return undefined;
 }
 
+/** With fewer rows, one core has read a column before the other ones are awake. */
+const MIN_ROWS_TO_WAIT = 2 ** 23;
+
+/** Without the ones of getters, which would fill columns that nobody needs yet. */
+const getOwnValues = (source: object): unknown[] => Object.values(Object.getOwnPropertyDescriptors(source)).map(({ value }): unknown => value);
+
+/** All cores help with the first look at the columns, if they are in shared memory. */
+async function prepareColumns(source: object | undefined, minRowsToWait: number): Promise<void> {
+  const columns = getOwnValues(source ?? {}).flatMap((value) =>
+    ArrayBuffer.isView(value) ? [value] : typeof value === 'object' && value !== null && !Array.isArray(value) ? getOwnValues(value) : [])
+    .filter((value) => ArrayBuffer.isView(value)) as Uint8Array[];
+  const isPrepared = prepareRowKernels(columns);
+  if (columns.some(({ length }) => length >= minRowsToWait)) await isPrepared;
+}
+
+// These functions stay as long as their plot. Inside of an async function, Safari and Firefox would also keep what that one got, here the first columns.
+
+function describeWebgpu<T extends Plot & Ready>(plot: T) {
+  return Object.assign(plot, {
+    renderer: 'webgpu' as const,
+    getDiagnostics: () => {
+      const { aggregationBackend, gpu, software } = plot.getWebgpuDiagnostics();
+      return { renderer: 'webgpu' as const, aggregationBackend, gpu, software };
+    },
+  });
+}
+
+function describeWebgl2<T extends Plot>(plot: T, fallback: { fallbackReason?: string }) {
+  const ready = Promise.resolve();
+  return Object.assign(plot, {
+    renderer: 'webgl2' as const, interactive: ready, ready,
+    ...fallback,
+    getDiagnostics: () => ({
+      renderer: 'webgl2' as const, aggregationBackend: plot.getAggregationDiagnostics?.()?.backend,
+      ...plot.getGpuInfo?.(), ...fallback,
+    }),
+  });
+}
+
 /** Decide once, before the caller can attach bindings or append a second batch. */
 export async function mountPlot<T extends Plot>(
-  { renderer = 'auto', signal }: RendererOptions,
+  { minRowsToWait = MIN_ROWS_TO_WAIT, renderer = 'auto', signal }: RendererOptions & { readonly minRowsToWait?: number }, columns: object | undefined,
   webgpu: () => T & Ready,
   webgl2: () => T | Promise<T>,
 ): Promise<T & RendererInfo> {
   validateRenderer(renderer);
   signal?.throwIfAborted();
+  const isPrepared = prepareColumns(columns, minRowsToWait);
+  // Looking for a graphics card takes as long as the kernels do.
+  if (renderer !== 'auto' || !globalThis.navigator?.gpu) await untilAborted(isPrepared, signal);
   let failure: unknown;
   if (renderer !== 'webgl2') {
     if (!globalThis.navigator?.gpu) {
@@ -106,8 +149,9 @@ export async function mountPlot<T extends Plot>(
       let plot: (T & Ready) | undefined;
       try {
         if (renderer === 'auto') {
-          const obstacle = await untilAborted(findWebgpuObstacle(navigator.gpu)
-            .catch((error: unknown) => new Error(WEBGPU_UNAVAILABLE_MESSAGE, { cause: error })), signal);
+          const [obstacle] = await untilAborted(Promise.all([
+            findWebgpuObstacle(navigator.gpu).catch((error: unknown) => new Error(WEBGPU_UNAVAILABLE_MESSAGE, { cause: error })), isPrepared,
+          ]), signal);
           if (obstacle) throw obstacle;
         }
         plot = webgpu();
@@ -115,14 +159,7 @@ export async function mountPlot<T extends Plot>(
         await untilAborted(Promise.all([plot.interactive, plot.ready]), signal);
         signal?.throwIfAborted();
         checkStartup(plot);
-        const gpu = plot;
-        return Object.assign(gpu, {
-          renderer: 'webgpu' as const,
-          getDiagnostics: () => {
-            const { aggregationBackend, gpu: name, software } = gpu.getWebgpuDiagnostics();
-            return { renderer: 'webgpu' as const, aggregationBackend, gpu: name, software };
-          },
-        });
+        return describeWebgpu(plot);
       } catch (error) {
         plot?.dispose();
         signal?.throwIfAborted();
@@ -138,17 +175,7 @@ export async function mountPlot<T extends Plot>(
     plot = mounted instanceof Promise ? await mounted : mounted;
     checkStartup(plot);
     signal?.throwIfAborted();
-    const ready = Promise.resolve();
-    const gl = plot;
-    const fallback = renderer === 'auto' ? { fallbackReason: failure instanceof Error ? failure.message : String(failure) } : {};
-    return Object.assign(gl, {
-      renderer: 'webgl2' as const, interactive: ready, ready,
-      ...fallback,
-      getDiagnostics: () => ({
-        renderer: 'webgl2' as const, aggregationBackend: gl.getAggregationDiagnostics?.()?.backend,
-        ...gl.getGpuInfo?.(), ...fallback,
-      }),
-    });
+    return describeWebgl2(plot, renderer === 'auto' ? { fallbackReason: failure instanceof Error ? failure.message : String(failure) } : {});
   } catch (error) {
     plot?.dispose();
     signal?.throwIfAborted();

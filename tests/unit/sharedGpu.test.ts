@@ -6,9 +6,19 @@ import { createSharedGpu } from '../../packages/m-charts/src/plot-engine-webgpu/
 // A shared device outlives its plots and must not hold on to their callbacks.
 const lost = Promise.withResolvers<GPUDeviceLostInfo>();
 const device = { destroy() {}, features: new Set(), limits: {}, lost: lost.promise } as unknown as GPUDevice;
-const adapter = { features: new Set(), limits: {}, requestDevice: async () => device } as unknown as GPUAdapter;
+const limits = { maxBufferSize: 4e9, maxStorageBufferBindingSize: 2e9, maxTextureDimension2D: 16_384 };
+const requested: (GPUDeviceDescriptor | undefined)[] = [];
+const adapter = { features: new Set(), limits, requestDevice: async (descriptor?: GPUDeviceDescriptor) => {
+  requested.push(descriptor);
+  return device;
+} } as unknown as GPUAdapter;
 const canvas = {
-  getContext: () => ({ configure() {}, unconfigure() {} }),
+  // The host of a plot can still be hidden when it starts.
+  width: 0,
+  height: 0,
+  getContext() {
+    return { configure: () => { assert.ok(this.width > 0 && this.height > 0, 'Browsers refuse a canvas without a size.'); }, unconfigure() {} };
+  },
 } as unknown as HTMLCanvasElement;
 const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
 Object.defineProperty(globalThis, 'navigator', {
@@ -16,6 +26,9 @@ Object.defineProperty(globalThis, 'navigator', {
   value: { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm', requestAdapter: async () => adapter } },
 });
 try {
+  // Later data can have more rows than the first.
+  (await leaseWebgpuContext({ canvas, requiredBufferSize: 1_000, requiredStorageBufferBindingSize: 1_000 })).release();
+  assert.deepEqual(requested.map((descriptor) => descriptor?.requiredLimits), [limits]);
   const sharedGpu = createSharedGpu();
   const calls: string[] = [];
   const open = (name: string) => leaseWebgpuContext({ canvas, onDeviceLost: () => calls.push(name), sharedGpu });

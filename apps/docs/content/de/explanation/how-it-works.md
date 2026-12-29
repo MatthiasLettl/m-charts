@@ -1,10 +1,10 @@
 ---
 title: Warum es schnell ist
 description: Was zwischen deinen Spalten und dem Bild passiert, und welche Arbeit sich die Bibliothek spart.
-source: ef317f1df92a
+source: 233208ddef8d
 ---
 
-10 Millionen Zeilen im Browser zu zeichnen gelingt nicht mit einem einzelnen Trick. Das meiste Tempo
+100 Millionen Zeilen im Browser zu zeichnen gelingt nicht mit einem einzelnen Trick. Das meiste Tempo
 kommt aus Arbeit, die gar nicht erst anfällt.
 
 ## Spalten statt Objekte
@@ -23,11 +23,27 @@ Deine Spalten werden einmal hochgeladen. Beim Zoomen und Verschieben ändern sic
 die der Grafikkarte sagen, welchen Teil sie zeigen soll. Eine Auswahl schickt eine Markierung pro
 Zeile, ein Filter ein Bit.
 
-Die Balken eines Histogramms, die Felder einer Heatmap und die Gruppen der Blasen zählt der Prozessor,
-in kleinen Schritten zwischen zwei Bildern, damit keine Geste darauf wartet. Nur das Ergebnis, ein paar
-tausend Formen, geht an die Grafikkarte. Histogramme zählen einmal und ordnen die Zeilen danach im
-Hintergrund. Ein anderer Ausschnitt oder eine Auswahl braucht dann nur noch ein paar Blicke in diese
-Ordnung statt eines Durchgangs durch alle Zeilen.
+Die Balken eines Histogramms, die Felder einer Heatmap und die Gruppen der Blasen zählt die Grafikkarte
+oder der Prozessor, je nachdem, wer die Zeilen zur Hand hat. Der Prozessor tut das in kleinen Schritten
+zwischen zwei Bildern oder in anderen Threads, damit keine Geste darauf wartet.
+
+## Viele Zeilen pro Befehl
+
+Filter, Farben, Formeln und Zählungen gehen durch ganze Spalten. Ein kleines WebAssembly-Modul macht das in
+Blöcken von 32.768 Zeilen, mit
+[Befehlen](https://github.com/WebAssembly/spec/blob/main/proposals/simd/SIMD.md), die bis zu 16 Werte auf
+einmal bearbeiten. Es geht eine Regel Schritt für Schritt durch, jeden Schritt für den ganzen Block. So hat es
+[MonetDB/X100](https://ir.cwi.nl/pub/16497) (Boncz und andere, 2005) für Datenbanken eingeführt. Zu jedem Block
+einer Spalte merkt sich das Diagramm außerdem den kleinsten und den größten Wert. Ein Filter überspringt dann
+die Blöcke, in denen alle Zeilen passen oder keine.
+
+Liegen deine Spalten in gemeinsamem Speicher, bearbeiten
+[alle Prozessorkerne](/guides/speed/#alle-prozessorkerne-nutzen) gleichzeitig Blöcke.
+
+Eine Änderung kostet nur das, was von ihr abhängt. Während du einen von mehreren Filtern ziehst, sind die
+Zeilen der anderen schon bekannt. Texte werden einmal verglichen, egal wie viele Zeilen sie haben. Und Farben
+aus einer Regel stehen nicht für jede Zeile in einem Array: In Streudiagrammen und Karten rechnet die
+Grafikkarte sie für die Punkte aus, die sie zeichnet.
 
 ## Nicht mehr Zeichen als Pixel
 
@@ -44,7 +60,8 @@ Zehn Millionen Punkte in einem Fenster mit zwei Millionen Pixeln liegen zum grö
 Du siehst die letzten, und die übrigen kosten Zeit, ohne das Bild zu verändern. Ein Streudiagramm
 zeichnet seine Zeilen deshalb in Portionen, die obersten zuerst, und merkt sich, welche Pixel voll sind.
 Die Grafikkarte sieht dort zuerst nach und lässt jeden Punkt weg, der nur volle Pixel treffen würde. Das
-Bild ist dasselbe, als wäre jeder Punkt nacheinander gezeichnet worden.
+Bild ist dasselbe, als wäre jeder Punkt nacheinander gezeichnet worden. Eine Karte macht es mit Punkten und Wegen
+genauso, auf dem Prozessor und bevor sie zur Grafikkarte kommen.
 
 Das Verfahren stammt aus
 [Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang und andere, 1997): erst das
@@ -60,8 +77,8 @@ fragt solche Zusammenfassungen der Tiefe. Diagramme mit Tausenden Linien arbeite
 | --- | --- |
 | Streudiagramm | Jeder sichtbare Punkt, außer denen, die andere verdecken |
 | Blasen, Heatmap und Dichte | Jede Zeile wird gezählt |
-| Linien | Der erste, kleinste, größte und letzte Wert pro Pixelspalte, außer wo andere Linien sie verdecken |
-| Karte | Jeder sichtbare Punkt, außer denen, die andere verdecken. Ab 4 Millionen sichtbaren Zeilen von Wegen oder 500.000 Richtungen eine gleichmäßige Stichprobe |
+| Linien | Der erste, kleinste, größte und letzte Wert pro Pixelspalte, außer wo andere Linien sie verdecken. Ungeordnete Zeilen zeigen eine Stichprobe, bis das Diagramm sie sortiert hat |
+| Karte | Jeder sichtbare Punkt, jeder Weg und jede Richtung, außer Punkten und Wegen, die andere verdecken |
 | Histogramm | Jede Zeile wird gezählt |
 | Parallele Koordinaten | Jede Zeile zählt für jedes Paar von Achsen. Linien mit einem großen Anteil der Zeilen erscheinen als Linien |
 | Tabelle | Nur die sichtbaren Zeilen, oder in der Übersicht Balken über viele Zeilen |
@@ -85,8 +102,8 @@ die alte Suche verworfen.
 ## Wenig obendrauf
 
 Die Bibliothek hat kein Framework, keine Layout-Engine und keine Animationen. Sie legt ein paar
-Elemente an, und ein Diagramm mit Gesten und Achsen macht deine Seite komprimiert um 40 bis 130 KB
-größer. Den Rest zeichnet deine App mit ihren eigenen Mitteln.
+Elemente an, und ein Diagramm mit Gesten und Achsen macht deine Seite komprimiert um 140 bis 270 KB
+größer. Etwa 55 KB davon sind das WebAssembly, das sich alle Diagramme teilen. Den Rest zeichnet deine App mit ihren eigenen Mitteln.
 
 Wo die Grenzen liegen, zeigen die
 [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), auch in den

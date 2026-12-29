@@ -1,5 +1,5 @@
 import {
-  createDefaultTableBindings, createRowMask, createTableClientDataView, createTablePlot,
+  createDefaultTableBindings, createTableClientDataView, createTablePlot, getSelectedRowMask,
   type TableColumns, type TableColumnState, type TableSort, type TableViewport,
 } from '@matthiaslettl/m-charts';
 
@@ -56,9 +56,9 @@ export async function createRowsTable(host: HTMLElement, setup: PlotSetup, kept?
   plot.on('viewportundorequest', zoom.undo);
   plot.on('hoverchange', (hover) => onDetails(hover === null ? null : { count: 1, row: hover.point.sourceIndex, type: 'rows' }));
   // The page merges selections of all charts, and then marks the rows here as well.
-  plot.on('selectionchange', ({ sourceIndices }) => selection.commit({ id: 'table', rows: createRowMask(sourceIndices, table.rowCount) }, 'replace'));
+  plot.on('selectionchange', (event) => selection.commit({ id: 'table', rows: getSelectedRowMask(event, table.rowCount) }, 'replace'));
   // A click on a box must not lose the selected rows that a filter hides.
-  const unmark = selection.show((_, getAll) => plot.update({ selectedSourceIndices: getAll() }));
+  const unmark = selection.show((_, getAll) => plot.update(getAll()));
   return {
     connect: (link) => link.connect('table', plot, { filters: false }),
     dispose() {

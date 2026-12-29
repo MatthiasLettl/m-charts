@@ -3,6 +3,7 @@ import { test, expect, type Page, type Locator } from '@playwright/test';
 import type { ParallelWebgpuPlotInstance, ParallelBuffers } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
 import type { HistogramWebgpuPlotInstance, HistogramColumns } from '../../packages/m-charts/src/m-histogram-webgpu/index.ts';
 import type { ClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { countRowTasks, readRowTasks } from './rowTasks.ts';
 import { chooseTheme } from './theme.ts';
 
 declare global {
@@ -78,7 +79,7 @@ for (const mode of ['direct', 'density', 'auto'] as const) test(`parallel ${mode
   await page.evaluate(() => { const { plot, view } = window.parallelClientRegression; plot.commands.clearBrushes(); view!.replaceState({ ...view!.exportState(), filters: [], styles: [], transformations: [] }); });
   await settleParallel(page);
   expect((await page.locator('.parallel-fast-webgpu-canvas-base').screenshot({ path: test.info().outputPath('parallel-reset.png') })).equals(baseline)).toBe(true);
-  expect(await page.evaluate(() => { try { const { plot, buffers } = window.parallelClientRegression; plot.update({ buffers: { ...buffers } }); return false; } catch { return true; } })).toBe(true);
+  expect(await page.evaluate(() => { try { const { plot, buffers } = window.parallelClientRegression; plot.update({ buffers: { ...buffers, rawValuesByAxis: { ...buffers.rawValuesByAxis } } }); return false; } catch { return true; } })).toBe(true);
 });
 
 test('parallel hybrid: sparse representatives, style-only uploads, empty view and reset', async ({ page }) => {
@@ -100,7 +101,9 @@ test('parallel hybrid: sparse representatives, style-only uploads, empty view an
   const diagnostics = await page.evaluate(() => window.parallelClientRegression.plot.getWebgpuDiagnostics());
   expect(diagnostics.renderMode).toBe('hybrid');
   expect(diagnostics.clientView?.activeRowCount).toBe(21);
-  expect(diagnostics.clientView!.viewUploadBytes).toBeLessThan(coordinateBytes);
+  // Two bytes for each row of the only axis that changed, then only its colors.
+  expect(coordinateBytes).toBe(4098 * 2);
+  expect(diagnostics.clientView!.viewUploadBytes).toBe(4097 * 4);
   expect(diagnostics.clientView!.sourceUploadBytes).toBe(0);
   expect(await page.evaluate(() => Array.from(window.parallelClientRegression.plot.commands.getStateSnapshot().selectedSourceIndices))).toEqual([4076, 4096]);
   expect((await canvas.screenshot()).equals(baseline)).toBe(false);
@@ -183,7 +186,7 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-  // Histogram generates the shared local dataset; parallel then reads it.
+  await countRowTasks(page);
   for (const chart of ['histogram', 'parallel']) {
     await page.goto(`/m-${chart}-webgpu?points=1000000&theme=light`);
     const panel = page.getByTestId('client-view-panel');
@@ -193,11 +196,8 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
     await expect(panel.getByTestId('client-view-visible-count')).toHaveText('1,000,000');
     const canvas = page.locator(chart === 'histogram' ? '.histogram-fast-webgpu-canvas' : '.parallel-fast-webgpu-canvas-base');
     const baseline = await canvas.screenshot();
-    let requests = 0;
-    const requestListener = (request: import('@playwright/test').Request) => {
-      if (/\/data\/|\/api\//u.test(request.url())) requests += 1;
-    };
-    page.on('request', requestListener);
+    const tasks = await readRowTasks(page);
+    expect(tasks).toBeGreaterThan(0);
     await panel.getByTestId('client-filter-category').click();
     await expectPipeline(panel.getByTestId('client-view-visible-count')).toHaveText('400,000');
     await panel.getByText('Transformations', { exact: true }).click();
@@ -220,8 +220,7 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
     await panel.getByRole('button', { name: 'Import state', exact: true }).click();
     await expectPipeline(panel.getByTestId('client-view-visible-count')).toHaveText('400,000');
     await panel.getByTestId('client-view-reset').click();
-    expect(requests).toBe(0);
-    page.off('request', requestListener);
+    expect(await readRowTasks(page)).toBe(tasks);
     await expect(page.getByText('Preparing parallel plot', { exact: true })).toHaveCount(0);
   }
   expect(errors).toEqual([]);

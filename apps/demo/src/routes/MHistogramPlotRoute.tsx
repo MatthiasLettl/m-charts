@@ -12,7 +12,9 @@ import {
   formatHistogramAxisTitle,
   formatHistogramAxisValue,
   formatHistogramBinRange,
+  getSelectedRowMask,
   type AggregationBackend,
+  type ClientDataField,
   type HistogramAggregationDiagnostics,
   type HistogramAggregationSet,
   type HistogramBarDemoPayload,
@@ -40,9 +42,8 @@ import {
 } from '@matthiaslettl/m-charts';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
-import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
+import { type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView';
 import { ClientViewControls } from '../components/ClientViewControls';
-import { demoClientFields } from '../state/demoClientView';
 import {
   useCallback,
   useEffect,
@@ -53,27 +54,27 @@ import {
 import { useSearchParams } from 'react-router-dom';
 import {
   HISTOGRAM_BARS_DATASET_URL,
-  MIXED_TABLE_FIXTURE_URL,
   parseFastRouteTableMode,
   type FastRouteTableMode,
 } from '../data/fastRouteDataMode.ts';
 import {
-  FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM,
-  FAST_PLOT_E2E_SCHEMA_URL_PARAM,
-  FAST_PLOT_E2E_TABLE_FIXTURE_PARAM,
   loadFastPlotMixedTableFixture,
-  loadScatterFastBenchmarkSource,
+  loadScatterFastFixture,
   resolveFastPlotFixtureUrl,
-  resolveScatterFastSchemaDataUrl,
-  resolveScatterFastSchemaUrl,
+  resolveScatterFastSchemaUrls,
+  type ScatterFastSchemaUrls,
 } from '../data/fastPlotTableSources.ts';
-import { loadHistogramWebgpuDataset } from '../data/histogramWebgpuDatasetAdapter.ts';
-import { prepareHistogramWebgpuDemoStream } from '../data/webgpuStreamingAdapters.ts';
+import { loadSecondaryRows, PRIMARY_TABLE } from '../data/benchmarkTables.ts';
+import { getLargeViewOptions } from '../data/largeRows.ts';
+import { loadHistogramData, loadLargeHistogramData, openHistogramStream } from '../data/histogramData.ts';
 import {
   isInteractionAxis,
   type InteractionAxis,
 } from '../state/viewSearchParams.ts';
 import { LANGUAGE_PARAM_NAME } from '../intl/language.ts';
+import { FormulaPanel } from '../components/FormulaPanel.tsx';
+import { noteDrawing } from '../state/liveNumbers.ts';
+import { createLiveValue, type LiveValue, useCalmState, useLiveValue } from '../state/liveValue.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { createHistogramRendererTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -83,7 +84,9 @@ import {
 } from './DemoRouteChrome.tsx';
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
-import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
+import { LargeFilters } from '../components/LargeFilters.tsx';
+import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
+import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
 import { describeGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -91,8 +94,7 @@ import { getHistogramTexts, type HistogramTexts } from '../intl/texts/histogram.
 import { translateAll } from '../intl/translateAll.ts';
 
 const HISTOGRAM_MODE_PARAM = 'histMode';
-const HISTOGRAM_WEBGPU_POINT_COUNT_PARAM = 'points';
-const HISTOGRAM_WEBGPU_POINT_COUNTS = [1_000_000, 10_000_000, 25_000_000] as const;
+const TEXT_PARAMETERS = ['phase'];
 const HISTOGRAM_BIN_SIZE_PARAM = 'binSize';
 const HISTOGRAM_BIN_SIZE_PREFIX = 'histBinSize';
 const HISTOGRAM_FOCUSED_SUBPLOT_PARAM = 'subplot';
@@ -167,11 +169,14 @@ type HistogramSelectionMode = 'select' | 'lasso';
 type HistogramViewportApplySource = 'engine' | 'external-url' | 'undo' | 'reset';
 
 type HistogramDatasetState =
-  | { status: 'loading' }
+  | { status: 'loading'; share?: number }
   | { message: string; status: 'error' }
   | {
       aggregation?: HistogramAggregationSet;
+      clientFields?: DemoClientFields;
       columns?: HistogramColumns;
+      /** Fields of a table that is too large for `clientFields`. */
+      largeFields?: Readonly<Record<string, ClientDataField>>;
       loadMs: number;
       metadata: HistogramDatasetAdapterMetadata;
       recordExportAvailable: boolean;
@@ -302,17 +307,18 @@ export function MHistogramPlotRoute() {
   const { themeMode, themePreference } = useThemeMode();
   const histMode = useMemo(() => parseHistogramRouteMode(searchParams), [searchParams]);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
-  const pagedDataset = usesPagedDataset(searchParams);
+  const hasRowsParam = searchParams.has(ROWS_PARAM);
+  const largeSizes = useLargeSizes(histMode === 'histogram' && tableMode === 'single' && parseStreamKind(searchParams) === null && requestedRenderer !== 'webgl2');
   const webgpuPointCount = useMemo(
-    () => parseHistogramWebgpuPointCount(searchParams),
-    [searchParams],
+    () => parseDemoRows(searchParams, largeSizes),
+    [largeSizes, searchParams],
   );
+  const isLarge = isLargeSize(webgpuPointCount);
   const webgpuAggregationBackend = useMemo(
     () => parseAggregationBackend(searchParams),
     [searchParams],
   );
   const webgpuStreamingKind = parseStreamKind(searchParams);
-  const webgpuStreaming = webgpuStreamingKind !== null;
   const selectionMode = useMemo(
     () => parseHistogramSelectionMode(searchParams),
     [searchParams],
@@ -336,42 +342,8 @@ export function MHistogramPlotRoute() {
     () => createHistogramRendererTheme(themeMode),
     [themeMode],
   );
-  const mixedTableFixtureParam = searchParams.get(FAST_PLOT_E2E_TABLE_FIXTURE_PARAM);
-  const scatterFastSchemaDataParam = searchParams.get(
-    FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM,
-  );
-  const scatterFastSchemaParam = searchParams.get(FAST_PLOT_E2E_SCHEMA_URL_PARAM);
-  const dataSourceSearchParams = useMemo(() => {
-    const params = new URLSearchParams();
-    if (mixedTableFixtureParam !== null) {
-      params.set(FAST_PLOT_E2E_TABLE_FIXTURE_PARAM, mixedTableFixtureParam);
-    }
-    if (scatterFastSchemaDataParam !== null) {
-      params.set(FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM, scatterFastSchemaDataParam);
-    }
-    if (scatterFastSchemaParam !== null) {
-      params.set(FAST_PLOT_E2E_SCHEMA_URL_PARAM, scatterFastSchemaParam);
-    }
-    return params;
-  }, [mixedTableFixtureParam, scatterFastSchemaDataParam, scatterFastSchemaParam]);
-  const mixedTableFixtureUrl = useMemo(
-    () => resolveFastPlotFixtureUrl(dataSourceSearchParams, MIXED_TABLE_FIXTURE_URL),
-    [dataSourceSearchParams],
-  );
-  const scatterFastSchemaDataUrl = useMemo(
-    () => resolveScatterFastSchemaDataUrl(dataSourceSearchParams),
-    [dataSourceSearchParams],
-  );
-  const scatterFastSchemaUrl = useMemo(
-    () => resolveScatterFastSchemaUrl(dataSourceSearchParams),
-    [dataSourceSearchParams],
-  );
-  const scatterFastLoadParams = useMemo(() => {
-    const params = new URLSearchParams();
-    params.set('__e2eScatterFastSchemaDataUrl', scatterFastSchemaDataUrl);
-    params.set('__e2eScatterFastSchemaUrl', scatterFastSchemaUrl);
-    return params;
-  }, [scatterFastSchemaDataUrl, scatterFastSchemaUrl]);
+  const mixedTableFixtureUrl = resolveFastPlotFixtureUrl(searchParams);
+  const { datasetUrl: schemaFixtureDataUrl = null, schemaUrl: schemaFixtureUrl = null } = resolveScatterFastSchemaUrls(searchParams) ?? {};
   const preserveDrawingBuffer =
     import.meta.env.DEV && searchParams.has('__e2ePreserveDrawingBuffer');
   const binSizeSearchKey = useMemo(
@@ -387,29 +359,41 @@ export function MHistogramPlotRoute() {
     status: 'loading',
   });
   const [rendererState, setRendererState] = useState<RendererState>({ status: 'idle' });
-  const [metrics, setMetrics] = useState<HistogramMetricsEvent | null>(null);
-  const [aggregationDiagnostics, setAggregationDiagnostics] =
-    useState<HistogramAggregationDiagnostics | null>(null);
-  const [plotDiagnostics, setPlotDiagnostics] =
-    useState<ReturnType<HistogramPlotInstance['getDiagnostics']> | null>(null);
+  const [metrics, , setMetricsCalmly] = useCalmState<HistogramMetricsEvent | null>(null);
+  const [aggregationDiagnostics, setAggregationDiagnostics, setAggregationDiagnosticsCalmly] =
+    useCalmState<HistogramAggregationDiagnostics | null>(null);
+  const [plotDiagnostics, setPlotDiagnostics, setPlotDiagnosticsCalmly] =
+    useCalmState<ReturnType<HistogramPlotInstance['getDiagnostics']> | null>(null);
   const aggregationBackendActive = plotDiagnostics?.aggregationBackend;
   const [streamProgress, setStreamProgress] =
     useState<HistogramStreamProgress | null>(null);
   const streamedColumnsRef = useRef<HistogramColumns | null>(null);
   const [selection, setSelection] = useState<HistogramSelectionEvent | null>(null);
-  const [measurement, setMeasurement] = useState<HistogramMeasurementEvent | null>(
-    null,
-  );
-  const [snapshot, setSnapshot] = useState<HistogramStateSnapshot | null>(null);
+  const [overlayValues] = useState(() => createLiveValue(NO_OVERLAYS));
+  const [measurement, setMeasurementNow, setMeasurementCalmly] = useCalmState<HistogramMeasurementEvent | null>(null);
+  const [snapshot, setSnapshotNow, setSnapshotCalmly] = useCalmState<HistogramStateSnapshot | null>(null);
+  const setMeasurement = useCallback((next: HistogramMeasurementEvent | null) => {
+    overlayValues.set({ ...overlayValues.get(), measurement: next });
+    setMeasurementNow(next);
+  }, [overlayValues, setMeasurementNow]);
+  const setSnapshot = useCallback((next: HistogramStateSnapshot | null) => {
+    overlayValues.set({ ...overlayValues.get(), snapshot: next });
+    setSnapshotNow(next);
+  }, [overlayValues, setSnapshotNow]);
+  /** The overlays follow at once, and the rest of the page when there is time. */
+  const followPlot = useCallback((next: Partial<OverlayValues> & { readonly snapshot: HistogramStateSnapshot }) => {
+    overlayValues.set({ ...overlayValues.get(), ...next });
+    if (next.measurement !== undefined) setMeasurementCalmly(next.measurement);
+    setSnapshotCalmly(next.snapshot);
+  }, [overlayValues, setMeasurementCalmly, setSnapshotCalmly]);
   const hover = snapshot?.hover ?? null;
-  const [overlays, setOverlays] = useState<readonly HistogramOverlayDescriptor[]>([]);
   const [exportStatus, setExportStatus] = useState<string | { readonly copied: number } | { readonly downloaded: number }>('No export yet.');
   const [pendingBinSizeBySubplot, setPendingBinSizeBySubplot] = useState<
     Readonly<Record<HistogramSubplotId, PendingHistogramBinSizeState>>
   >({});
   const [lastBinSizeCycle, setLastBinSizeCycle] =
     useState<HistogramBinSizeCycleMetrics | null>(null);
-  const [viewportSyncDiagnostics, setViewportSyncDiagnostics] = useState<{
+  const [viewportSyncDiagnostics, setViewportSyncDiagnostics, setViewportSyncDiagnosticsCalmly] = useCalmState<{
     lastViewportApplySource: HistogramViewportApplySource | null;
     lastViewportWriteSeq: number | null;
     viewportCommitSeq: number;
@@ -581,7 +565,7 @@ export function MHistogramPlotRoute() {
         viewportCommitSeq: viewportCommitSeqRef.current,
       });
     },
-    [],
+    [setViewportSyncDiagnostics],
   );
 
   useEffect(() => {
@@ -652,9 +636,10 @@ export function MHistogramPlotRoute() {
   );
 
   const handleMetrics = useCallback((event: HistogramMetricsEvent) => {
-    setMetrics(event);
+    noteDrawing(event);
+    setMetricsCalmly(event);
     metricsHistoryRef.current = [...metricsHistoryRef.current.slice(-63), event];
-  }, []);
+  }, [setMetricsCalmly]);
 
   useEffect(() => {
     let isActive = true;
@@ -672,44 +657,19 @@ export function MHistogramPlotRoute() {
       recordLastBinSizeCycle(null);
 
       try {
-        const loaded =
-          histMode === 'bar'
-            ? await loadHistogramBarDataset(startedAt)
-            : webgpuStreaming
-              ? await prepareHistogramWebgpuDemoStream({
-                    kind: webgpuStreamingKind ?? 'local',
-                    pointCount: webgpuPointCount,
-                    ...(tableMode === 'multi'
-                      ? {
-                          secondaryFixtureUrl: mixedTableFixtureUrl.replace(
-                            /\.json(?=($|[?#]))/u,
-                            '.secondary.json',
-                          ),
-                        }
-                      : {}),
-                    signal: abortController.signal,
-                    startedAt,
-                  }).then(({ source, ...stream }) => ({
-                    ...stream,
-                    recordExportAvailable: true,
-                    status: 'loaded' as const,
-                    streamingSource: source,
-                  }))
-            : pagedDataset
-              ? {
-                  ...(await loadHistogramWebgpuDataset({
-                    fixtureUrl: mixedTableFixtureUrl,
-                    pointCount: webgpuPointCount,
-                    signal: abortController.signal,
-                    startedAt,
-                    tableMode,
-                  })),
-                  recordExportAvailable: true,
-                  status: 'loaded' as const,
-                }
-            : tableMode === 'multi'
-              ? await loadHistogramMixedTableDataset(startedAt, mixedTableFixtureUrl)
-              : await loadHistogramSingleTableDataset(startedAt, scatterFastLoadParams);
+        const { signal } = abortController;
+        const isMulti = tableMode === 'multi';
+        const loaded = histMode === 'bar'
+          ? await loadHistogramBarDataset(startedAt)
+          : isLarge
+            ? await loadLargeHistogramDataset(startedAt, webgpuPointCount, signal, (share) => { if (isActive) setDatasetState({ share, status: 'loading' }); })
+          : webgpuStreamingKind === null && !hasRowsParam && isMulti && mixedTableFixtureUrl !== null
+            ? await loadHistogramMixedTableDataset(startedAt, mixedTableFixtureUrl, signal)
+            : webgpuStreamingKind === null && !hasRowsParam && !isMulti && schemaFixtureDataUrl !== null && schemaFixtureUrl !== null
+              ? await loadHistogramSingleTableDataset(startedAt, { datasetUrl: schemaFixtureDataUrl, schemaUrl: schemaFixtureUrl }, signal)
+              : await loadGeneratedHistogramDataset(
+                  startedAt, webgpuPointCount, isMulti ? await loadSecondaryRows(mixedTableFixtureUrl, signal) : [], webgpuStreamingKind, signal,
+                );
 
         if (isActive) {
           setDatasetState(loaded);
@@ -734,25 +694,32 @@ export function MHistogramPlotRoute() {
     return () => {
       isActive = false;
       abortController.abort();
+      // Large rows and the ones after them do not fit into the memory together.
+      if (isLarge) setDatasetState({ status: 'loading' });
     };
   }, [
     clearPendingBinSizeState,
     histMode,
+    isLarge,
     mixedTableFixtureUrl,
     recordLastBinSizeCycle,
-    pagedDataset,
-    scatterFastLoadParams,
+    hasRowsParam,
+    schemaFixtureDataUrl,
+    schemaFixtureUrl,
     tableMode,
     webgpuPointCount,
-    webgpuStreaming,
     webgpuStreamingKind,
+    setMeasurement,
+    setSnapshot,
   ]);
 
   const clientViewBinding = useMemo<HistogramClientViewBinding | undefined>(() => {
     if (datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined) return undefined;
-    const columns = datasetState.columns;
+    const { clientFields: fields, columns, largeFields } = datasetState;
+    if (largeFields !== undefined) return { view: createHistogramClientDataView({ columns, ...getLargeViewOptions('histogram', largeFields) }) };
+    if (fields === undefined) return undefined;
     return { view: createHistogramClientDataView({ columns, datasetKey: 'histogram-webgpu-demo',
-      asyncEvaluator: createDemoAsyncEvaluator(), fields: demoClientFields(columns.ids.length, columns.sourceIndex) }) };
+      fields }) };
   }, [datasetState, histMode]);
   useDisposeClientView(clientViewBinding?.view);
   const binSizes = useMemo(() => {
@@ -888,6 +855,7 @@ export function MHistogramPlotRoute() {
       clearPendingBinSizeState,
       recordLastBinSizeCycle,
       updatePendingBinSizeState,
+      setSnapshot,
     ],
   );
 
@@ -1005,6 +973,7 @@ export function MHistogramPlotRoute() {
       recordRouteWrittenViewport,
       setSearchParams,
       updatePendingBinSizeState,
+      setSnapshot,
     ],
   );
 
@@ -1117,11 +1086,8 @@ export function MHistogramPlotRoute() {
         handleMetrics(event);
         readAggregationDiagnostics(plot);
       }),
-      plot.on('hoverchange', () => setSnapshot(plot.commands.getStateSnapshot())),
-      plot.on('measurementchange', (event) => {
-        setMeasurement(event);
-        setSnapshot(plot.commands.getStateSnapshot());
-      }),
+      plot.on('hoverchange', () => followPlot({ snapshot: plot.commands.getStateSnapshot() })),
+      plot.on('measurementchange', (measurement) => followPlot({ measurement, snapshot: plot.commands.getStateSnapshot() })),
       plot.on('selectionchange', (event) => {
         setSelection(event);
         setSnapshot(plot.commands.getStateSnapshot());
@@ -1134,23 +1100,17 @@ export function MHistogramPlotRoute() {
           return;
         }
         if (phase === 'preview') {
-          setSnapshot((current) =>
-            current === null
-              ? plot.commands.getStateSnapshot()
-              : {
-                  ...current,
-                  viewport,
-                },
-          );
+          const { snapshot: current } = overlayValues.get();
+          followPlot({ snapshot: current === null ? plot.commands.getStateSnapshot() : { ...current, viewport } });
           return;
         }
         const updatedSnapshot = plot.commands.getStateSnapshot();
-        setSnapshot(updatedSnapshot);
+        followPlot({ snapshot: updatedSnapshot });
         if (phase === 'commit') {
           viewportCommitSeqRef.current += 1;
           const applySource = lastViewportApplySourceRef.current ?? 'engine';
           lastViewportApplySourceRef.current = null;
-          setViewportSyncDiagnostics({
+          setViewportSyncDiagnosticsCalmly({
             lastViewportApplySource: applySource,
             lastViewportWriteSeq: lastRouteWrittenViewportSeqRef.current,
             viewportCommitSeq: viewportCommitSeqRef.current,
@@ -1162,12 +1122,9 @@ export function MHistogramPlotRoute() {
           }
         }
       }),
-      plot.on('overlaychange', (event) => {
-        setOverlays(event.overlays);
-        setSnapshot(plot.commands.getStateSnapshot());
-      }),
+      plot.on('overlaychange', ({ overlays }) => followPlot({ overlays, snapshot: plot.commands.getStateSnapshot() })),
       plot.on('activeplotchange', () => setSnapshot(plot.commands.getStateSnapshot())),
-      plot.on('cursorchange', () => setSnapshot(plot.commands.getStateSnapshot())),
+      plot.on('cursorchange', () => followPlot({ snapshot: plot.commands.getStateSnapshot() })),
       plot.on('binsizeadjustrequest', (event) => {
         if (
           histMode !== 'histogram' ||
@@ -1211,9 +1168,7 @@ export function MHistogramPlotRoute() {
     overlayResize.observe(host);
     subscriptions.push(() => overlayResize.disconnect());
     const mountedSnapshot = plot.commands.getStateSnapshot();
-    resetViewportSeedRef.current = cloneHistogramViewport(
-      createDefaultHistogramViewport(mountedSnapshot.aggregation),
-    );
+    resetViewportSeedRef.current = getDefaultViewportOnDemand(mountedSnapshot.aggregation);
     lastCommittedViewportRef.current = mountedSnapshot.viewport;
     viewportHistoryRef.current = [];
     suppressViewportHistoryRef.current = false;
@@ -1234,7 +1189,7 @@ export function MHistogramPlotRoute() {
     });
     // A new plot starts without measurements or descriptor overlays.
     setMeasurement(null);
-    setOverlays(plot.commands.getOverlays());
+    overlayValues.set({ ...overlayValues.get(), overlays: plot.commands.getOverlays() });
     const carriedDescriptors = carried?.event?.binDescriptors ?? [];
     if (clearedDuringStartup()) {
       // "Clear selection" ran while this plot was starting; drop what it was created with.
@@ -1302,8 +1257,8 @@ export function MHistogramPlotRoute() {
     });
 
     function readAggregationDiagnostics(plot: HistogramPlotInstance): void {
-      setAggregationDiagnostics(plot.getAggregationDiagnostics?.() ?? null);
-      setPlotDiagnostics(plot.getDiagnostics());
+      setAggregationDiagnosticsCalmly(plot.getAggregationDiagnostics?.() ?? null);
+      setPlotDiagnosticsCalmly(plot.getDiagnostics());
     }
 
     function writeViewportToUrl(
@@ -1415,40 +1370,16 @@ export function MHistogramPlotRoute() {
     if (plot === null || datasetState.status !== 'loaded') {
       return;
     }
-    // A new streaming plot starts from the options it was created with.
-    // Re-sending the viewport would pin it before the stream has grown, so only
-    // apply options that changed while the plot was starting.
-    const newPlot = updatedPlotVersionRef.current !== plotVersion;
+    // A new plot has the options it was created with, also its rows. Only the ones that changed while it was starting are left.
+    const created = updatedPlotVersionRef.current === plotVersion ? null : createdOptionsRef.current;
     updatedPlotVersionRef.current = plotVersion;
-    if (newPlot && datasetState.streamingSource !== undefined) {
-      const created = createdOptionsRef.current;
-      const changed = {
-        ...(created?.binSizes !== binSizes ? { binSizes } : {}),
-        ...(created?.focusedSubplotId !== focusedSubplotId ? { focusedSubplotId } : {}),
-        ...(created?.theme !== histogramTheme ? { theme: histogramTheme } : {}),
-      };
-      if (Object.keys(changed).length > 0) {
-        plot.update(changed);
-        setSnapshot(plot.commands.getStateSnapshot());
-        plot.commands.render();
-      }
-      return;
-    }
-    const currentSnapshot = plot.commands.getStateSnapshot();
-    const preserveViewport = areHistogramBinSizeStatesEqual(
-      currentSnapshot.binSizes,
-      binSizes,
-    );
-    plot.update({
-      binSizes,
-      ...(histMode === 'bar' ? { aggregation: datasetState.aggregation } : {}),
-      ...(datasetState.streamingSource === undefined
-        ? { columns: datasetState.columns, spec: datasetState.spec }
-        : {}),
-      focusedSubplotId,
-      theme: histogramTheme,
-      ...(preserveViewport ? { viewport: currentSnapshot.viewport } : {}),
-    });
+    const changed = {
+      ...(created?.binSizes !== binSizes ? { binSizes } : {}),
+      ...(created?.focusedSubplotId !== focusedSubplotId ? { focusedSubplotId } : {}),
+      ...(created?.theme !== histogramTheme ? { theme: histogramTheme } : {}),
+    };
+    if (Object.keys(changed).length > 0) plot.update(changed);
+    else if (datasetState.streamingSource !== undefined) return;
     const updatedSnapshot = plot.commands.getStateSnapshot();
     lastCommittedViewportRef.current = updatedSnapshot.viewport;
     setSnapshot(updatedSnapshot);
@@ -1461,9 +1392,9 @@ export function MHistogramPlotRoute() {
     binSizes,
     datasetState,
     focusedSubplotId,
-    histMode,
     histogramTheme,
     plotVersion,
+    setSnapshot,
   ]);
 
   useEffect(() => {
@@ -1476,7 +1407,7 @@ export function MHistogramPlotRoute() {
       mode: selectionMode,
     });
     setSnapshot(plot.commands.getStateSnapshot());
-  }, [datasetState.status, interactionAxis, plotVersion, selectionMode]);
+  }, [datasetState.status, interactionAxis, plotVersion, selectionMode, setSnapshot]);
 
   const syncedPlotVersionRef = useRef(0);
   const streamingDataset =
@@ -1490,13 +1421,18 @@ export function MHistogramPlotRoute() {
     const newPlot = syncedPlotVersionRef.current !== plotVersion;
     syncedPlotVersionRef.current = plotVersion;
     if (newPlot && streamingDataset) return;
+    // And without a viewport in the URL, a new plot shows its default one.
+    if (newPlot && histMode === 'histogram' && viewportSearchKey === '') {
+      pendingViewportSyncRef.current = null;
+      return;
+    }
     const routeViewport =
       initialViewport ??
       (
         histMode === 'histogram'
           ? parseHistogramViewportSearchParams(
               new URLSearchParams(viewportSearchKey),
-              createDefaultHistogramViewport(
+              getDefaultViewportOnDemand(
                 plot.commands.getStateSnapshot().aggregation,
               ),
             )
@@ -1545,11 +1481,15 @@ export function MHistogramPlotRoute() {
     plotVersion,
     streamingDataset,
     viewportSearchKey,
+    setSnapshot,
   ]);
 
-  const diagnostics = useMemo(
-    () =>
-      createDiagnostics(t, {
+  // Reading the counts of millions of rows before they are there stops the page, so only the open panel and tests do it.
+  const [showsMetrics, setShowsMetrics] = useState(false);
+  const readDiagnostics = useMemo(
+    () => {
+      let diagnostics: ReturnType<typeof createDiagnostics> | undefined;
+      return () => diagnostics ??= createDiagnostics(t, {
         activeContinuousBinResolution,
         activeContinuousSubplotId,
         activeRequestedBinSize,
@@ -1569,7 +1509,8 @@ export function MHistogramPlotRoute() {
         viewportSyncDiagnostics,
         aggregationDiagnostics,
         plotDiagnostics,
-      }),
+      });
+    },
     [
       t,
       activeContinuousBinResolution,
@@ -1605,7 +1546,7 @@ export function MHistogramPlotRoute() {
     window.__histogramFastBenchmarkTestHook = {
       getLastMetrics: () => metrics,
       getMetricHistory: () => metricsHistoryRef.current.slice(),
-      getRouteState: () => diagnostics.routeState,
+      getRouteState: () => readDiagnostics().routeState,
       selectRectangleForBenchmark: () => selectRectangleForBenchmark(plotRef.current),
       serializeSelectedIdsForBenchmark: () =>
         serializeSelectedIdsForBenchmark(plotRef.current, datasetState, selection),
@@ -1688,10 +1629,10 @@ export function MHistogramPlotRoute() {
         return true;
       },
     };
-    window.__histogramFastRouteStateTestHook = () => diagnostics.routeState;
+    window.__histogramFastRouteStateTestHook = () => readDiagnostics().routeState;
     window.__histogramFastSelectionTestHook = () => selection;
-    window.__histogramFastHoverTestHook = () => hover;
-    window.__histogramFastMeasurementTestHook = () => measurement;
+    window.__histogramFastHoverTestHook = () => overlayValues.get().snapshot?.hover ?? null;
+    window.__histogramFastMeasurementTestHook = () => overlayValues.get().measurement;
     return () => {
       delete window.__histogramFastBenchmarkTestHook;
       delete window.__histogramFastRouteStateTestHook;
@@ -1702,18 +1643,18 @@ export function MHistogramPlotRoute() {
   }, [
     clearPendingBinSizeState,
     datasetState,
-    diagnostics.routeState,
     focusedSubplotId,
     histMode,
-    hover,
-    measurement,
     metrics,
+    overlayValues,
     queueBinSizeUpdate,
+    readDiagnostics,
     recordLastBinSizeCycle,
     recordRouteWrittenViewport,
     cancelPendingViewportWrite,
     setSearchParams,
     selection,
+    setSnapshot,
   ]);
 
   const updateSearchParam = useCallback(
@@ -1741,40 +1682,37 @@ export function MHistogramPlotRoute() {
         setSnapshot(plot.commands.getStateSnapshot());
       }
     },
-    [setSearchParams],
+    [setSearchParams, setSnapshot],
   );
 
-  const selectWebgpuPointCount = useCallback((pointCount: number) => {
-    if (pagedDataset && pointCount === webgpuPointCount) return;
-    const next = new URL(window.location.href);
-    next.searchParams.set(HISTOGRAM_WEBGPU_POINT_COUNT_PARAM, String(pointCount));
-    window.location.assign(next.href);
-  }, [pagedDataset, webgpuPointCount]);
+  // Other rows start the page anew, see `DataPage`.
+  const openRows = useCallback((change: (params: URLSearchParams) => void) => {
+    const next = new URLSearchParams(window.location.search);
+    change(next);
+    setRouterSearchParams(next);
+  }, [setRouterSearchParams]);
 
   const selectHistogramMode = useCallback((mode: HistogramRouteMode) => {
     if (mode === histMode) return;
-    const next = new URL(window.location.href);
-    if (mode === 'histogram') {
-      next.searchParams.delete(HISTOGRAM_MODE_PARAM);
-    } else {
-      next.searchParams.set(HISTOGRAM_MODE_PARAM, mode);
-      next.searchParams.delete('webgpuData');
-    }
-    window.location.assign(next.href);
-  }, [histMode]);
+    openRows((params) => {
+      if (mode === 'histogram') {
+        params.delete(HISTOGRAM_MODE_PARAM);
+      } else {
+        params.set(HISTOGRAM_MODE_PARAM, mode);
+        params.delete('webgpuData');
+      }
+    });
+  }, [histMode, openRows]);
 
   const selectWebgpuAggregationBackend = useCallback(
     (backend: AggregationBackend) => {
       if (backend === webgpuAggregationBackend) return;
-      const next = new URL(window.location.href);
-      if (backend === 'auto') {
-        next.searchParams.delete(AGGREGATION_BACKEND_PARAM);
-      } else {
-        next.searchParams.set(AGGREGATION_BACKEND_PARAM, backend);
-      }
-      window.location.assign(next.href);
+      openRows((params) => {
+        if (backend === 'auto') params.delete(AGGREGATION_BACKEND_PARAM);
+        else params.set(AGGREGATION_BACKEND_PARAM, backend);
+      });
     },
-    [webgpuAggregationBackend],
+    [openRows, webgpuAggregationBackend],
   );
 
   const resetViewport = useCallback(() => {
@@ -1844,7 +1782,7 @@ export function MHistogramPlotRoute() {
       }
       return nextParams;
     });
-  }, [cancelPendingViewportReconcile, cancelPendingViewportWrite, clientViewBinding, setSearchParams]);
+  }, [cancelPendingViewportReconcile, cancelPendingViewportWrite, clientViewBinding, setSearchParams, setSnapshot]);
 
   const handleRouteLevelMiddleUndo = useCallback(() => {
     window.setTimeout(() => {
@@ -1927,6 +1865,7 @@ export function MHistogramPlotRoute() {
         gpu={resolvedRenderer === null ? null : plotDiagnostics}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
+        rows={datasetState.status === 'loaded' ? datasetState.metadata.recordCount : null}
         title="m-histogram"
         variant={t(describeRouteVariant({
           barMode: histMode === 'bar',
@@ -1984,21 +1923,18 @@ export function MHistogramPlotRoute() {
                 }}
                 ref={hostRef}
               />
-              {snapshot !== null ? (
-                <HistogramRouteOverlays
-                  hover={hover}
-                  measurement={measurement}
-                  overlays={overlays}
-                  pendingBinSizeBySubplot={pendingBinSizeBySubplot}
-                  spec={datasetState.status === 'loaded' ? datasetState.spec : null}
-                  snapshot={snapshot}
-                />
-              ) : null}
+              <HistogramRouteOverlays
+                pendingBinSizeBySubplot={pendingBinSizeBySubplot}
+                spec={datasetState.status === 'loaded' ? datasetState.spec : null}
+                values={overlayValues}
+              />
               {datasetState.status === 'loading' ? (
-                <div className="histogram-fast-render-status">{t('Loading histogram data')}</div>
+                <div className="histogram-fast-render-status">
+                  {t('Loading histogram data')}{datasetState.share === undefined ? null : ` ${t.number(datasetState.share, { maximumFractionDigits: 0, style: 'percent' })}`}
+                </div>
               ) : null}
               {datasetState.status === 'error' ? (
-                <div className="histogram-fast-render-error">{t.known(datasetState.message)}</div>
+                <div className="histogram-fast-render-error" role="alert">{t.known(datasetState.message)}</div>
               ) : null}
               {rendererState.status === 'error' ? (
                 <div className="histogram-fast-render-error">
@@ -2014,9 +1950,8 @@ export function MHistogramPlotRoute() {
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="histogram"
-                  disabled={histMode === 'bar'}
-                  onPointCount={selectWebgpuPointCount}
-                  pointCount={histMode === 'bar' ? null : webgpuPointCount}
+                  largeSizes={largeSizes}
+                  pointCount={webgpuPointCount}
                   renderer={resolvedRenderer ?? (requestedRenderer === 'webgl2' ? 'webgl2' : 'webgpu')}
                   streamKind={webgpuStreamingKind}
                   tableMode={tableMode}
@@ -2028,9 +1963,11 @@ export function MHistogramPlotRoute() {
                   <summary>{t('Dataset details')}</summary>
                   <div className="control-disclosure-body">
                     <p className="compact-note">
-                      {webgpuStreamingKind === 'function'
+                      {isLarge
+                        ? t('Compact columns: four bytes for the value and one for the phase, which also tells the color.')
+                        : webgpuStreamingKind === 'function'
                         ? t('The browser passes response.body to the incremental JSON-record decoder, maps each batch to histogram columns, and never materializes the complete HTTP payload first.')
-                        : webgpuStreaming
+                        : webgpuStreamingKind !== null
                         ? t('Streaming uses the same renderer, axes, aggregation, and interactions. Batches come from the shared browser-local dataset; the seeded worker is used only when no stored copy exists.')
                         : t('Includes process phase, acceptance, signal value, and the original record colors.')}
                     </p>
@@ -2148,7 +2085,7 @@ export function MHistogramPlotRoute() {
                   <dd>
                     {datasetState.status === 'loaded'
                       ? t.number(streamProgress?.loadedCount ?? datasetState.metadata.recordCount)
-                      : t(describePendingDataset(datasetState.status))}
+                      : t(datasetState.status === 'error' ? 'unavailable' : 'loading')}
                   </dd>
                 </div>
                 <div>
@@ -2169,6 +2106,12 @@ export function MHistogramPlotRoute() {
                 </div>
               </dl>
             </section>
+            {clientViewBinding && datasetState.status === 'loaded' && (
+              <>
+                {datasetState.largeFields === undefined ? null : <LargeFilters chart="histogram" view={clientViewBinding.view} />}
+                <FormulaPanel chart="histogram" rows={datasetState.metadata.recordCount} view={clientViewBinding.view} />
+              </>
+            )}
             <section className="control-section">
               <h2>{t('Viewport')}</h2>
               <div className="route-viewport-controls">
@@ -2243,22 +2186,26 @@ export function MHistogramPlotRoute() {
                   </dd>
                 </div>
               </dl>
-              <button
-                className="secondary-link"
-                disabled={selection === null || selection.selectedSourceCount === 0}
-                onClick={handleCopySelectedIds}
-                type="button"
-              >
-                {t('Copy selected IDs')}
-              </button>
-              <button
-                className="secondary-link"
-                disabled={selection === null || selection.selectedSourceCount === 0}
-                onClick={handleDownloadSelectedRecords}
-                type="button"
-              >
-                {t('Download selected records')}
-              </button>
+              {isLarge ? null : (
+                <>
+                  <button
+                    className="secondary-link"
+                    disabled={selection === null || selection.selectedSourceCount === 0}
+                    onClick={handleCopySelectedIds}
+                    type="button"
+                  >
+                    {t('Copy selected IDs')}
+                  </button>
+                  <button
+                    className="secondary-link"
+                    disabled={selection === null || selection.selectedSourceCount === 0}
+                    onClick={handleDownloadSelectedRecords}
+                    type="button"
+                  >
+                    {t('Download selected records')}
+                  </button>
+                </>
+              )}
               <button
                 className="secondary-link"
                 disabled={selection === null}
@@ -2271,13 +2218,14 @@ export function MHistogramPlotRoute() {
                 : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
                   : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
-            {clientViewBinding && <ClientViewControls chart="histogram" view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
-              selectedCount={selection?.selectedSourceCount ?? 0}
-              resolveSelectedSourceIndices={() => {
+            {clientViewBinding && !isLarge && <ClientViewControls chart="histogram" textFieldKeys={TEXT_PARAMETERS} view={clientViewBinding.view} selectedCount={selection?.selectedSourceCount ?? 0}
+              selection={() => {
                 const plot = plotRef.current;
                 // A replacement plot (e.g. after a renderer switch) holds the rows without a gesture to materialize.
-                return plot?.commands.materializeSelectionSourceIndices()?.sourceIndices ??
-                  plot?.commands.getStateSnapshot().selectedSourceIndices ?? [];
+                return plot && getSelectedRowMask(
+                  plot.commands.materializeSelectionSourceIndices() ?? { sourceIndices: plot.commands.getStateSnapshot().selectedSourceIndices },
+                  clientViewBinding.view.dataset.rowCount,
+                );
               }}
               onApplied={(action) => {
               if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
@@ -2292,11 +2240,11 @@ export function MHistogramPlotRoute() {
                   <h2>{t('Advanced diagnostics')}</h2>
                 </summary>
                 <div className="control-disclosure-body">
-                  <details className="control-disclosure">
+                  <details className="control-disclosure" onToggle={(event) => setShowsMetrics(event.currentTarget.open)}>
                     <summary>{t('Renderer and bin metrics')}</summary>
                     <div className="control-disclosure-body">
                       <dl className="diagnostic-list">
-                        {diagnostics.items.map(([label, value]) => (
+                        {(showsMetrics ? readDiagnostics().items : []).map(([label, value]) => (
                           <div key={label}>
                             <dt>{t.known(label)}</dt>
                             <dd>{value}</dd>
@@ -2326,25 +2274,24 @@ export function MHistogramPlotRoute() {
   );
 }
 
-function HistogramRouteOverlays(props: {
-  hover: HistogramHoverEvent | null;
-  measurement: HistogramMeasurementEvent | null;
-  overlays: readonly HistogramOverlayDescriptor[];
+interface OverlayValues {
+  readonly measurement: HistogramMeasurementEvent | null;
+  readonly overlays: readonly HistogramOverlayDescriptor[];
+  readonly snapshot: HistogramStateSnapshot | null;
+}
+const NO_OVERLAYS: OverlayValues = { measurement: null, overlays: [], snapshot: null };
+
+function HistogramRouteOverlays({ pendingBinSizeBySubplot, spec, values }: {
   pendingBinSizeBySubplot: Readonly<
     Record<HistogramSubplotId, PendingHistogramBinSizeState>
   >;
   spec: HistogramPlotSpec | null;
-  snapshot: HistogramStateSnapshot;
+  values: LiveValue<OverlayValues>;
 }) {
   const t = useTexts(getHistogramTexts);
-  const {
-    hover,
-    measurement,
-    overlays,
-    pendingBinSizeBySubplot,
-    snapshot,
-    spec,
-  } = props;
+  const { measurement, overlays, snapshot } = useLiveValue(values);
+  if (snapshot === null) return null;
+  const { hover } = snapshot;
   const { layout } = snapshot.render;
   const viewBox = `0 0 ${Math.max(1, layout.widthCssPx)} ${Math.max(1, layout.heightCssPx)}`;
   const committedShapes = overlays.flatMap((overlay) =>
@@ -2590,58 +2537,73 @@ function renderMeasurementGuide(
   );
 }
 
+async function loadGeneratedHistogramDataset(
+  startedAt: number,
+  rows: number,
+  secondary: Awaited<ReturnType<typeof loadSecondaryRows>>,
+  streamKind: 'function' | 'local' | null,
+  signal: AbortSignal,
+): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
+  if (streamKind !== null) {
+    const { source, ...data } = await openHistogramStream({ kind: streamKind, rows, secondary, signal });
+    return {
+      ...data,
+      loadMs: performance.now() - startedAt,
+      recordExportAvailable: true,
+      sourceFormat: `${streamKind}-webgpu-stream`,
+      status: 'loaded',
+      streamingSource: source,
+    };
+  }
+  const [data, clientFields] = await Promise.all([
+    loadHistogramData(rows, secondary, signal), loadDemoClientFields(rows + secondary.length, signal),
+  ]);
+  return { ...data, clientFields, loadMs: performance.now() - startedAt, recordExportAvailable: true, sourceFormat: 'generated', status: 'loaded' };
+}
+
+async function loadLargeHistogramDataset(
+  startedAt: number, rows: number, signal: AbortSignal, onProgress: (share: number) => void,
+): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
+  const data = await loadLargeRows(rows, [], () => loadLargeHistogramData(rows, signal, onProgress));
+  return { ...data, loadMs: performance.now() - startedAt, recordExportAvailable: false, sourceFormat: 'generated', status: 'loaded' };
+}
+
 async function loadHistogramSingleTableDataset(
   startedAt: number,
-  searchParams: URLSearchParams,
+  urls: ScatterFastSchemaUrls,
+  signal: AbortSignal,
 ): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
-  const source = await loadScatterFastBenchmarkSource(searchParams);
-  const adapted = adaptScatterFastBenchmarkSourceForHistogram(source);
+  const source = await loadScatterFastFixture(urls);
+  const adapted = adaptScatterFastBenchmarkSourceForHistogram({ ...source, tableName: PRIMARY_TABLE });
   return {
+    clientFields: await loadDemoClientFields(adapted.columns.ids.length, signal),
     columns: adapted.columns,
     loadMs: performance.now() - startedAt,
     metadata: adapted.metadata,
     recordExportAvailable: true,
-    sourceFormat: source.sourceFormat,
+    sourceFormat: 'json-records',
     spec: adapted.spec,
     status: 'loaded',
   };
 }
 
-function parseHistogramWebgpuPointCount(params: URLSearchParams): number {
-  const value = Number(params.get(HISTOGRAM_WEBGPU_POINT_COUNT_PARAM));
-  return HISTOGRAM_WEBGPU_POINT_COUNTS.includes(
-    value as (typeof HISTOGRAM_WEBGPU_POINT_COUNTS)[number],
-  )
-    ? value
-    : HISTOGRAM_WEBGPU_POINT_COUNTS[0];
-}
-
-
 async function loadHistogramMixedTableDataset(
   startedAt: number,
   fixtureUrl: string,
+  signal: AbortSignal,
 ): Promise<Extract<HistogramDatasetState, { status: 'loaded' }>> {
-  try {
-    const loaded = await loadFastPlotMixedTableFixture(fixtureUrl);
-    const adapted = adaptMixedTablesForHistogram(loaded.fixture);
-    return {
-      columns: adapted.columns,
-      loadMs: performance.now() - startedAt,
-      metadata: adapted.metadata,
-      recordExportAvailable: true,
-      sourceFormat: 'mixed-table-json',
-      spec: adapted.spec,
-      status: 'loaded',
-    };
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('not found')) {
-      throw new Error(
-        `${error.message} Generate it with: pnpm generate:data -- --kind mixed-tables --count 1000000 --secondary-count 1000 --seed 1`,
-        { cause: error },
-      );
-    }
-    throw error;
-  }
+  const loaded = await loadFastPlotMixedTableFixture(fixtureUrl);
+  const adapted = adaptMixedTablesForHistogram(loaded.fixture);
+  return {
+    clientFields: await loadDemoClientFields(adapted.columns.ids.length, signal),
+    columns: adapted.columns,
+    loadMs: performance.now() - startedAt,
+    metadata: adapted.metadata,
+    recordExportAvailable: true,
+    sourceFormat: 'mixed-table-json',
+    spec: adapted.spec,
+    status: 'loaded',
+  };
 }
 
 async function loadHistogramBarDataset(
@@ -2839,6 +2801,18 @@ function createFilteredHistogramSearchKey(
   return filtered.toString();
 }
 
+/** The default viewport, which reads the counts when somebody needs one of its ranges. */
+function getDefaultViewportOnDemand(aggregation: HistogramAggregationSet): HistogramViewport {
+  let viewport: HistogramViewport | undefined;
+  const read = (subplotId: HistogramSubplotId) => (viewport ??= createDefaultHistogramViewport(aggregation)).subplotById[subplotId]!;
+  return {
+    subplotById: Object.fromEntries(aggregation.subplots.map(({ subplotId }) => [subplotId, {
+      get x() { return read(subplotId).x; },
+      get y() { return read(subplotId).y; },
+    }])),
+  };
+}
+
 function parseHistogramViewportSearchParams(
   params: URLSearchParams,
   fallback: HistogramViewport,
@@ -2944,28 +2918,6 @@ function areHistogramViewportsApproximatelyEqual(
       !areNumbersApproximatelyEqual(leftViewport.x.max, rightViewport.x.max) ||
       !areNumbersApproximatelyEqual(leftViewport.y.min, rightViewport.y.min) ||
       !areNumbersApproximatelyEqual(leftViewport.y.max, rightViewport.y.max)
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function areHistogramBinSizeStatesEqual(
-  left: readonly HistogramBinSizeState[],
-  right: readonly HistogramBinSizeState[],
-): boolean {
-  if (left.length !== right.length) {
-    return false;
-  }
-  for (let index = 0; index < left.length; index += 1) {
-    const leftState = left[index];
-    const rightState = right[index];
-    if (
-      leftState?.subplotId !== rightState?.subplotId ||
-      leftState?.parameterKey !== rightState?.parameterKey ||
-      leftState?.mode !== rightState?.mode ||
-      leftState?.binSize !== rightState?.binSize
     ) {
       return false;
     }
@@ -3102,7 +3054,7 @@ function createDiagnostics(t: HistogramTexts, input: {
 
   return {
     items: [
-      ['Render', `${t.known(input.rendererState.status)}${input.rendererState.message ? `: ${input.rendererState.message}` : ''}`],
+      ['Render', `${t.known(input.rendererState.status)}${input.rendererState.message ? `: ${t.known(input.rendererState.message)}` : ''}`],
       ['Records', t.number(recordCount)],
       ['Tables', input.histMode === 'bar' ? t('bar payload') : t(input.tableMode)],
       ['Parameters', t.number(parameterCount)],
@@ -3235,8 +3187,7 @@ function serializeHistogramSelectionCallbackPreview(
       selectedSourceCount: selection.selectedSourceCount,
       sourceIndices: {
         available: selection.sourceIndicesAvailable,
-        count: selection.sourceIndices.length,
-        sample: Array.from(selection.sourceIndices.slice(0, 8)),
+        count: selection.sourceIndicesStatus === 'pending' ? 0 : selection.selectedSourceCount,
         status: selection.sourceIndicesStatus ?? 'available',
         type: 'Uint32Array',
       },

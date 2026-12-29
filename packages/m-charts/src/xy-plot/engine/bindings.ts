@@ -190,6 +190,11 @@ export function createDefaultXyBindings<Plot extends XyPlotInstance>(
           plot.commands.setCursorState('default', 'pointer');
         }
       });
+      const { cancel } = hoverScheduler;
+      hoverScheduler.cancel = () => {
+        preparingHover = null;
+        cancel();
+      };
       disposables.add(hoverScheduler);
       const wheelScheduler = createLatestRafScheduler<NormalizedWheelEvent>((event) => {
         pendingWheel = null;
@@ -266,7 +271,11 @@ export function createDefaultXyBindings<Plot extends XyPlotInstance>(
       disposables.add(
         addEventListenerDisposable(inputTarget, 'pointerleave', (event) => {
           if (pointerDrag !== null || isTouchEvent(event)) return;
-          if (!pointerOptions.keepHover) plot.commands.setReferenceLineHover(null);
+          if (!pointerOptions.keepHover) {
+            plot.commands.setReferenceLineHover(null);
+            // With a held key, the hover ends with the key.
+            if (gestures('move', NO_MODIFIERS)?.action === 'inspect') clearHover(plot, hoverScheduler);
+          }
           plot.commands.setCursorState('default', 'pointer');
         }),
       );

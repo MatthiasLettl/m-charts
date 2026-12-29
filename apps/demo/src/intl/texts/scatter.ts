@@ -59,14 +59,6 @@ export const getScatterTexts = createTexts({
   'Preparing scatter plot': 'Streudiagramm wird vorbereitet',
   'Preparing the scatter renderer…': 'Renderer des Streudiagramms wird vorbereitet …',
   'Initializing WebGPU adapter, pipelines, and persistent buffers.': 'WebGPU wird gestartet.',
-  'Preparing {$count} points': '{$count} Punkte werden vorbereitet',
-  '{$count} points': '{$count} Punkte',
-  '{$done} of {$count} points': '{$done} von {$count} Punkten',
-  'Generate {$count} points locally': '{$count} Punkte im Browser erzeugen',
-  'The data is generated in this browser and kept in IndexedDB for future visits. Nothing is uploaded. The selected dataset uses about {$size} of browser storage. In multiple-table mode, the build-generated 1,000-record secondary table is added after the primary dataset loads.':
-    'Die Daten entstehen in diesem Browser und bleiben für spätere Besuche in der IndexedDB. Nichts wird hochgeladen. Der gewählte Datensatz braucht etwa {$size} Speicher im Browser. Bei mehreren Tabellen kommt danach eine zweite Tabelle mit 1.000 Zeilen dazu.',
-  '{$renderer} dataset size': 'Größe des Datensatzes, {$renderer}',
-  'Unknown dataset capacity error.': 'Unbekannter Fehler beim Prüfen der Größe.',
   'Unknown scatter-fast dataset load error.': 'Unbekannter Fehler beim Laden des Datensatzes.',
 
   // Tooltip
@@ -83,8 +75,8 @@ export const getScatterTexts = createTexts({
     'Größe der ersten Tabelle. Bei mehreren Tabellen kommt immer eine zweite mit 1.000 Zeilen dazu. Sie hat gemeinsame und eigene Spalten.',
   'A small Vercel Function sends one genuinely chunked JSON response. The browser decodes records incrementally into typed batches without calling response.json().':
     'Eine kleine Vercel Function schickt eine JSON-Antwort Stück für Stück. Der Browser liest die Zeilen nach und nach in typisierte Arrays, ohne response.json() aufzurufen.',
-  'Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches use IndexedDB or the seeded worker; static HTTP batches arrive from small binary pages.':
-    'Streaming nutzt denselben Renderer, dieselben Achsen, Gesten und Darstellungen. Im Browser kommen die Daten aus der IndexedDB oder aus einem Worker, über HTTP aus kleinen binären Seiten.',
+  'Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches come from workers; static HTTP batches arrive from small binary pages.':
+    'Streaming nutzt denselben Renderer, dieselben Achsen, Gesten und Darstellungen. Im Browser kommen die Daten aus Workern, über HTTP aus kleinen binären Seiten.',
   'Every point in view is drawn, except where others cover it completely.':
     'Gezeichnet wird jeder sichtbare Punkt, außer wo andere ihn ganz verdecken.',
   'Rectangle and lasso selection evaluate every source record.': 'Rechteck und Lasso prüfen immer jede Zeile.',
@@ -145,6 +137,12 @@ export const getScatterTexts = createTexts({
   'unchanged {$value}': 'unverändert {$value}',
   'Idle + Ramp phases': 'Phasen Leerlauf und Anlauf',
   'Accepted only': 'Nur angenommene',
+  'Above 9 km': 'Über 9 km',
+  'Below 3 km': 'Unter 3 km',
+  'North of the equator': 'Nördlich des Äquators',
+  'Rows made so far': 'Bisher erzeugte Zeilen',
+  'One chart with compact columns: two bytes for the time, two for the value and one for the color. Times are rounded to {$minutes :number} minutes.':
+    'Ein Diagramm mit kompakten Spalten: zwei Bytes für die Zeit, zwei für den Wert und eins für die Farbe. Zeiten sind auf {$minutes :number} Minuten gerundet.',
   'Numeric axis: {$name}. Applied in the order listed, between source and result filters.':
     'Zahlenachse: {$name}. Gilt in dieser Reihenfolge, nach den Filtern vor dem Umrechnen und vor den Filtern danach.',
   'Hide point (null)': 'Punkt ausblenden (null)',

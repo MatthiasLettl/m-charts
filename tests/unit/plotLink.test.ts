@@ -9,8 +9,15 @@ import {
   registerLinkAdapter, type LinkGesture, type LinkListener, type LinkTileRequest,
 } from '../../packages/m-charts/src/client-data-view/core/linkAdapter.js';
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
+import type { RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 
 const rowCount = 40;
+
+function* toWork<T>(result: T): RowWork<T> {
+  yield;
+  return result;
+}
+
 let frames: FrameRequestCallback[] = [];
 const originalFrames = {
   cancelAnimationFrame: globalThis.cancelAnimationFrame,
@@ -92,11 +99,12 @@ function connect(resolve?: PlotLinkResolution, previewRowLimit?: number) {
   assert.deepEqual([a.rows, b.rows, c.rows], [[2, 3, 4], [1, 2, 3, 39], [2, 3]]);
   assert.deepEqual([...link.getSelection('a')!], [1, 2, 3, 39], 'a hidden row stays selected');
   assert.deepEqual([link.getCount('a'), link.getCount('b'), link.getCount()], [3, 4, 2]);
+  assert.deepEqual([link.hasSelection('b'), link.hasSelection('c')], [true, false]);
   b.listener.commit(gesture([39], 'append'));
   assert.deepEqual(c.rows, [2, 3, 39]);
   // An empty gesture removes the selection.
   b.listener.commit(gesture([]));
-  assert.equal(link.getSelection('b'), null);
+  assert.deepEqual([link.getSelection('b'), link.hasSelection('b')], [null, false]);
   assert.deepEqual([a.rows, c.rows], [all, [1, 2, 3, 39]]);
   assert.deepEqual(changes, ['a', 'b', 'b', 'b']);
   link.clear();
@@ -216,7 +224,7 @@ for (const [resolve, expected] of [
   const { link, plots: [a, b, c] } = connect('crossfilter', 0);
   const range = (steps: [number, number][]): LinkGesture => ({
     ...gesture([1, 2, 3]),
-    range: { dimension: { createSteps: () => new Int16Array(rowCount), key: 'axis', stepCount: 4 }, steps },
+    range: { dimension: { createSteps: () => toWork(new Int16Array(rowCount)), key: 'axis', stepCount: 4 }, steps },
   });
   c.listener.commit(gesture([2, 3, 4]));
   a.listener.preview(range([[0, 1]]));
@@ -244,7 +252,7 @@ for (const [resolve, expected] of [
   const { link, plots: [a, b] } = connect('union', 0);
   const range: LinkGesture = {
     ...gesture([1]),
-    range: { dimension: { createSteps: () => new Int16Array(rowCount), key: 'axis', stepCount: 4 }, steps: [[0, 1]] },
+    range: { dimension: { createSteps: () => toWork(new Int16Array(rowCount)), key: 'axis', stepCount: 4 }, steps: [[0, 1]] },
   };
   link.setSelection('table', [2, 3]);
   a.listener.preview(range);
@@ -296,7 +304,7 @@ for (const [resolve, expected] of [
   nextFrame();
   assert.deepEqual([a.rows, b.rows, c.rows], [[2], [1, 2, 3], [2]]);
   const range = {
-    dimension: { createSteps: () => new Int16Array(rowCount), key: 'axis', stepCount: 4 }, steps: [[0, 1]],
+    dimension: { createSteps: () => toWork(new Int16Array(rowCount)), key: 'axis', stepCount: 4 }, steps: [[0, 1]],
   } as const;
   b.listener.preview({ ...gesture([2]), range });
   nextFrame();
@@ -306,6 +314,41 @@ for (const [resolve, expected] of [
   assert.deepEqual([a.previews, a.rows, b.rows, c.rows], [0, [3], [3], all]);
   link.cancelPreview();
   assert.deepEqual([a.rows, b.rows, c.rows], [[1, 2, 3], [1, 2, 3], all]);
+}
+
+// Two plots that count for a gesture in turns with the page look up its steps once. Later gestures on the column do as well.
+{
+  const link = createPlotLink({ rowCount });
+  let listener!: LinkListener;
+  let stepCalls = 0;
+  const shown: string[] = [];
+  const views = [0, 1, 2].map(() => createClientDataView({ dataset: { fields: {}, rowCount } }));
+  views.forEach((view, index) => {
+    registerLinkAdapter(view, {
+      ...withoutTiles(view), observe(next) { if (index === 0) listener = next; return { dispose() {} }; },
+      tiles: {
+        clearPreview() {}, getLayoutKey: () => 'layout',
+        createTile({ dimension }) {
+          let steps: ArrayLike<number> | null = null;
+          return {
+            cellCount: 1, show([range]) { shown.push(`${index}: ${range} of ${steps?.length}`); },
+            work: (function* () { steps = yield* dimension.createSteps(); })(),
+          };
+        },
+      },
+    });
+    link.connect(String(index), view as unknown as Parameters<typeof link.connect>[1]);
+  });
+  const dimension = { createSteps: () => { stepCalls += 1; return toWork(new Int16Array(rowCount)); }, key: 'axis', stepCount: 4, values: [] };
+  for (const steps of [[0, 1], [1, 3]] as const) {
+    listener.preview({ ...gesture([1]), range: { dimension, steps: [steps] } });
+    for (let frame = 0; frame < 5; frame += 1) {
+      nextFrame();
+      await new Promise((done) => setTimeout(done, 5));
+    }
+  }
+  assert.deepEqual([stepCalls, shown.sort()], [1, ['1: 0,1 of 40', '1: 1,3 of 40', '2: 0,1 of 40', '2: 1,3 of 40']]);
+  link.dispose();
 }
 
 // The link leaves views alone that it no longer owns.
@@ -568,27 +611,38 @@ assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
   assert.deepEqual(again.rows, all);
 }
 
-// A range with a test for its outer steps finds the same rows as `rows()`, without calling it.
+// With a million rows, a range with a test for its outer steps soon finds its rows without `rows()`.
 {
-  const { link, plots: [a, b] } = connect();
-  const stepOf = Int16Array.from({ length: rowCount }, (_, row) => row % 11 === 10 ? -1 : row % 10);
+  const count = 1_000_001;
+  const link = createPlotLink({ rowCount: count });
+  const stepOf = Int16Array.from({ length: count }, (_, row) => row % 11 === 10 ? -1 : row % 10);
   let stepCalls = 0;
-  const dimension = { createSteps: () => { stepCalls += 1; return stepOf; }, key: 'exact', stepCount: 10 };
-  const show = (steps: readonly (readonly [number, number])[], partialSteps: readonly number[], matches: (row: number) => boolean) => a.listener.preview({
-    kind: 'replace', range: { dimension, exact: { matches, partialSteps }, steps }, rows: () => assert.fail('not needed'),
-  });
-  // The fake plots count ranges themselves, so ask for the rows of the link.
-  const plain = createClientDataView({ dataset: { fields: {}, rowCount } });
-  registerLinkAdapter(plain, withoutTiles(plain));
-  link.connect('d', plain as unknown as Parameters<typeof link.connect>[1]);
+  let reads = 0;
+  const dimension = { createSteps: () => { stepCalls += 1; return toWork(stepOf); }, key: 'exact', stepCount: 10, values: stepOf };
+  let listener!: LinkListener;
+  const [source, target] = [0, 1].map(() => createClientDataView({ dataset: { fields: {}, rowCount: count } })) as [ClientDataView, ClientDataView];
+  registerLinkAdapter(source, { ...withoutTiles(source), observe(next) { listener = next; return { dispose() {} }; }, rowCount: count });
+  registerLinkAdapter(target, { ...withoutTiles(target), rowCount: count });
+  link.connect('a', source as unknown as Parameters<typeof link.connect>[1]);
+  link.connect('b', target as unknown as Parameters<typeof link.connect>[1]);
   for (const [first, end] of [[2, 6], [3, 6], [0, 10], [7, 9]] as const) {
-    show([[first, end]], [first], (row) => row % 2 === 0);
-    nextFrame();
-    const expected = all.filter((row) => stepOf[row]! >= first && stepOf[row]! < end && (stepOf[row] !== first || row % 2 === 0));
-    assert.deepEqual(visible(plain), expected);
+    const expected = new Uint32Array(Math.ceil(count / 32));
+    stepOf.forEach((step, row) => { if (step >= first && step < end && (step !== first || row % 2 === 0)) expected[row >>> 5]! |= 1 << (row & 31); });
+    listener.preview({
+      kind: 'replace', range: { dimension, exact: { matches: (row) => row % 2 === 0, partialSteps: [first] }, steps: [[first, end]] },
+      rows() { reads += 1; return expected; },
+    });
+    // On a busy computer, the target can only follow in a later frame.
+    const isShown = () => target.evaluate().activeMask.every((word, index) => word === expected[index]);
+    for (let frame = 0; frame < 20 && !isShown(); frame += 1) {
+      nextFrame();
+      await Promise.resolve();
+    }
+    // A comparison of the masks themselves would write a text of many megabytes.
+    assert.ok(isShown(), `rows of the steps ${first} to ${end}`);
+    if (reads === 1) await new Promise((done) => setTimeout(done, 300));
   }
-  assert.equal(stepCalls, 1, 'one gesture looks up the steps once');
-  assert.ok(b.previews > 0);
+  assert.deepEqual([reads, stepCalls], [1, 1], 'one gesture looks up the steps once');
   link.dispose();
 }
 
@@ -644,7 +698,7 @@ assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
     timing.begin(timestamp);
     look(timing);
   };
-  const timing = new PreviewFrames(1_000_000);
+  const timing = new PreviewFrames(() => 1_000_000);
   const [slow, quick] = [{}, {}];
   try {
     for (let step = 0; step < 8; step += 1) {

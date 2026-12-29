@@ -88,7 +88,8 @@ const plot = await createScatterPlot(host, { ...options, clientView: { view }, c
 | Table | `createTableClientDataView` | The columns |
 
 A view belongs to one set of rows. For new rows, create a new view and a new chart. A
-[live chart](STREAMING.md#live-data) and bars that you counted yourself take no view.
+[live chart](STREAMING.md#filter-compute-and-style-live-rows) makes a view for its growing rows
+itself, and bars that you counted yourself take none.
 
 ## Filter
 
@@ -203,10 +204,15 @@ rows that you know as numbers and that need not be saved, `view.setRowMask(mask)
 faster:
 
 ```ts
-import { createRowMask } from '@matthiaslettl/m-charts';
+import { createRowMask, getSelectedRowMask } from '@matthiaslettl/m-charts';
 
 view.setRowMask(createRowMask(foundRows, view.dataset.rowCount));
 view.setRowMask(null); // shows all again
+
+// Keeps what somebody has selected last, also with millions of rows
+let selected = createRowMask([], view.dataset.rowCount);
+plot.on('selectionchange', (event) => { selected = getSelectedRowMask(event, view.dataset.rowCount); });
+keepButton.addEventListener('click', () => view.setRowMask(selected));
 ```
 
 To let the selection of one chart filter others, [link them](LINKED_PLOTS.md#linked-plots).
@@ -223,7 +229,8 @@ create the view, and it rejects rules for other data.
 
 ## Without blocking the page
 
-A change takes a moment with millions of rows. A worker keeps the page responsive:
+Most changes take a few milliseconds, also with millions of rows, so you rarely need this. If many rules for
+many rows take longer, a worker keeps the page responsive:
 
 ```ts
 import { createClientDataViewWorkerEvaluator, createScatterClientDataView } from '@matthiaslettl/m-charts';
@@ -268,7 +275,7 @@ A field in `fields`:
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `kind` | `'boolean' \| 'numeric' \| 'datetime-ns' \| 'categorical'` | How the values are read: as numbers, categories, booleans or times. |
-| `values` | `ClientDataFieldValues` | One value per source row. |
+| `values` | `ClientDataFieldValues` | One value per source row. After you write other values into the same array, call `updateFields` of the view, which remembers its results. |
 
 ### Methods
 
@@ -278,7 +285,7 @@ A field in `fields`:
 | `addFilter` | `(filter: ClientDataFilter) => void` | Adds a filter at the end of the list. Throws when the id is taken. |
 | `addStyle` | `(style: ClientStyleRule) => void` | Adds a style rule at the end of the list. Later rules win. |
 | `addTransformation` | `(transformation: ClientDataTransformation) => void` | Adds a calculated field at the end of the list. Later steps can read it. |
-| `evaluate` | `() => ClientDataViewEvaluation` | Runs the current filters, calculations and styles and returns the result. |
+| `evaluate` | `() => ClientDataViewEvaluation` | Runs the current filters, calculations and styles and returns the result. On a cross-origin isolated page, results with a million rows and more can be in shared memory. |
 | `validateWith` | `(validator: (evaluation: ClientDataViewEvaluation, state: ClientDataViewState) => void) => ClientDataViewUnsubscribe` | Reject a mutation before it becomes visible to any subscriber. |
 | `exportState` | `() => ClientDataViewState` | A detached copy of the state that can be stored as JSON. |
 | `getFilters` | `() => ClientDataFilter[]` | The current filters, in order, as a frozen snapshot. |
@@ -295,7 +302,7 @@ A field in `fields`:
 | `replaceState` | `(state: ClientDataViewState) => void` | Replaces the whole state in one step, for example with a stored one. |
 | `replaceStateAsync` | `(state: ClientDataViewState) => Promise<boolean>` | Atomic worker evaluation. Resolves false if superseded by another mutation. |
 | `batchAsync` | `(action: () => void) => Promise<boolean>` | Stage ordinary mutations synchronously, evaluate once in the configured worker. |
-| `updateFields` | `(fields: Readonly<Record<string, ClientDataField>>, datasetVersion?: string) => void` | Replace same-row metadata columns; attached plots validate their mappings first. |
+| `updateFields` | `(fields: Readonly<Record<string, ClientDataField>>, datasetVersion?: string) => void` | Replace same-row metadata columns; attached plots validate their mappings first. Pass the same arrays again after you wrote other values into them. Only what follows from these columns is worked out again. An empty object works everything out again. |
 | `dispose` | `() => void` | Releases the optional evaluator and all subscriptions. Dispose plots first. |
 | `setRowMask` | `(mask: Uint32Array \| null) => void` | Show only the marked rows, in addition to the view's own filters. One bit per source row, least significant bit first; `null` removes the mask. The view keeps the array, so pass a new one for each change. Transformations and styles keep the values they have without the mask, and `exportState()` does not contain it. Emits `change` and `filterchange` with the operation `replace` and no `targetId`. |
 | `updateFilter` | `(id: string, filter: ClientDataFilter) => void` | Replaces the filter with this id and keeps its position. |

@@ -13,7 +13,7 @@ export type ClientDataFieldValues = ArrayLike<ClientDataValue>;
 export interface ClientDataField {
   /** How the values are read: as numbers, categories, booleans or times. */
   readonly kind: ClientDataFieldKind;
-  /** One value per source row. */
+  /** One value per source row. After you write other values into the same array, call `updateFields` of the view, which remembers its results. */
   readonly values: ClientDataFieldValues;
 }
 
@@ -225,7 +225,10 @@ export interface ClientDataView {
   addStyle(style: ClientStyleRule): void;
   /** Adds a calculated field at the end of the list. Later steps can read it. */
   addTransformation(transformation: ClientDataTransformation): void;
-  /** Runs the current filters, calculations and styles and returns the result. */
+  /**
+   * Runs the current filters, calculations and styles and returns the result. On a cross-origin isolated page, results with a million
+   * rows and more can be in shared memory.
+   */
   evaluate(): ClientDataViewEvaluation;
   /** Reject a mutation before it becomes visible to any subscriber. */
   validateWith(validator: (evaluation: ClientDataViewEvaluation, state: ClientDataViewState) => void): ClientDataViewUnsubscribe;
@@ -262,7 +265,11 @@ export interface ClientDataView {
   replaceStateAsync(state: ClientDataViewState): Promise<boolean>;
   /** Stage ordinary mutations synchronously, evaluate once in the configured worker. */
   batchAsync(action: () => void): Promise<boolean>;
-  /** Replace same-row metadata columns; attached plots validate their mappings first. */
+  /**
+   * Replace same-row metadata columns; attached plots validate their mappings first. Pass the same arrays again after you wrote
+   * other values into them. Only what follows from these columns is worked out again. An empty object
+   * works everything out again.
+   */
   updateFields(fields: Readonly<Record<string, ClientDataField>>, datasetVersion?: string): void;
   /** Releases the optional evaluator and all subscriptions. Dispose plots first. */
   dispose(): void;

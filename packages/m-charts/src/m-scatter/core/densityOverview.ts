@@ -1,4 +1,5 @@
 import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } from './types.js';
+import { getXRevision } from './xOrder.js';
 
 /**
  * How a scatter plot shows more than a million visible points. `points` draws
@@ -34,9 +35,35 @@ const GOLDEN_RATIO = 0.618_033_988_749_895;
 /** A half float cannot add ones past 2048. */
 const MAX_FULL_COUNT = 2048;
 
+let sampleRows = new Uint32Array(0);
+let sampledRowCount = 0;
+
+/** Steps of the golden ratio spread evenly without a period that data could share. */
+function getSampleRows(rowCount: number): Uint32Array {
+  if (rowCount !== sampledRowCount) {
+    sampleRows = Uint32Array.from({ length: SAMPLE_ROWS }, (_, sample) => Math.floor((sample * GOLDEN_RATIO) % 1 * rowCount));
+    sampledRowCount = rowCount;
+  }
+  return sampleRows;
+}
+
+/** By the revisions of X and Y, as an app can write other values into the same arrays. */
+const samplesByRevision = new WeakMap<object, WeakMap<object, Float64Array>>();
+
+/** Next to each other, as every frame reads them. */
+function getSamples(x: FastScatterPointColumns['x'], column: ArrayLike<number>): Float64Array {
+  const revision = getXRevision(x);
+  let samples = samplesByRevision.get(revision);
+  if (samples === undefined) samplesByRevision.set(revision, samples = new WeakMap());
+  const columnRevision = getXRevision(column as FastScatterPointColumns['x']);
+  let values = samples.get(columnRevision);
+  if (values === undefined) samples.set(columnRevision, values = Float64Array.from(getSampleRows(x.length), (row) => column[row]!));
+  return values;
+}
+
 /** Estimates how many rows a plot shows. The same rows are tested every time. */
 export function estimateVisibleScatterPoints(
-  { activeMask, x, y }: Pick<FastScatterPointColumns, 'activeMask' | 'x' | 'y'>,
+  { activeMask, x, y }: Pick<FastScatterPointColumns, 'activeMask' | 'x'> & { readonly y: Readonly<Record<string, ArrayLike<number>>> },
   yKey: string,
   xRange: FastScatterRange,
   yRange: FastScatterRange,
@@ -44,17 +71,39 @@ export function estimateVisibleScatterPoints(
   const values = y[yKey];
   const rowCount = x.length;
   if (values === undefined) return 0;
+  // Few rows can still get other values.
+  const isSampled = rowCount > SAMPLE_ROWS;
+  const [xs, ys] = isSampled ? [getSamples(x, x), getSamples(x, values)] : [x, values];
+  const rows = isSampled && activeMask !== undefined ? getSampleRows(rowCount) : null;
   const samples = Math.min(rowCount, SAMPLE_ROWS);
   let visible = 0;
   for (let sample = 0; sample < samples; sample += 1) {
-    // Steps of the golden ratio spread evenly without a period that data could share.
-    const row = samples === rowCount ? sample : Math.floor((sample * GOLDEN_RATIO) % 1 * rowCount);
-    if (activeMask !== undefined && ((activeMask[row >>> 5] ?? 0) & (1 << (row & 31))) === 0) continue;
-    if (x[row]! >= xRange.min && x[row]! <= xRange.max && values[row]! >= yRange.min && values[row]! <= yRange.max) {
-      visible += 1;
-    }
+    const xValue = xs[sample]!;
+    const yValue = ys[sample]!;
+    if (!(xValue >= xRange.min && xValue <= xRange.max && yValue >= yRange.min && yValue <= yRange.max)) continue;
+    const row = rows === null ? sample : rows[sample]!;
+    if (activeMask === undefined || ((activeMask[row >>> 5] ?? 0) & (1 << (row & 31))) !== 0) visible += 1;
   }
   return visible * rowCount / Math.max(1, samples);
+}
+
+/** About the largest share of all rows that one pixel has. */
+export function estimateLargestShare(
+  { x, y }: Pick<FastScatterPointColumns, 'x' | 'y'>, yKey: string,
+  { height, width, xRange, yRange }: { readonly height: number; readonly width: number; readonly xRange: FastScatterRange; readonly yRange: FastScatterRange },
+): number {
+  const [xs, ys] = [getSamples(x, x), getSamples(x, y[yKey]!)];
+  const place = (value: number, { max, min }: FastScatterRange, count: number) => Math.min(count - 1, Math.floor((value - min) / (max - min) * count));
+  const cells = Uint32Array.from(xs, (xValue, sample) => {
+    const [column, line] = [place(xValue, xRange, width), place(ys[sample]!, yRange, height)];
+    return column >= 0 && line >= 0 ? line * width + column + 1 : 0;
+  }).sort();
+  let largest = 0;
+  for (let start = 0, end = 0; start < cells.length; start = end) {
+    while (end < cells.length && cells[end] === cells[start]) end += 1;
+    if (cells[start] !== 0) largest = Math.max(largest, end - start);
+  }
+  return largest / Math.max(1, cells.length);
 }
 
 export interface ScatterDensityOverview {

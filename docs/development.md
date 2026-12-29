@@ -7,7 +7,7 @@ How this repository works. What the library does and how to use it is described 
 
 In each fresh checkout or worktree, use the pnpm version pinned in
 `package.json`. Run these commands from the repository root. The setup script
-installs the locked dependencies and regenerates the local demo samples in
+installs the locked dependencies and writes the two small samples in
 `apps/demo/public/data`. Use `pnpm run setup` with the explicit `run` because
 `pnpm setup` configures pnpm itself.
 
@@ -17,11 +17,7 @@ pnpm dev
 ```
 
 Run `pnpm build:vercel` to build the hosted site: the demo with the documentation below
-`/docs/`. It skips local public data and limits the static output of the demo to 20 MB. A Web Worker generates the
-large built-in samples on first use and caches them in IndexedDB when available.
-The first open takes extra CPU time and the cache uses browser storage. Clearing
-site data removes the samples. Small schema, histogram, secondary-table and
-HTTP streaming files ship with the demo. Custom dataset URLs still use HTTP.
+`/docs/`. It skips local public data and limits the static output of the demo to 20 MB.
 The build also writes one HTML file per page with its title, description,
 canonical link and link preview from `apps/demo/src/pageMeta.ts`, plus
 `sitemap.xml`, `robots.txt` and `404.html`. A new demo route needs an entry there,
@@ -35,39 +31,46 @@ The demo routes are:
   into the explorer, a first example, and one card per chart. One switch picks
   WebGPU or WebGL2 for all cards and starts with WebGPU when the browser supports
   it. `scripts/capture-start-page.ts` takes the pictures of the page in both
-  languages. The links to
-  the 1M WebGPU scatter and parallel views add `?generate=auto`, which
-  generates a missing 1M dataset right away (one-shot; removed from the URL
-  once used) instead of showing the Generate step
+  languages
 - `/explorer`: a scatter plot or lines, histograms and parallel
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
-  cores or without a GPU. `?points=` sets the number of rows, up to 5,000,000,
+  cores or without a GPU. `?points=` sets the number of rows, up to 25,000,000, or
+  100,000,000 with WebGPU and shared memory on strong computers.
   `?sample=wind` opens made-up readings of three wind turbines as lines, and
   `?sample=flights` made-up flights on a map.
   The last panel shows the rows as lines between axes, or as a table.
   Zooming changes one chart, a selection marks the same rows in all of them, and
   filters hide rows everywhere. For that the page keeps the selection itself,
-  draws it with `selectedSourceIndices`, and gives only filters to the link. The
+  draws it with `selectedSourceIndices`, and gives only filters to the link.
+  A second client data view finds the rows of filters and selections on all cores
+  (`rowFinder.ts`). "Play through" moves a window through the time or another column and
+  filters all charts with it for every picture. The
   first chart draws points, bubbles, a heat map or lines, and a map if the table
   has longitudes and latitudes. Files whose values follow each other in time start
   with lines. Files with places start with points, because the pictures of a map
   come from a service that learns the area in view.
   "Open your file" or dropping a file reads CSV and Parquet in a worker, without
   uploading it.
-  It shows the first 5 million rows and 50 million values of a file, or 1 and 10
-  million on those smaller devices, and leaves out columns that are neither
+  It shows up to 100 million rows and 600 million values of a file on strong computers, 25
+  and 150 million on others, and 1 and 10 million on those smaller devices. It leaves out columns that are neither
   numbers, dates nor a few repeated values. Every chart can show any column.
+  The first rows of a file on a server show while the rest is on its way. Live charts cannot
+  be linked, so charts of more rows start behind the running ones, take over their zoom,
+  selection, filters and sizes (`ChartsState`), and then take their place.
   Old `/linked` URLs redirect here
-- `/lab`: eight experiments with millions of rows, one of them a test of the device,
+- `/lab`: nine experiments with up to a billion rows, one of them a test of the device,
   one per file in `apps/demo/src/routes/lab`. `?experiment=` opens one of
-  them. Workers make all rows in the browser, see `apps/demo/src/data/lab`, so nothing
-  is loaded and nothing is sent. Only one experiment exists at a time: `useLabRun`
+  them. The workers of the other pages (`data/rows.worker.ts`) make all rows in the
+  browser in shared memory, see the makers in `apps/demo/src/data/lab`, so nothing is
+  loaded and nothing is sent. The rows of the stream come from a worker of their own.
+  Only one experiment exists at a time: `useLabRun`
   starts it, ends it, and starts it again after a lost graphics card. `frameMeter.ts`
   counts the pictures a chart really draws. The device test in `deviceTest` raises the
   number of points until two runs in a row are too slow, then looks for the reason with
-  a quarter of the pixels, a quarter of the points and the other renderer. The test
-  never starts by itself.
+  a quarter of the pixels, a quarter of the points and the other renderer. Its points take
+  five bytes each: two for each coordinate, on a grid, and one that tells the color. The
+  test never starts by itself.
 - `/m-scatter`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel` and `/m-table`, one route per chart, plus
   `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
   `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
@@ -77,28 +80,38 @@ The demo routes are:
   `/m-scatter-webgpu-streaming` URLs redirect with `renderer=webgpu` and keep
   the 1M dataset those routes opened by default
 - Data parameters work the same on both renderers:
-  - Without data parameters each route shows its sample dataset.
-  - `?points=1000000|10000000|25000000` opens the generated dataset of that
-    size; dataset-size and table-mode switches use a full page refresh to
-    release the previous large CPU/GPU resources.
+  - `?points=1000000|10000000|25000000|100000000` sets the number of rows, a million without
+    it. The controls offer what the device has memory for. Every other number works in a link.
+    On strong computers with WebGPU and shared memory, the map can have 250 million rows,
+    and all other pages a billion. These have compact columns
+    (`data/largeRows.ts`, `useLargeSizes`) and three filters. Chrome allows about 2.1 GB for
+    one shared array, so a billion rows have at most two bytes per value, and the table then
+    has no row colors and formulas. A page whose chart keeps the rows on the graphics card asks
+    it for the memory before it makes them. With so many rows, no page reads `sourceIndices` of
+    a selection or `getSelection` of a link, which could take 4 GB.
+  - `?formulas=1` turns on "Everything at once": every row gets its look, filters and own
+    columns from formulas, which `data/formulas` turns into rules of the client data view.
+    One kernel of the library runs up to 64 steps, and longer formulas are slow, so
+    `demoFormulas.test.ts` keeps the presets below that.
   - `?tables=multi` adds the secondary tables; `/m-histogram?histMode=bar`
     shows pre-aggregated bars.
-  - `/m-line` makes its data in a worker and stores nothing. `?turbines=50`
+  - `/m-line` shows the measurements of a wind turbine. `?turbines=50`
     draws 50 lines from a series column, and `?viz=area` fills them.
-  - `/m-map` makes its flights in a worker as well.
+  - `/m-map` shows a day of flights.
     `?basemap=versatiles|satellite|openfreemap|none`, `?projection=globe`,
     `?terrain=true`, `?heights=ground|real|raised` and `?gestures=charts|maps` set the
     look, and `?map=` holds longitude, latitude, zoom, bearing and pitch. With
     `basemap=none` the page asks no map service for anything.
-  - `/m-table` makes its taxi rides in a worker and has histograms above the table
+  - `/m-table` shows taxi rides and has histograms above the table
     that filter it with a left drag and select rows with a right drag. `?sort=`,
     `?columns=`, `?gestures=charts|tables`, `?rowColor=mark|background|text`,
     `?checkboxes=off` and `?view=overview` set its look, and `?webgpuData=stream-local`
-    appends rows live.
-  - `?webgpuData=stream-local` streams the selected IndexedDB dataset and keeps
-    `tables=multi`; `?webgpuData=stream-http` fetches a small paged binary
-    sample with unknown-count buffer growth; `?webgpuData=stream-function`
-    consumes the capped Vercel Function response.
+    appends rows live. `?table=people` searches up to 10 million different names, one filter
+    for every key.
+  - `?webgpuData=stream-local` shows the same rows while the workers make them, also with
+    `tables=multi`. `?webgpuData=stream-http` fetches 100,000 rows in four files without
+    telling the chart how many come. `?webgpuData=stream-function` reads the
+    response of a Vercel Function.
 - Scatter also demonstrates multiple draggable X reference lines:
   `Alt`/`Option` + double-click creates one through a host-owned naming flow,
   `Escape` cancels naming or renaming, `Shift` + hover inspects it, and the
@@ -107,6 +120,9 @@ The demo routes are:
   but hidden on incompatible X axes.
 - Parallel committed axis ranges use `pf.<axis>.min`/`pf.<axis>.max` and
   survive reload.
+- The pulse button in the top bar shows live numbers: the rows, the renderer, the cores, and
+  how long the last step took (`state/liveNumbers.ts`). A step starts with an input and ends
+  with the frame after the next picture of a chart. Off, they measure nothing.
 - `?theme=light|dark` works on demo routes. Without it, the demo follows the
   light or dark mode of the device
 - `?lang=de` shows the demo in German. Without it, the demo is English
@@ -123,30 +139,43 @@ are in `apps/demo/src/intl/texts`, one file per page, and `t('English text')` sh
 them with [`@ccssmnn/intl`](https://github.com/carlassmann/intl). TypeScript reports
 a text that has no translation.
 
-Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and
-is not part of the reusable package source.
+### Where the rows come from
 
-### Generated datasets
+The pages make their rows themselves, in up to ten workers at the same time. Nothing is
+loaded, stored or sent.
 
-The WebGPU demo generates its 1M, 10M, or 25M deterministic paged dataset in a
-Web Worker on first use and stores it in IndexedDB for later visits. This is the
-default in development and production; `?webgpuData=http` keeps the generated
-HTTP artifact loader available for diagnostics. The overview's `Streaming`
-variants on both sides of each chart card use
-`?webgpuData=stream-local`, read the same stored pages incrementally, and feed
-them directly to the matching streaming constructor. If that size has
-not been stored yet, the identical seeded browser worker supplies the batches
-without involving a server. The current
-`tables=single|multi` choice is retained, so streaming changes delivery rather
-than selecting a different dataset. No large demo dataset is uploaded to or
-proxied through Vercel.
-Dataset-size changes reload the document so the previous large CPU and GPU
-allocations are released first.
+| File in `apps/demo/src/data` | What it does |
+| --- | --- |
+| `rowMaker.ts` | What a maker of rows is, and random numbers and angles that are the same in every browser |
+| `benchmarkRows.ts`, `windTurbines.ts`, `flights.ts`, `rideTable.ts`, `taxiRides.ts` | The makers |
+| `rows.worker.ts`, `loadRows.ts` | The workers, and what a page calls: `loadRows` for all rows, `makeRowChunks` for a stream |
+| `scatterData.ts`, `histogramData.ts`, `parallelData.ts` | The rows of `benchmarkRows.ts` for these three charts, at once or as a stream |
 
-For a real server-response integration example, all six main demo routes
+- A maker fills chunks of 65,536 rows. A chunk only depends on its number, so any number of
+  workers makes the same rows. `tests/unit/rowMaker.test.ts` keeps a checksum of them.
+- The workers write into one `SharedArrayBuffer`. Browsers only allow that for pages with the
+  headers `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`.
+  `vercel.json` sends them for everything but `/docs`, and `vite.config.ts` in development. Such a
+  page only loads files from other sites if they allow it, as the map services do. Without the
+  headers, the workers send copies.
+- Makers use neither objects per row nor `Math.sin` and the like, which browsers may round
+  differently. One loop per column and flat arrays make them fast.
+- Row ids and table names are made when somebody asks for them, see `createLazyIndexedArray`.
+- `routes/pages.tsx` loads the code of a page and starts the workers before React renders. If
+  React itself had to wait for the code, it would hold back the page for 300 ms.
+- Another size, table mode or stream starts the page anew inside the same document, see
+  `DataPage` in `App.tsx`.
+
+`pnpm generate:data:local` writes the two samples that come from files, ready-made bars and the
+HTTP stream, to `apps/demo/public/data`. That folder is ignored by git.
+`pnpm generate:data` writes files of records for tests, which make them on their own, and
+`pnpm generate:data:benchmark` the large ones for `pnpm benchmark:histogram:custom` and
+`pnpm benchmark:parallel:custom`.
+
+For a real server-response integration example, all charts but the map and the table
 support `?webgpuData=stream-function`. This opt-in mode fetches a fixed
 5,000-record JSON `ReadableStream` from `/api/webgpu-stream`, validates its
-protocol/count headers, and incrementally maps `response.body` to typed chart
+protocol, and incrementally maps `response.body` to typed chart
 batches. Query parameters cannot increase the function payload. See the
 [server-function streaming guide](server-function-streaming.md) for the
 protocol, cost boundary, local development, Vercel configuration, and
@@ -425,10 +454,18 @@ run or use `git config --local --unset mcharts.gpuWorkers` to restore the defaul
 
 To exercise both scatter renderers through the last batch of a 10M-point stream
 and include the 10M-row parallel memory test, run the following on a GPU host
-with enough memory. The parallel fixture is generated locally on first use.
+with enough memory.
 
 ```sh
 M_CHARTS_ENABLE_PARALLEL_10M_E2E=1 M_CHARTS_STREAM_E2E_POINTS=10000000 M_CHARTS_STREAM_E2E_FULL=1 pnpm test:e2e:gpu --workers=1
+```
+
+`tests/e2e/randomChanges.spec.ts` changes every chart at random, also with the mouse, and compares it with a new chart that gets the last
+state at once. With a graphics card, both also have to tell the same about the same gestures. A chart with hidden rows is compared with
+one that only gets the others, which finds faults that every chart has. The full suite runs a few of these sequences. After a change of what a chart keeps between two frames, run more of them:
+
+```sh
+SEEDS=50 pnpm test:e2e:gpu tests/e2e/randomChanges.spec.ts
 ```
 
 For interactive testing, run `pnpm test:e2e:gpu:ui` and open
@@ -491,7 +528,27 @@ pnpm benchmark:parallel:webgpu
 pnpm benchmark:renderers
 pnpm benchmark:data-core
 pnpm benchmark:interaction
+pnpm benchmark:operations
+pnpm benchmark:streaming
+pnpm benchmark:files
+pnpm benchmark:demo
 ```
+
+`pnpm benchmark:operations` measures each step of working with a chart: starting, zooming, selecting,
+filtering, coloring and linking. `--shared` lets all cores test rows, and `--styled` gives every row a look of
+its own, three filters and two formulas. `--profile --step filter` lists the functions that take the most time in
+one step.
+
+`pnpm benchmark:streaming` measures how fast rows of a stream show and whether the page answers meanwhile. With
+`--server`, they come from a server on this computer.
+
+`pnpm benchmark:files --files rides.csv` measures how long the explorer of the built demo takes to open CSV and
+Parquet files.
+
+`pnpm benchmark:demo` measures what a visitor of the built demo waits for, per page and size.
+
+The comment at the top of each of these four scripts lists its options. Run them one at a time, as everything
+else that a computer does distorts the numbers.
 
 `pnpm benchmark:data-core` measures linked plots, background selection and the
 density overview at 1M and 10M rows. [docs/benchmarks.md](benchmarks.md)

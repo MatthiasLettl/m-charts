@@ -1,14 +1,17 @@
 import { getBubbleRadii, getMaxBubbleCount } from '../core/bubbleLayer.js';
-import { collectHeatmapRows } from '../core/heatmap.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
+import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { findVisibleRows, limitToValues, rowsToSourceIndices } from '../../xy-plot/core/selection.js';
+import { findHeatmapRows, findHeatmapRowsAsync, heatmapRowFinders, listMarkedHeatmapRows } from '../core/heatmap.js';
 import { continueHoverGrids } from '../core/hoverGrid.js';
-import { prepareScatterHover } from '../core/hoverLookup.js';
+import { getHoverBox, prepareScatterHover } from '../core/hoverLookup.js';
 import {
   appendXyEngineData, createXyEngine, finishXyEngineData,
 } from '../../xy-plot/engine/createXyEngine.js';
 import type { XyChart, XyChartContext, XyChartSelection, XyChartShape } from '../../xy-plot/engine/types.js';
 import {
   FAST_SCATTER_SHAPE_CODES,
-  calculateFastScatterDomain,
   createFastScatterPointRef,
   formatFastScatterAxisValue,
   isFastScatterPointInPolygon,
@@ -19,6 +22,7 @@ import {
   type FastScatterDataDomain,
   type FastScatterDisplayColumns,
   type FastScatterHeatmapAggregationSet,
+  type FastScatterHeatmapSubplotAggregation,
   type FastScatterHoverEvent,
   type FastScatterPointColumns,
   type FastScatterRendererOptions,
@@ -37,6 +41,7 @@ export {
 type ScatterContext = XyChartContext<FastScatterEngineOptions, FastScatterRendererLike>;
 
 const DEFAULT_POINT_MARKER_SIZE_CSS_PX = 4;
+const HOVER_DISTANCE_CSS_PX = 18;
 const PIN_GLYPH_VISUAL_CENTER_LOCAL_Y = 0.13153;
 const TRIANGLE_GLYPH_VISUAL_CENTER_LOCAL_Y = -1 / 3;
 
@@ -45,7 +50,7 @@ export function appendFastScatterEngineData(
   plot: FastScatterPlotInstance,
   options: FastScatterRendererAppendOptions & { dataDomain: FastScatterDataDomain },
 ): Promise<void> {
-  return appendXyEngineData(plot, options);
+  return appendXyEngineData(plot, () => options);
 }
 
 /** @internal Streaming adapter handoff; not part of the public plot contract. */
@@ -65,7 +70,6 @@ export function createFastScatterEngine(
 }
 
 const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> = {
-  calculateDomain: calculateFastScatterDomain,
   canMarkPoints: ({ visualizationMode = 'points' }) => visualizationMode === 'points',
   commands: (context): Pick<
     FastScatterPlotCommands, 'getAggregation' | 'playEasterEgg' | 'requestHeatmapBinSizeAdjust' | 'requestPointSizeAdjust'
@@ -118,7 +122,7 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
       isPointEligible: renderer?.isPointRendered === undefined
         ? undefined
         : (pointIndex, plotId) => renderer.isPointRendered?.(pointIndex, plotId) ?? true,
-      maxDistanceCssPx: 18,
+      maxDistanceCssPx: HOVER_DISTANCE_CSS_PX,
       plotRects: context.getPlotRects(),
       pointerCssX: request.pointerCssX,
       pointerCssY: request.pointerCssY,
@@ -154,14 +158,20 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
     };
   },
   name: 'Fast scatter',
-  prepareHover(plotId, context) {
-    const { columns, hoverIndex, spec, visualizationMode = 'points' } = context.getOptions();
+  prepareHover(plotId, context, pointer) {
+    const { columns, hoverIndex, spec, viewport, visualizationMode = 'points' } = context.getOptions();
     const plot = spec.plots.find(({ id }) => id === plotId);
-    return plot === undefined || visualizationMode !== 'points' ? null : prepareScatterHover(columns, plot.yKey, hoverIndex);
+    const rect = context.getPlotRects().find(({ id }) => id === plotId);
+    const yRange = viewport.yByPlot[plotId];
+    if (plot === undefined || rect === undefined || yRange === undefined || visualizationMode !== 'points') return null;
+    return prepareScatterHover(columns, plot.yKey, getHoverBox(rect, viewport.x, yRange, { ...pointer, maxDistanceCssPx: HOVER_DISTANCE_CSS_PX }), hoverIndex);
   },
   overlayClassName: 'scatter-fast-engine-overlay',
   renderSnapshot: (context) => ({ aggregation: getCountedAggregation(context) }),
   selectAggregates: selectHeatmapCells,
+  selectAggregatesAsync: selectHeatmapCellsAsync,
+  // A zoom meanwhile changes nothing: the shape was drawn over the cells of that moment.
+  selectionMode: ({ heatmapBinSizePx, visualizationMode }) => visualizationMode === 'heatmap' ? `heatmap ${heatmapBinSizePx}` : 'rows',
   showsAggregates: (context) => completeHeatmap(context) !== null,
   stateSnapshot: ({ heatmapBinSizePx, pointSizeScale, visualizationMode = 'points' }) =>
     ({ heatmapBinSizePx, pointSizeScale, visualizationMode }),
@@ -205,17 +215,53 @@ function getFallbackRect(hostElement: HTMLElement): DOMRect | undefined {
 
 /** A heat map selects the whole cells whose center is inside the shape. */
 function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyChartSelection | null {
+  const marked = markHeatmapCells(shape, context);
+  return marked && runNow(describeSelection(marked, marked.subplot && findHeatmapRows(marked.subplot, marked.isMarked)));
+}
+
+async function selectHeatmapCellsAsync(
+  shape: XyChartShape, context: ScatterContext, isCurrent: () => boolean,
+): Promise<XyChartSelection | null> {
+  const marked = markHeatmapCells(shape, context);
+  if (marked === null) return null;
+  const renderer = context.getRenderer();
+  const rows = marked.subplot &&
+    await findHeatmapRowsAsync(marked.subplot, marked.isMarked, isCurrent, renderer === null ? undefined : heatmapRowFinders.get(renderer));
+  return rows === undefined ? null : runInSlices(describeSelection(marked, rows), isCurrent);
+}
+
+interface MarkedCells {
+  readonly candidateCount: number;
+  /** The ones of the heat map. New ones can arrive while its rows are looked up. */
+  readonly columns: FastScatterPointColumns;
+  readonly isMarked: Uint8Array;
+  /** Null without cells in the shape. */
+  readonly subplot: FastScatterHeatmapSubplotAggregation | null;
+}
+
+function* describeSelection(
+  { candidateCount, columns, isMarked, subplot }: MarkedCells, cellRows: RowMask | null,
+): RowWork<XyChartSelection> {
+  const mode = 'aggregate-heatmap';
+  if (cellRows !== null && subplot !== null) {
+    const shapeRows = limitToValues(cellRows, columns, subplot.yKey);
+    // The numbers of an application stay in the order of the rows.
+    const rows = hasOwnSource(columns) ? yield* findVisibleRows(shapeRows, columns) : rowsToSourceIndices(shapeRows, columns, false);
+    return { candidateCount, mode, rows, shapeRows };
+  }
+  return { candidateCount, mode, rows: subplot === null ? new Uint32Array(0) : listMarkedHeatmapRows(subplot, isMarked) };
+}
+
+function markHeatmapCells(shape: XyChartShape, context: ScatterContext): MarkedCells | null {
   const aggregation = completeHeatmap(context);
   if (aggregation === null) return null;
+  const { columns } = context.getOptions();
   const subplot = aggregation.subplots.find((candidate) => candidate.plotId === shape.plotId);
-  if (subplot === undefined || ('points' in shape && shape.points.length < 3)) {
-    return { candidateCount: 0, mode: 'aggregate-heatmap', sourceIndices: new Uint32Array(0) };
-  }
-  const isSelected = new Uint8Array(subplot.cellCount);
+  if (subplot === undefined || ('points' in shape && shape.points.length < 3)) return { candidateCount: 0, columns, isMarked: new Uint8Array(0), subplot: null };
+  const isMarked = new Uint8Array(subplot.cellCount);
   let candidateCount = 0;
   for (let cellIndex = 0; cellIndex < subplot.cellCount; cellIndex += 1) {
-    if ((subplot.counts[cellIndex] ?? 0) === 0) continue;
-    candidateCount += 1;
+    if ((subplot.counts[cellIndex] ?? 0) > 0) candidateCount += 1;
     const center = {
       x: subplot.xRange.min + (cellIndex % subplot.xBinCount + 0.5) * subplot.xBinSize,
       y: subplot.yRange.min + (Math.floor(cellIndex / subplot.xBinCount) + 0.5) * subplot.yBinSize,
@@ -223,9 +269,9 @@ function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyCha
     const isInside = 'points' in shape
       ? isFastScatterPointInPolygon(center, shape.points)
       : center.x >= shape.x.min && center.x <= shape.x.max && center.y >= shape.y.min && center.y <= shape.y.max;
-    if (isInside) isSelected[cellIndex] = 1;
+    if (isInside) isMarked[cellIndex] = 1;
   }
-  return { candidateCount, mode: 'aggregate-heatmap', sourceIndices: collectHeatmapRows(subplot, isSelected) };
+  return { candidateCount, columns, isMarked, subplot };
 }
 
 function lookupAggregateHoverAtPoint(

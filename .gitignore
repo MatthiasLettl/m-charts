@@ -10,7 +10,9 @@ test-results/
 *.tsbuildinfo
 apps/demo/dist/
 packages/m-charts/dist/
+packages/m-charts-kernels/target/
 packages/m-charts-wasm/target/
+apps/demo/csv-wasm/target/
 apps/demo/public/data/*
 !apps/demo/public/data/.gitkeep
 notes.md

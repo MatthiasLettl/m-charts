@@ -1,51 +1,4 @@
-export interface FastScatterBubbleProgram {
-  attributes: {
-    /** X, Y, the rows past the first, and the selected share, plus 2 when hovered. */
-    bubble: number;
-    corner: number;
-  };
-  metrics: FastScatterProgramMetrics;
-  program: WebGLProgram;
-  uniforms: {
-    color: WebGLUniformLocation;
-    hoverOverlayColor: WebGLUniformLocation;
-    opacityScale: WebGLUniformLocation;
-    /** Device pixels of a bubble with one row, of every further row, and of the largest one. */
-    radii: WebGLUniformLocation;
-    selectedOverlayColor: WebGLUniformLocation;
-    themeAlphaScaleMultiplier: WebGLUniformLocation;
-    themeColorMixAmount: WebGLUniformLocation;
-    themeColorMixColor: WebGLUniformLocation;
-    viewportSizePx: WebGLUniformLocation;
-    xRange: WebGLUniformLocation;
-    yRange: WebGLUniformLocation;
-  };
-}
-
-export interface FastScatterHeatmapProgram {
-  attributes: {
-    centerX: number;
-    centerY: number;
-    color: number;
-    corner: number;
-    halfHeightAxis: number;
-    halfWidthAxis: number;
-    hovered: number;
-    selectedFraction: number;
-  };
-  metrics: FastScatterProgramMetrics;
-  program: WebGLProgram;
-  uniforms: {
-    borderAlpha: WebGLUniformLocation;
-    borderColor: WebGLUniformLocation;
-    cellSizePx: WebGLUniformLocation;
-    hoverOverlayColor: WebGLUniformLocation;
-    opacityScale: WebGLUniformLocation;
-    selectedOverlayColor: WebGLUniformLocation;
-    xRange: WebGLUniformLocation;
-    yRange: WebGLUniformLocation;
-  };
-}
+import { QUAD_CORNER_GLSL, READ_RECORD_GLSL } from '../../../plot-engine/core/webglRecords.js';
 
 export interface FastScatterProgramMetrics {
   fragmentCompileMs: number;
@@ -54,16 +7,19 @@ export interface FastScatterProgramMetrics {
   vertexCompileMs: number;
 }
 
-const BUBBLE_VERTEX_SHADER_SOURCE = `#version 300 es
+/**
+ * One instance per bubble. A computer without a graphics card runs each of them as a draw of its own and gets
+ * all corners in one draw instead. Graphics cards read bubbles much faster from a buffer than from a texture.
+ */
+const createBubbleVertexShader = (isInstanced: boolean) => `#version 300 es
 precision highp float;
 
-in vec4 a_bubble;
-in vec2 a_corner;
-
+${isInstanced ? 'layout(location = 0) in vec4 a_bubble;' : `uniform highp sampler2D u_bubbles;${READ_RECORD_GLSL}`}
+${QUAD_CORNER_GLSL}
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
 uniform vec4 u_color;
-// The radius with one row, of every further row, and the largest one. Then whether to leave out bubbles outside of the view.
+// The radius in device pixels with one row, of every further row, and the largest one. Then whether to leave out bubbles outside of the view.
 uniform vec4 u_radii;
 uniform float u_opacityScale;
 uniform float u_themeAlphaScaleMultiplier;
@@ -78,34 +34,37 @@ out float v_selectedFraction;
 out vec2 v_local;
 
 void main() {
+  // X, Y, the rows past the first, and the selected share, plus 2 when hovered.
+  vec4 bubble = ${isInstanced ? 'a_bubble' : 'readRecord(u_bubbles, gl_VertexID / 6)'};
+  vec2 corner = getQuadCorner() * 2.0 - 1.0;
   float xSpan = max(u_xRange.y - u_xRange.x, 1e-9);
   float ySpan = max(u_yRange.y - u_yRange.x, 1e-9);
-  float clipX = ((a_bubble.x - u_xRange.x) / xSpan) * 2.0 - 1.0;
-  float clipY = ((a_bubble.y - u_yRange.x) / ySpan) * 2.0 - 1.0;
+  float clipX = ((bubble.x - u_xRange.x) / xSpan) * 2.0 - 1.0;
+  float clipY = ((bubble.y - u_yRange.x) / ySpan) * 2.0 - 1.0;
   // While the view moves, bubbles come in that were not there when the radii were chosen.
-  float radiusPx = max(min(u_radii.x + u_radii.y * a_bubble.z, u_radii.z), 1.0);
+  float radiusPx = max(min(u_radii.x + u_radii.y * bubble.z, u_radii.z), 1.0);
   vec2 glyphClipSize = vec2(
     (radiusPx / max(u_viewportSizePx.x, 1.0)) * 2.0,
     (radiusPx / max(u_viewportSizePx.y, 1.0)) * 2.0
   );
   // A buffer with all bubbles also has those that the counts for this view leave out.
   bool culled = u_radii.w > 0.0 && (
-    a_bubble.x < u_xRange.x || a_bubble.x > u_xRange.y ||
-    a_bubble.y < u_yRange.x || a_bubble.y > u_yRange.y);
+    bubble.x < u_xRange.x || bubble.x > u_xRange.y ||
+    bubble.y < u_yRange.x || bubble.y > u_yRange.y);
 
   v_color = vec4(
     mix(u_color.rgb, u_themeColorMixColor, clamp(u_themeColorMixAmount, 0.0, 1.0)),
     u_color.a * clamp(u_themeAlphaScaleMultiplier * u_opacityScale, 0.0, 4.0)
       * (culled ? 0.0 : 1.0)
   );
-  v_hovered = a_bubble.w >= 2.0 ? 1.0 : 0.0;
+  v_hovered = bubble.w >= 2.0 ? 1.0 : 0.0;
   v_radiusPx = radiusPx;
-  v_selectedFraction = clamp(a_bubble.w - 2.0 * v_hovered, 0.0, 1.0);
-  v_local = a_corner;
+  v_selectedFraction = clamp(bubble.w - 2.0 * v_hovered, 0.0, 1.0);
+  v_local = corner;
 
   gl_Position = culled
     ? vec4(2.0, 2.0, 0.0, 1.0)
-    : vec4(vec2(clipX, clipY) + a_corner * glyphClipSize, 0.0, 1.0);
+    : vec4(vec2(clipX, clipY) + corner * glyphClipSize, 0.0, 1.0);
 }
 `;
 
@@ -176,100 +135,74 @@ void main() {
 }
 `;
 
+/** One triangle over the whole plot. */
 const HEATMAP_VERTEX_SHADER_SOURCE = `#version 300 es
-precision highp float;
-
-in float a_centerX;
-in float a_centerY;
-in vec4 a_color;
-in float a_halfWidthAxis;
-in float a_halfHeightAxis;
-in float a_selectedFraction;
-in float a_hovered;
-in vec2 a_corner;
-
-uniform vec2 u_xRange;
-uniform vec2 u_yRange;
-
-out vec4 v_color;
-out float v_hovered;
-out float v_selectedFraction;
-out vec2 v_local;
-
 void main() {
-  float xSpan = max(u_xRange.y - u_xRange.x, 1e-9);
-  float ySpan = max(u_yRange.y - u_yRange.x, 1e-9);
-  float clipX = ((a_centerX - u_xRange.x) / xSpan) * 2.0 - 1.0;
-  float clipY = ((a_centerY - u_yRange.x) / ySpan) * 2.0 - 1.0;
-  float clipHalfWidth = (a_halfWidthAxis / xSpan) * 2.0;
-  float clipHalfHeight = (a_halfHeightAxis / ySpan) * 2.0;
-
-  v_color = a_color;
-  v_hovered = a_hovered;
-  v_selectedFraction = clamp(a_selectedFraction, 0.0, 1.0);
-  v_local = a_corner;
-
-  gl_Position = vec4(
-    clipX + a_corner.x * clipHalfWidth,
-    clipY + a_corner.y * clipHalfHeight,
-    0.0,
-    1.0
-  );
+  gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0);
 }
 `;
 
 const HEATMAP_FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision mediump float;
+precision highp float;
 
 uniform float u_borderAlpha;
 uniform vec4 u_borderColor;
+// Red, green and blue as one number, opacity, the selected share, and whether it is hovered.
+uniform highp sampler2D u_cells;
 uniform vec2 u_cellSizePx;
+// The place of the first pixel of the canvas, counted in cells, and the cells per pixel.
+uniform vec4 u_grid;
+uniform ivec2 u_gridSize;
 uniform vec4 u_hoverOverlayColor;
 uniform float u_opacityScale;
 uniform vec4 u_selectedOverlayColor;
 
-in vec4 v_color;
-in float v_hovered;
-in float v_selectedFraction;
-in vec2 v_local;
-
 out vec4 outColor;
+${READ_RECORD_GLSL}
 
 void main() {
-  if (abs(v_local.x) > 1.0 || abs(v_local.y) > 1.0 || v_color.a <= 0.0) {
-    discard;
-  }
+  vec2 place = u_grid.xy + gl_FragCoord.xy * u_grid.zw;
+  vec2 cell = floor(place);
+  if (any(lessThan(cell, vec2(0.0))) || any(greaterThanEqual(cell, vec2(u_gridSize)))) discard;
+  vec4 record = readRecord(u_cells, int(cell.y) * u_gridSize.x + int(cell.x));
+  if (record.y <= 0.0) discard;
 
-  vec4 color = vec4(v_color.rgb, clamp(v_color.a * u_opacityScale, 0.0, 1.0));
+  int rgb = int(record.x);
+  vec4 color = vec4(vec3(rgb >> 16, rgb >> 8 & 255, rgb & 255) / 255.0, clamp(record.y * u_opacityScale, 0.0, 1.0));
+  float selectedFraction = record.z;
+  bool isHovered = record.w > 0.0;
+  // From the middle of the cell to its edges.
+  vec2 edge = abs((place - cell) * 2.0 - 1.0);
+  float farEdge = max(edge.x, edge.y);
 
-  if (v_selectedFraction > 0.0) {
+  if (selectedFraction > 0.0) {
     color.rgb = mix(
       color.rgb,
       u_selectedOverlayColor.rgb,
-      min(0.26, 0.08 + v_selectedFraction * 0.24)
+      min(0.26, 0.08 + selectedFraction * 0.24)
     );
   }
 
   float minHalfSizePx = max(1.0, min(u_cellSizePx.x, u_cellSizePx.y) * 0.5);
-  float selectedRingPx = v_selectedFraction > 0.0
-    ? min(4.0, 1.0 + v_selectedFraction * 3.0)
+  float selectedRingPx = selectedFraction > 0.0
+    ? min(4.0, 1.0 + selectedFraction * 3.0)
     : 0.0;
-  float hoverRingPx = v_hovered > 0.5 ? 3.0 : 0.0;
+  float hoverRingPx = isHovered ? 3.0 : 0.0;
   float selectedThreshold = 1.0 - (selectedRingPx / minHalfSizePx);
   float hoverThreshold = 1.0 - (hoverRingPx / minHalfSizePx);
-  float selectedRingMask = v_selectedFraction > 0.0
-    ? smoothstep(selectedThreshold, min(1.0, selectedThreshold + 0.06), max(abs(v_local.x), abs(v_local.y)))
+  float selectedRingMask = selectedFraction > 0.0
+    ? smoothstep(selectedThreshold, min(1.0, selectedThreshold + 0.06), farEdge)
     : 0.0;
-  float hoverRingMask = v_hovered > 0.5
-    ? smoothstep(hoverThreshold, min(1.0, hoverThreshold + 0.06), max(abs(v_local.x), abs(v_local.y)))
+  float hoverRingMask = isHovered
+    ? smoothstep(hoverThreshold, min(1.0, hoverThreshold + 0.06), farEdge)
     : 0.0;
 
   if (u_borderAlpha > 0.0) {
     float borderThresholdX = 1.0 - (2.0 / max(u_cellSizePx.x, 1.0));
     float borderThresholdY = 1.0 - (2.0 / max(u_cellSizePx.y, 1.0));
     float borderMask = max(
-      smoothstep(borderThresholdX, min(1.0, borderThresholdX + 0.08), abs(v_local.x)),
-      smoothstep(borderThresholdY, min(1.0, borderThresholdY + 0.08), abs(v_local.y))
+      smoothstep(borderThresholdX, min(1.0, borderThresholdX + 0.08), edge.x),
+      smoothstep(borderThresholdY, min(1.0, borderThresholdY + 0.08), edge.y)
     );
     color = mix(color, vec4(u_borderColor.rgb, max(color.a, u_borderColor.a)), borderMask * u_borderAlpha);
   }
@@ -290,139 +223,32 @@ void main() {
 }
 `;
 
-export function createFastScatterBubbleProgram(
-  gl: WebGL2RenderingContext,
-): FastScatterBubbleProgram {
-  const createdProgram = createProgram(
-    gl,
-    BUBBLE_VERTEX_SHADER_SOURCE,
-    BUBBLE_FRAGMENT_SHADER_SOURCE,
-  );
-  const { metrics, program } = createdProgram;
-  const bubbleLocation = gl.getAttribLocation(program, 'a_bubble');
-  const cornerLocation = gl.getAttribLocation(program, 'a_corner');
-  const xRangeLocation = gl.getUniformLocation(program, 'u_xRange');
-  const yRangeLocation = gl.getUniformLocation(program, 'u_yRange');
-  const colorLocation = gl.getUniformLocation(program, 'u_color');
-  const hoverOverlayColorLocation = gl.getUniformLocation(program, 'u_hoverOverlayColor');
-  const opacityScaleLocation = gl.getUniformLocation(program, 'u_opacityScale');
-  const radiiLocation = gl.getUniformLocation(program, 'u_radii');
-  const selectedOverlayColorLocation = gl.getUniformLocation(program, 'u_selectedOverlayColor');
-  const themeAlphaScaleMultiplierLocation = gl.getUniformLocation(program, 'u_themeAlphaScaleMultiplier');
-  const themeColorMixAmountLocation = gl.getUniformLocation(program, 'u_themeColorMixAmount');
-  const themeColorMixColorLocation = gl.getUniformLocation(program, 'u_themeColorMixColor');
-  const viewportSizePxLocation = gl.getUniformLocation(program, 'u_viewportSizePx');
+const BUBBLE_UNIFORMS = [
+  'bubbles', 'color', 'hoverOverlayColor', 'opacityScale', 'radii', 'selectedOverlayColor', 'themeAlphaScaleMultiplier', 'themeColorMixAmount',
+  'themeColorMixColor', 'viewportSizePx', 'xRange', 'yRange',
+] as const;
+const HEATMAP_UNIFORMS = [
+  'borderAlpha', 'borderColor', 'cells', 'cellSizePx', 'grid', 'gridSize', 'hoverOverlayColor', 'opacityScale', 'selectedOverlayColor',
+] as const;
 
-  if (
-    cornerLocation < 0 ||
-    bubbleLocation < 0 ||
-    xRangeLocation === null ||
-    yRangeLocation === null ||
-    colorLocation === null ||
-    radiiLocation === null ||
-    hoverOverlayColorLocation === null ||
-    opacityScaleLocation === null ||
-    selectedOverlayColorLocation === null ||
-    themeAlphaScaleMultiplierLocation === null ||
-    themeColorMixAmountLocation === null ||
-    themeColorMixColorLocation === null ||
-    viewportSizePxLocation === null
-  ) {
-    gl.deleteProgram(program);
-    throw new Error('Fast scatter WebGL2 bubble shader bindings could not be resolved.');
-  }
+export type ScatterBubbleProgram = ReturnType<typeof createScatterBubbleProgram>;
+export type ScatterHeatmapProgram = ReturnType<typeof createScatterHeatmapProgram>;
 
-  return {
-    attributes: { bubble: bubbleLocation, corner: cornerLocation },
-    metrics,
-    program,
-    uniforms: {
-      color: colorLocation,
-      hoverOverlayColor: hoverOverlayColorLocation,
-      opacityScale: opacityScaleLocation,
-      radii: radiiLocation,
-      selectedOverlayColor: selectedOverlayColorLocation,
-      themeAlphaScaleMultiplier: themeAlphaScaleMultiplierLocation,
-      themeColorMixAmount: themeColorMixAmountLocation,
-      themeColorMixColor: themeColorMixColorLocation,
-      viewportSizePx: viewportSizePxLocation,
-      xRange: xRangeLocation,
-      yRange: yRangeLocation,
-    },
-  };
+export function createScatterBubbleProgram(gl: WebGL2RenderingContext, isInstanced: boolean) {
+  return createProgramWithUniforms(gl, createBubbleVertexShader(isInstanced), BUBBLE_FRAGMENT_SHADER_SOURCE, BUBBLE_UNIFORMS);
 }
 
-export function createFastScatterHeatmapProgram(
-  gl: WebGL2RenderingContext,
-): FastScatterHeatmapProgram {
-  const createdProgram = createProgram(
-    gl,
-    HEATMAP_VERTEX_SHADER_SOURCE,
-    HEATMAP_FRAGMENT_SHADER_SOURCE,
-  );
-  const { metrics, program } = createdProgram;
-  const cornerLocation = gl.getAttribLocation(program, 'a_corner');
-  const centerXLocation = gl.getAttribLocation(program, 'a_centerX');
-  const centerYLocation = gl.getAttribLocation(program, 'a_centerY');
-  const colorLocation = gl.getAttribLocation(program, 'a_color');
-  const halfWidthAxisLocation = gl.getAttribLocation(program, 'a_halfWidthAxis');
-  const halfHeightAxisLocation = gl.getAttribLocation(program, 'a_halfHeightAxis');
-  const selectedFractionLocation = gl.getAttribLocation(program, 'a_selectedFraction');
-  const hoveredLocation = gl.getAttribLocation(program, 'a_hovered');
-  const borderAlphaLocation = gl.getUniformLocation(program, 'u_borderAlpha');
-  const borderColorLocation = gl.getUniformLocation(program, 'u_borderColor');
-  const cellSizePxLocation = gl.getUniformLocation(program, 'u_cellSizePx');
-  const hoverOverlayColorLocation = gl.getUniformLocation(program, 'u_hoverOverlayColor');
-  const opacityScaleLocation = gl.getUniformLocation(program, 'u_opacityScale');
-  const selectedOverlayColorLocation = gl.getUniformLocation(program, 'u_selectedOverlayColor');
-  const xRangeLocation = gl.getUniformLocation(program, 'u_xRange');
-  const yRangeLocation = gl.getUniformLocation(program, 'u_yRange');
+export function createScatterHeatmapProgram(gl: WebGL2RenderingContext) {
+  return createProgramWithUniforms(gl, HEATMAP_VERTEX_SHADER_SOURCE, HEATMAP_FRAGMENT_SHADER_SOURCE, HEATMAP_UNIFORMS);
+}
 
-  if (
-    cornerLocation < 0 ||
-    centerXLocation < 0 ||
-    centerYLocation < 0 ||
-    colorLocation < 0 ||
-    halfWidthAxisLocation < 0 ||
-    halfHeightAxisLocation < 0 ||
-    selectedFractionLocation < 0 ||
-    hoveredLocation < 0 ||
-    borderAlphaLocation === null ||
-    borderColorLocation === null ||
-    cellSizePxLocation === null ||
-    hoverOverlayColorLocation === null ||
-    opacityScaleLocation === null ||
-    selectedOverlayColorLocation === null ||
-    xRangeLocation === null ||
-    yRangeLocation === null
-  ) {
-    gl.deleteProgram(program);
-    throw new Error('Fast scatter WebGL2 heat-map shader bindings could not be resolved.');
-  }
-
+function createProgramWithUniforms<Name extends string>(
+  gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string, names: readonly Name[],
+) {
+  const created = createProgram(gl, vertexSource, fragmentSource);
   return {
-    attributes: {
-      centerX: centerXLocation,
-      centerY: centerYLocation,
-      color: colorLocation,
-      corner: cornerLocation,
-      halfHeightAxis: halfHeightAxisLocation,
-      halfWidthAxis: halfWidthAxisLocation,
-      hovered: hoveredLocation,
-      selectedFraction: selectedFractionLocation,
-    },
-    metrics,
-    program,
-    uniforms: {
-      borderAlpha: borderAlphaLocation,
-      borderColor: borderColorLocation,
-      cellSizePx: cellSizePxLocation,
-      hoverOverlayColor: hoverOverlayColorLocation,
-      opacityScale: opacityScaleLocation,
-      selectedOverlayColor: selectedOverlayColorLocation,
-      xRange: xRangeLocation,
-      yRange: yRangeLocation,
-    },
+    ...created,
+    uniforms: Object.fromEntries(names.map((name) => [name, gl.getUniformLocation(created.program, `u_${name}`)])) as Record<Name, WebGLUniformLocation | null>,
   };
 }
 

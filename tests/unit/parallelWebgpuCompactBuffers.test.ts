@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 
+import { createParallelBatchBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import {
   createParallelWebgpuBuffers,
   selectParallelRecordIdsByBrushes,
@@ -98,6 +99,56 @@ const batch = createParallelWebgpuBuffers({
 assert.deepEqual([...batch.rawValuesByAxis.double!], [0.25, 0.5, Number.NaN]);
 assert.deepEqual([...batch.rawValuesByAxis.list!], [1, Number.NaN, 3]);
 assert.deepEqual([...batch.rawValuesByAxis.level!], [1, 0, 1]);
+
+// Trusted codes keep their numbers in every kind of array and bring no names of their own, unless the names are numbers.
+for (const Type of [Uint8Array, Uint16Array, Uint32Array, Int8Array, Int16Array, Int32Array, Float32Array, Float64Array]) {
+  const read = (names: readonly string[], codes: readonly number[], isPrepared: boolean) => {
+    const { axisMetadataByAxis, domainsByAxis, rawValuesByAxis } = createParallelWebgpuBuffers({
+      axes: [{ categories: names.map((value) => ({ value })), key: 'level', kind: 'categorical' }], axisOrder: ['level'], ids: codes.map(String), valuesByAxis: { level: Type.from(codes) },
+    }, { ...isPrepared && { preparedDomainsByAxis: { level: { max: 2.5, min: -0.5, span: 3 } } }, trustedEncodedTypedColumns: true });
+    const metadata = axisMetadataByAxis!.level!;
+    assert.ok(metadata.kind === 'categorical');
+    return [Array.from(rawValuesByAxis.level!), metadata.categories.map(({ value }) => value), domainsByAxis.level!.max];
+  };
+  for (const isPrepared of [false, true]) {
+    assert.deepEqual(read(['low', 'mid', 'high'], [2, 0, 1, 2], isPrepared), [[2, 0, 1, 2], ['low', 'mid', 'high'], 2.5]);
+    assert.deepEqual(read(['0', '1', '2'], [2, 0, 1, 2], isPrepared), [[2, 0, 1, 2], ['0', '1', '2'], 2.5]);
+  }
+  for (const isPrepared of [false, true]) assert.deepEqual(read(['low'], [2, 0], isPrepared), [[2, 0], ['low'], 2.5]);
+  if (['Int8Array', 'Int16Array', 'Int32Array', 'Float64Array'].includes(Type.name)) assert.deepEqual(read(['10', '20'], [20, 10], false), [[1, 0], ['10', '20'], 1.5]);
+}
+
+// Without names, the numbers themselves become the names, and each number belongs to its name.
+for (const compactTypedColumns of [false, true]) {
+  const codes = Uint8Array.of(0, 2, 1, 2);
+  const { axisMetadataByAxis, rawValuesByAxis } = createParallelWebgpuBuffers({
+    axes: [{ categories: [], key: 'level', kind: 'categorical' }], axisOrder: ['level'], ids: ['a', 'b', 'c', 'd'], valuesByAxis: { level: codes },
+  }, { compactTypedColumns, trustedEncodedTypedColumns: true });
+  const metadata = axisMetadataByAxis!.level!;
+  assert.ok(metadata.kind === 'categorical');
+  assert.deepEqual(Array.from(rawValuesByAxis.level!, (code) => metadata.categories.find(({ encoded }) => encoded === code)?.value), [...codes].map(String));
+}
+
+// Codes of a stream have their places on the axis before their names arrive.
+for (const preparedDomainsByAxis of [undefined, { level: { max: 1.5, min: -0.5, span: 2 } }]) {
+  const encoders: Parameters<typeof createParallelBatchBuffers>[2] = new Map();
+  const read = (names: readonly string[], codes: readonly number[]) => createParallelBatchBuffers({
+    axes: [{ categories: names.map((value) => ({ value })), key: 'level', kind: 'categorical' }], axisOrder: ['level'], ids: codes.map(String), valuesByAxis: { level: Uint8Array.from(codes) },
+  }, { preparedDomainsByAxis, trustedEncodedTypedColumns: true }, encoders).domainsByAxis.level;
+  if (!preparedDomainsByAxis) assert.deepEqual(read([], []), { max: 0, min: 0, span: 0 });
+  assert.deepEqual(read([], [1, 0]), { max: 1.5, min: -0.5, span: 2 });
+  assert.deepEqual(read(['off', 'on'], [0, 0]), { max: 1.5, min: -0.5, span: 2 });
+}
+
+// Trusted booleans are only read once, and other numbers are still an error.
+for (const Type of [Uint8Array, Float32Array]) {
+  const read = (values: readonly number[]) => createParallelWebgpuBuffers({
+    axes: [{ key: 'flag', kind: 'boolean' }], axisOrder: ['flag'], ids: values.map(String), valuesByAxis: { flag: Type.from(values) },
+  }, { compactTypedColumns: true, trustedEncodedTypedColumns: true });
+  const { domainsByAxis, missingValueCountByAxis, rawValuesByAxis } = read([1, 0, 0]);
+  assert.deepEqual([[...rawValuesByAxis.flag!], domainsByAxis.flag, missingValueCountByAxis.flag], [[1, 0, 0], { max: 1.5, min: -0.5, span: 2 }, 0]);
+  assert.throws(() => read([1, 0, 2]), /row 2 must be boolean/u);
+}
 
 const selected = selectParallelRecordIdsByBrushes(buffers, {
   accepted: { min: 1, max: 1 },

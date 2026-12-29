@@ -1,5 +1,5 @@
 import type { MapCamera } from './camera.js';
-import { toAltitude, WORLD_UNITS } from './mercator.js';
+import { toAltitude, unpackPoles, WORLD_UNITS } from './mercator.js';
 import type { LayerData } from './scene.js';
 import { getPieceUnits, StrokeTrace } from './strokeTrace.js';
 import type { MapColumns, MapRayLayer } from './types.js';
@@ -19,35 +19,42 @@ export class StrokeProjection {
     this.pieceUnits = camera.globeness > 0 ? getPieceUnits(camera.radiusPx) : Infinity;
   }
 
-  /** Calls `visit` for every visible piece from a row to the next one of its path, or to its end. Stops when it returns true. */
-  visitPieces({ altitude, endAltitude, ends, layer, order: { positions } }: LayerData, row: number, next: number, visit: () => boolean): boolean {
-    const { camera, trace } = this;
-    if (ends !== undefined && layer.type === 'ray') {
-      trace.setRay(layer as MapRayLayer, this.columns, row, positions, ends, this.pieceUnits);
-    } else if (ends !== undefined) {
-      trace.setLine(positions.x[row]!, positions.y[row]!, ends.x[row]!, ends.y[row]!, this.pieceUnits);
-    } else {
-      trace.setLine(positions.x[row]!, positions.y[row]!, positions.x[next]!, positions.y[next]!, this.pieceUnits);
-    }
-    const startX = ((positions.x[row]! - camera.originX) | 0) + this.copy * WORLD_UNITS;
-    const startY = positions.y[row]! - camera.originY;
-    const from = toAltitude(altitude, row);
-    const to = ends === undefined ? toAltitude(altitude, next) : toAltitude(endAltitude, row);
+  /** Calls `visit` for every visible piece of a row to its end. Stops when it returns true. */
+  visitStroke({ altitude, endAltitude, ends, layer, order: { positions } }: LayerData, row: number, visit: () => boolean): boolean {
+    const [x, y] = [positions.x[row]!, positions.y[row]!];
+    if (layer.type === 'ray') this.trace.setRay(layer as MapRayLayer, this.columns, row, positions, ends!, this.pieceUnits);
+    else this.trace.setLine(x, y, ends!.x[row]!, ends!.y[row]!, this.pieceUnits);
+    return this.visitTrace(x, y, toAltitude(altitude, row), toAltitude(endAltitude, row), visit);
+  }
+
+  /** Whether the way between two rows of a path is one line on the screen. */
+  isStraight(x: number, y: number, endX: number, endY: number): boolean {
+    return this.pieceUnits === Infinity || Math.max(Math.abs((endX - x) | 0), Math.abs(unpackPoles(endY) - unpackPoles(y))) <= this.pieceUnits;
+  }
+
+  /** Like `visitStroke` for such a way. */
+  visitWay(x: number, y: number, altitude: number, endX: number, endY: number, endAltitude: number, visit: () => boolean): boolean {
+    this.trace.setLine(x, y, endX, endY, this.pieceUnits);
+    return this.visitTrace(x, y, altitude, endAltitude, visit);
+  }
+
+  private visitTrace(x: number, y: number, from: number, to: number, visit: () => boolean): boolean {
+    const { camera, clip, trace } = this;
+    const startX = ((x - camera.originX) | 0) + this.copy * WORLD_UNITS;
+    const startY = y - camera.originY;
     const pieces = trace.count - 1;
-    for (let index = 0; index < pieces; index += 1) {
-      const isVisible = this.project(
-        startX + trace.x[index]!, startY + trace.y[index]!, from + (to - from) * index / pieces,
-        startX + trace.x[index + 1]!, startY + trace.y[index + 1]!, from + (to - from) * (index + 1) / pieces,
-      );
-      if (isVisible && visit()) return true;
+    for (let index = 0; index <= pieces; index += 1) {
+      // Each piece starts where the one before ends.
+      clip.copyWithin(0, 4);
+      camera.toClip(startX + trace.x[index]!, startY + trace.y[index]!, from + (to - from) * index / pieces, clip, 4);
+      if (index > 0 && this.projectPiece() && visit()) return true;
     }
     return false;
   }
 
-  private project(ax: number, ay: number, altitudeA: number, bx: number, by: number, altitudeB: number): boolean {
+  /** Between the two places of `clip`. */
+  private projectPiece(): boolean {
     const { camera, clip } = this;
-    camera.toClip(ax, ay, altitudeA, clip, 0);
-    camera.toClip(bx, by, altitudeB, clip, 4);
     let start = 0;
     let end = 1;
     for (const [from, to] of [[clip[2]! - camera.near, clip[6]! - camera.near], [clip[3]!, clip[7]!]] as const) {

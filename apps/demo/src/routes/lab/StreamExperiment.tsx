@@ -18,7 +18,7 @@ import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabTools } from './useLabRun.ts';
 
 const SENSOR_NAMES = { center: 'Center', east: 'East', north: 'North', south: 'South', west: 'West' } as const satisfies Record<SensorKey, LabText>;
-const RATES = { fast: 100_000, slow: 10_000, torrent: 500_000 } as const;
+const RATES = { fast: 100_000, slow: 10_000, torrent: 1_000_000 } as const;
 type Rate = keyof typeof RATES;
 const BYTES_PER_ROW = 8 + SENSOR_KEYS.length * 4;
 
@@ -30,7 +30,7 @@ export function StreamExperiment() {
   const rates = isSmall ? ['slow', 'fast'] as const : ['slow', 'fast', 'torrent'] as const;
   const [rate, setRate] = useLabParam<Rate>('rate', rates, isSmall ? 'slow' : 'fast');
   const rowsPerSecond = RATES[rate];
-  const maxRows = isSmall ? 1_500_000 : 10_000_000;
+  const maxRows = isSmall ? 1_500_000 : 25_000_000;
   const [follows, setFollows] = useState<'all' | 'latest' | null>('latest');
   const formatRef = useRef<(seconds: number, digits: number) => string>(String);
   useEffect(() => {

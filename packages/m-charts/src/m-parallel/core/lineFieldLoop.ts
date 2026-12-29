@@ -4,7 +4,7 @@ import type { LinePicture } from './lineField.js';
 /** Time for counting before a picture at rest, so that small data is exact at once. */
 const FIRST_MS = 12;
 /** Longest wait for a picture that fits the view, before an older or partial one is shown. */
-const PATIENT_MS = 40;
+const PATIENT_MS = 20;
 /** Counting per task at rest and per frame while an axis moves. */
 const REST_MS = 8;
 const MOTION_MS = 4;
@@ -15,7 +15,7 @@ interface LoopField<I> {
   hurries(): boolean;
   rest(): void;
   waiting(): Promise<void> | null;
-  update(): { changed: boolean; complete: boolean; exact: boolean; pictures: LinePicture<I>[] };
+  update(): { changed: boolean; complete: boolean; current: boolean; exact: boolean; pictures: LinePicture<I>[] };
   work(deadline: number): boolean;
 }
 
@@ -32,7 +32,11 @@ export class LineFieldLoop<I> {
   private lastWork = -Infinity;
   private posted = false;
   private resolveInteractive!: () => void;
-  private readonly settling: (() => void)[] = [];
+  private settling: { readonly isFirst: boolean; readonly resolve: () => void }[] = [];
+  /** Grows with every step that is planned, so that only the last one runs. */
+  private turn = 0;
+  /** Whether the next step waits for work that is under way. */
+  private waits = false;
 
   constructor(private readonly field: LoopField<I>, private readonly show: (pictures: LinePicture<I>[]) => number) {
     this.interactive = new Promise((resolve) => { this.resolveInteractive = resolve; });
@@ -59,22 +63,22 @@ export class LineFieldLoop<I> {
   /** Draws again soon, for rows or colors that have changed. */
   refresh(): void {
     this.dirty = true;
-    this.schedule();
+    this.schedule(true);
   }
 
-  /** Resolves when nothing is left to count, or with the next picture while an axis moves. */
-  settle(): Promise<void> {
+  /** Resolves when nothing is left to count, or with the next picture while an axis moves. With `isFirst`, any picture of the latest rows is enough. */
+  settle(isFirst = false): Promise<void> {
     this.schedule();
     return new Promise((resolve) => {
       if (this.disposed) resolve();
-      else this.settling.push(resolve);
+      else this.settling.push({ isFirst, resolve });
     });
   }
 
   /** Lets others go on without a picture, because nothing is visible. */
   skip(): void {
     this.resolveInteractive();
-    for (const resolve of this.settling.splice(0)) resolve();
+    this.resolveSettling(() => true);
   }
 
   dispose(): void {
@@ -84,22 +88,30 @@ export class LineFieldLoop<I> {
     clearTimeout(this.idle);
   }
 
-  private present({ complete, exact, pictures }: ReturnType<LoopField<I>['update']>): number {
+  private present(result: ReturnType<LoopField<I>['update']>): number {
+    const { complete, pictures } = result;
     const draws = this.show(pictures);
     this.dirty = false;
     if (complete && !this.complete) {
       this.complete = true;
       this.resolveInteractive();
     }
-    this.goOn(complete, exact);
+    this.goOn(result);
     return draws;
   }
 
-  private goOn(complete: boolean, exact: boolean): void {
-    if (exact || (complete && this.field.hurries())) for (const resolve of this.settling.splice(0)) resolve();
+  private goOn({ complete, current, exact }: ReturnType<LoopField<I>['update']>): void {
+    const isSettled = exact || (complete && this.field.hurries());
+    this.resolveSettling(({ isFirst }) => isSettled || isFirst && current);
     clearTimeout(this.idle);
     if (!exact) this.schedule();
     else if (!this.disposed) this.idle = setTimeout(() => this.field.rest(), IDLE_MS);
+  }
+
+  private resolveSettling(isDone: (entry: { readonly isFirst: boolean }) => boolean): void {
+    const done = this.settling.filter(isDone);
+    this.settling = this.settling.filter((entry) => !done.includes(entry));
+    for (const { resolve } of done) resolve();
   }
 
   private count(duration: number): boolean {
@@ -117,16 +129,22 @@ export class LineFieldLoop<I> {
     if (hurry && !finished) return this.schedule();
     const result = this.field.update();
     if (result.changed || this.dirty) this.present(result);
-    else this.goOn(result.complete, result.exact);
+    else this.goOn(result);
   };
 
-  private schedule(): void {
-    if (this.disposed || this.posted || this.frame !== 0) return;
+  private schedule(isNew = false): void {
+    // Something new does not wait for work on what was there before.
+    if (this.disposed || this.frame !== 0 || this.posted && !(isNew && this.waits)) return;
+    const turn = ++this.turn;
+    this.posted = false;
     if (this.field.hurries()) {
       this.frame = requestAnimationFrame(this.step);
       return;
     }
     this.posted = true;
-    void (this.field.waiting() ?? yieldToPage()).then(this.step, this.step);
+    const waiting = isNew ? null : this.field.waiting();
+    this.waits = waiting !== null;
+    const step = () => { if (turn === this.turn) this.step(); };
+    void (waiting ?? yieldToPage()).then(step, step);
   }
 }

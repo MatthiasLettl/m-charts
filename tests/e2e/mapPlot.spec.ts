@@ -55,26 +55,44 @@ const differ = (page: Page, left: Buffer, right: Buffer) => page.evaluate(async 
   return { different: different / drawn, drawn };
 }, [left.toString('base64'), right.toString('base64')]);
 
+async function takeViews(page: Page, renderer: typeof RENDERERS[number]): Promise<Record<string, Buffer>> {
+  const images: Record<string, Buffer> = {};
+  await call(page, 'open', renderer, { selectedSourceIndices: undefined });
+  for (const [name, view, projection] of [
+    ['flat', NORTH, 'mercator'],
+    ['tilted', { ...NORTH, bearing: 40, pitch: 60 }, 'mercator'],
+    ['deep', { center: { x: 4, y: 55 }, zoom: 20 }, 'mercator'],
+    ['globe', { center: { x: 10, y: 45 }, pitch: 20, zoom: 4 }, 'globe'],
+  ] as const) {
+    await call(page, 'view', view, projection);
+    images[name] = await page.locator('#host').screenshot();
+  }
+  await call(page, 'close');
+  return images;
+}
+
 test('both renderers draw the same flat, tilted and round map', async ({ page }) => {
   test.skip(!hardware, 'Requires a WebGPU adapter.');
-  const images: Record<string, Buffer[]> = {};
-  for (const renderer of RENDERERS) {
-    await call(page, 'open', renderer, { selectedSourceIndices: undefined });
-    for (const [name, view, projection] of [
-      ['flat', NORTH, 'mercator'],
-      ['tilted', { ...NORTH, bearing: 40, pitch: 60 }, 'mercator'],
-      ['deep', { center: { x: 4, y: 55 }, zoom: 20 }, 'mercator'],
-      ['globe', { center: { x: 10, y: 45 }, pitch: 20, zoom: 4 }, 'globe'],
-    ] as const) {
-      await call(page, 'view', view, projection);
-      (images[name] ??= []).push(await page.locator('#host').screenshot());
-    }
-    await call(page, 'close');
-  }
-  for (const [name, [webgl, webgpu]] of Object.entries(images)) {
-    const { different, drawn } = await differ(page, webgl!, webgpu!);
+  const [webgl, webgpu] = [await takeViews(page, 'webgl2'), await takeViews(page, 'webgpu')];
+  for (const [name, image] of Object.entries(webgl)) {
+    const { different, drawn } = await differ(page, image, webgpu[name]!);
     expect(drawn, name).toBeGreaterThan(50);
     expect(different, name).toBeLessThan(0.02);
+  }
+});
+
+test('marks without instances, as for a computer without a GPU, look the same', async ({ page }) => {
+  test.skip(!hardware, 'Has no instances to compare with.');
+  const expected = await takeViews(page, 'webgl2');
+  await page.evaluate(() => {
+    const { getParameter } = WebGL2RenderingContext.prototype;
+    WebGL2RenderingContext.prototype.getParameter = function (name: number): unknown {
+      return name === this.RENDERER ? 'SwiftShader' : getParameter.call(this, name);
+    };
+    WebGL2RenderingContext.prototype.drawArraysInstanced = () => { throw new Error('There are instances.'); };
+  });
+  for (const [name, image] of Object.entries(await takeViews(page, 'webgl2'))) {
+    expect((await differ(page, expected[name]!, image)).different, name).toBeLessThan(0.001);
   }
 });
 
@@ -83,7 +101,7 @@ test('both renderers draw the same picture of many selected points', async ({ pa
   const pictures: Buffer[] = [];
   for (const renderer of RENDERERS) {
     const { again, atOnce, frames, total } = await call(page, 'openFull', renderer, true);
-    for (const { largest } of [again, atOnce]) expect(largest).toBeLessThanOrEqual(2);
+    for (const { largest } of [again, atOnce]) expect(largest).toBe(0);
     // Every row, and every second one as a mark with an outline.
     expect(frames.at(-1)!.drawnPoints).toBeGreaterThan(total * 1.9);
     pictures.push(await page.locator('#host').screenshot());
@@ -144,7 +162,9 @@ for (const renderer of RENDERERS) {
   test(`${renderer} shows many points at once and ends with the same picture as without a sample`, async ({ page }) => {
     const { early, first, last, late, total } = await call(page, 'openLarge', renderer, false);
     expect(first.coarse).toBe(true);
-    expect(first.drawnPoints).toBe(total / 2);
+    // As many as get their colors in time. Without a GPU a frame has far fewer.
+    expect(first.drawnPoints).toBeLessThanOrEqual(total / 2);
+    expect(first.drawnPoints).toBeGreaterThan(10_000);
     expect(last).toMatchObject({ coarse: false, drawnPoints: total });
     expect(early).toEqual(late);
     expect(early.hover).toBeGreaterThanOrEqual(0);
@@ -167,7 +187,7 @@ for (const renderer of RENDERERS) {
     for (const frame of frames.filter(({ kind }) => kind === 'gesture')) expect(frame.drawnPoints).toBeLessThan(total / 2);
     expect(coarse).toBe(false);
     expect(reference!.different).toBeLessThan(0.0005);
-    for (const { largest } of [again, atOnce]) expect(largest).toBeLessThanOrEqual(2);
+    for (const { largest } of [again, atOnce]) expect(largest).toBe(0);
     await call(page, 'close');
   });
 
@@ -178,6 +198,16 @@ for (const renderer of RENDERERS) {
     for (const { largest } of [moved, followed]) expect(largest).toBeLessThanOrEqual(3);
     expect(other.different).toBeGreaterThan(0.02);
     expect(rest.largest).toBeLessThanOrEqual(1);
+  });
+
+  test(`${renderer} shows live tracks at once, and like all rows after a pause`, async ({ page }) => {
+    const { after, covered, during, mostParts, partCount } = await call(page, 'openLive', renderer);
+    expect(mostParts).toBeGreaterThan(1);
+    // Nothing is missing meanwhile. New tracks are only in front of the others.
+    expect(covered.different).toBeLessThan(0.001);
+    expect(during.different).toBeGreaterThan(0);
+    expect(partCount).toBe(1);
+    expect(after.largest).toBe(0);
   });
 
   test(`${renderer} goes as far away as the application allows`, async ({ page }) => {
@@ -198,7 +228,26 @@ for (const renderer of RENDERERS) {
     expect(area.max).toBe(54);
     // Rows 0 to 19 of the scatter plot are the first ten steps.
     expect(shown.max).toBeCloseTo(2.9, 5);
+
+    // A drag on the map leads the other plot, before and after its end.
+    const before = await call(page, 'readLinked');
+    await page.mouse.move(60, 60);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(400, 500, { steps: 4 });
+    const during = await call(page, 'readLinked');
+    await page.mouse.up({ button: 'right' });
+    const after = await call(page, 'readLinked');
+    expect(before).toEqual({ hasSelection: false, shown: 80 });
+    expect(during).toEqual({ hasSelection: false, shown: 21 });
+    expect(after).toEqual({ hasSelection: true, shown: 21 });
     await call(page, 'close');
+  });
+
+  test(`${renderer} selects the ways of a track that a filter shows meanwhile`, async ({ page }) => {
+    const { after, before, during } = await call(page, 'selectWhileFiltering', renderer);
+    expect(before).toBe(0);
+    expect(after).toBeGreaterThan(900_000);
+    expect(during).toBe(after);
   });
 }
 

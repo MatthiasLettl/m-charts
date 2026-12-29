@@ -1,8 +1,15 @@
-import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeTest, runBlocks } from '../../client-data-view/core/columnScan.js';
-import { combineRowMasks, countRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeSearch, runBlocks } from '../../client-data-view/core/columnScan.js';
+import { getValueRows } from '../../client-data-view/core/formulaColumn.js';
+import { limitRows } from '../../client-data-view/core/linkAdapter.js';
+import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
+import { combineRowMasks, isKnownFullRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { resolveRowId } from './sourceSelection.js';
 import {
-  classifyPolygonCell, createOutlineTest, createPolygonGrid, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE, resolvePolygonGridSize, type PolygonGrid,
+  classifyPolygonCell, createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE,
+  resolvePolygonGridSize, type PolygonGrid, type PolygonOutline,
 } from './polygonGrid.js';
 import { getKnownXOrder, getXScanRange } from './xOrder.js';
 import type { XyColumns } from './types.js';
@@ -56,6 +63,9 @@ export interface CreateXySelectionStateOptions {
 }
 
 const DEFAULT_SELECTION_SAMPLE_SIZE = 5;
+/** Fewer rows are not worth the start of WebAssembly. */
+const MIN_KERNEL_ROWS = 2 ** 14;
+const ROWS_AT_ONCE = 2 ** 25;
 
 export type SelectionColumns = Pick<XyColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>;
 
@@ -88,8 +98,7 @@ export function estimateXySelectionCandidateCount(
 
   const { max, min } = limitRange(bounds.x);
   const rows = new Uint32Array(rowMaskLength(columns.x.length));
-  runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
-  return countRowMask(rows);
+  return runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
 }
 
 export function selectXySourceIndicesInPolygon(
@@ -117,14 +126,16 @@ export function selectXySourceIndicesInPolygon(
 
 interface PolygonTest {
   readonly grid: PolygonGrid | null;
+  readonly outline: PolygonOutline | null;
   /** The exact test, without the grid. */
   isInside(x: number, y: number): boolean;
 }
 
 function createPolygonTest(points: readonly XySelectionPoint[], rowCount: number): PolygonTest {
   // Building the grid only pays off for more rows than a small plot has.
-  const grid = rowCount < 4096 ? null : createPolygonGrid(points, resolvePolygonGridSize(rowCount));
-  return { grid, isInside: (grid && createOutlineTest(points, true)) ?? ((x, y) => isPointInPolygon({ x, y }, points)) };
+  const grid = rowCount < 4096 ? null : createPolygonGrid(points, resolvePolygonGridSize(rowCount), undefined, NARROW_REACH);
+  const outline = grid && createPolygonOutline(points, true);
+  return { grid, isInside: outline ? createOutlineTest(outline) : (x, y) => isPointInPolygon({ x, y }, points), outline };
 }
 
 export interface RowShape {
@@ -152,11 +163,13 @@ export function createRowTest(
   y: XyColumns['x'],
   shape: RowShape,
   checkOrder = true,
+  /** How many rows are tested. */
+  testCount = columns.x.length,
 ): RowTest {
   const { activeMask, x } = columns;
   const xRange = normalizeRange(shape.x);
   const yRange = normalizeRange(shape.y);
-  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
+  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, testCount);
   const isInside = (xValue: number, yValue: number) => {
     if (polygon === undefined) return true;
     const cell = polygon.grid === null ? POLYGON_CELL_EDGE : classifyPolygonCell(polygon.grid, xValue, yValue);
@@ -229,22 +242,16 @@ export function createRowSearch(
       start: startIndex,
     };
   }
-  const yRange = limitRange(shape.y);
-  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
-  const search = createShapeTest(
+  const search = createShapeSearch(
     { ...limitRange(shape.x), read: createBlockReader(x) },
-    { ...yRange, read: createBlockReader(y) },
-    polygon && {
-      grid: polygon.grid,
-      // The exact test accepts points right next to the outline.
-      isInside: (xValue, yValue) => yValue >= yRange.min && yValue <= yRange.max && polygon.isInside(xValue, yValue),
-    },
+    { ...limitRange(shape.y), read: createBlockReader(y) },
+    shape.points && createPolygonTest(shape.points, x.length),
   );
   return {
     end: order === undefined ? endIndex : x.length,
     getCandidateCount: () => search.candidateCount,
     rows,
-    run: (from, to) => runBlocks(search.test, from, to, rows),
+    run: (from, to) => search.run(from, to, rows),
     start: order === undefined ? Math.floor(startIndex / BLOCK_ROWS) * BLOCK_ROWS : 0,
   };
 }
@@ -265,10 +272,45 @@ function collectRows(
   return { candidateCount: search.getCandidateCount(), sourceIndices: rowsToSourceIndices(search.rows, columns) };
 }
 
-/** Sorted source indices of the rows that are also active. */
+/** The rows of a shape whose formulas have a value. The columns of formulas also have numbers for the rows that a filter hides. */
+export const limitToValues = (rows: RowMask, columns: Pick<XyColumns, 'x' | 'y'>, yKey: string): RowMask =>
+  limitRows(rows, getValueRows(columns, [columns.x, columns.y[yKey]]));
+
+/** The rows that are also active. They stay a mask when they are their own source. */
+export function* findVisibleRows(
+  rows: RowMask, columns: Pick<SelectionColumns, 'activeMask' | 'sourceIndex' | 'x'>,
+): RowWork<Rows> {
+  if (!hasOwnSource(columns)) return rowsToSourceIndices(rows, columns);
+  const { activeMask, x: { length } } = columns;
+  const isFiltered = activeMask !== undefined && !isKnownFullRowMask(activeMask, length);
+  const runner = length < MIN_KERNEL_ROWS || (isFiltered && activeMask.length < rows.length)
+    ? null
+    : createRowRunner({ args: [rows, ...isFiltered ? [activeMask] : []].map((mask) => ({ mask, op: 'mask' })), op: 'and' });
+  if (runner === null) return new RowList(isFiltered ? combineRowMasks(rows, activeMask, 'intersect') : rows, length);
+  const visible = isFiltered ? new Uint32Array(rows.length) : undefined;
+  let count = 0;
+  for (let row = 0; row < length; row += ROWS_AT_ONCE) {
+    count += runner.run(row, Math.min(length, row + ROWS_AT_ONCE), visible).markedCount;
+    yield;
+  }
+  return new RowList(visible ?? rows, length, count);
+}
+
+/** The rows of both. */
+export function mergeRows(left: Rows | undefined, right: Rows): Rows {
+  if (left instanceof RowList && right instanceof RowList) {
+    const [longer, shorter] = left.mask.length < right.mask.length ? [right, left] : [left, right];
+    return new RowList(combineRowMasks(longer.mask, shorter.mask, 'union'), Math.max(left.rowCount, right.rowCount));
+  }
+  if (right instanceof RowList && getRowsCount(left) === 0) return right;
+  return mergeXySelectionSourceIndices(listRows(left ?? new Uint32Array(0)), listRows(right));
+}
+
+/** Sorted source indices of the rows that are also active, or the ones in the order of the rows. */
 export function rowsToSourceIndices(
   rows: RowMask,
   { activeMask, sourceIndex }: Pick<SelectionColumns, 'activeMask' | 'sourceIndex'>,
+  needsOrder = true,
 ): Uint32Array {
   const indices = rowMaskToIndices(
     activeMask === undefined ? rows : combineRowMasks(rows, activeMask, 'intersect'),
@@ -281,7 +323,7 @@ export function rowsToSourceIndices(
     if (index > 0 && source < indices[index - 1]!) isSorted = false;
     indices[index] = source;
   }
-  return isSorted ? indices : indices.sort();
+  return isSorted || !needsOrder ? indices : indices.sort();
 }
 
 function isWithin(value: number, range: { readonly max: number; readonly min: number }): boolean {
@@ -605,18 +647,9 @@ export function ensureSortedUniqueSelectionSourceIndices(
     return sourceIndices;
   }
 
-  const normalizedValues = Array.from(sourceIndices, (value, index) =>
-    normalizeSourceIndex(value, index),
-  );
-  normalizedValues.sort((left, right) => left - right);
-
-  const uniqueValues: number[] = [];
-
-  for (const value of normalizedValues) {
-    if (uniqueValues[uniqueValues.length - 1] !== value) {
-      uniqueValues.push(value);
-    }
-  }
-
-  return Uint32Array.from(uniqueValues);
+  const sorted = sourceIndices instanceof Uint32Array ? sourceIndices.slice() : Uint32Array.from(sourceIndices, normalizeSourceIndex);
+  if (!isSorted) sorted.sort();
+  let count = 1;
+  for (const value of sorted) if (value !== sorted[count - 1]) sorted[count++] = value;
+  return sorted.slice(0, count);
 }

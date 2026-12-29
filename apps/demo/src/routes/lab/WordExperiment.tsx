@@ -4,8 +4,9 @@ import { useSearchParams } from 'react-router-dom';
 
 import { Button } from '../../components/ui/button.tsx';
 import { createLazyIndexedArray } from '../../data/identity.ts';
-import { createFlock, FLIGHTS, type Flight, type Pointer } from '../../data/lab/flock.ts';
-import { placeLetters, type Places } from '../../data/lab/letters.ts';
+import { brakeTurn, FLIGHTS, type Flight, type Flock, flyMaker, isResting, launchMaker, type Pointer, pointMaker, startTurn } from '../../data/lab/flock.ts';
+import { letterMaker, type Places } from '../../data/lab/letters.ts';
+import { deriveRows, loadRows } from '../../data/loadRows.ts';
 import { isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
@@ -20,7 +21,7 @@ import { Stage } from './Stage.tsx';
 import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
 
-const COUNTS = { large: 1_000_000, medium: 300_000, small: 100_000 } as const;
+const COUNTS = { huge: 3_000_000, large: 1_000_000, medium: 300_000, small: 100_000 } as const;
 type Count = keyof typeof COUNTS;
 const FLIGHT_NAMES = { burst: 'burst', rain: 'fall like rain', swirl: 'swirl' } as const satisfies Record<Flight, LabText>;
 const MAX_LENGTH = 40;
@@ -34,18 +35,8 @@ const GRADIENTS = {
   light: [[214, 24, 84], [222, 96, 6], [176, 130, 0], [4, 140, 92], [16, 96, 216], [112, 56, 214]],
 } as const satisfies Record<ThemeMode, readonly (readonly [number, number, number])[]>;
 
-function createColors(count: number, themeMode: ThemeMode): Uint32Array {
-  const stops = GRADIENTS[themeMode];
-  return Uint32Array.from({ length: count }, (_, point) => {
-    const place = point / count * (stops.length - 1);
-    const [from, to] = [stops[Math.floor(place)]!, stops[Math.min(stops.length - 1, Math.floor(place) + 1)]!];
-    const [red, green, blue] = from.map((channel, index) => Math.round(channel + (to[index]! - channel) * (place % 1)));
-    return ((red! << 24) | (green! << 16) | (blue! << 8) | 215) >>> 0;
-  });
-}
-
 /** Small enough to see single points in the letters, and large enough to fill them. */
-const getPointScale = (count: number) => (isSmallDevice() ? 0.55 : 1) * (count > 500_000 ? 0.2 : count > 200_000 ? 0.27 : 0.42);
+const getPointScale = (count: number) => (isSmallDevice() ? 0.55 : 1) * (count > 2_000_000 ? 0.12 : count > 500_000 ? 0.2 : count > 200_000 ? 0.27 : 0.42);
 
 function withWord(params: URLSearchParams, word: string | null): URLSearchParams {
   const after = new URLSearchParams(params);
@@ -95,7 +86,7 @@ export function WordExperiment() {
   }
   const word = typed ?? t('Hello!');
   const [isSmall] = useState(isSmallDevice);
-  const [size, setSize] = useLabParam<Count>('points', isSmall ? ['small', 'medium'] : ['small', 'medium', 'large'], isSmall ? 'small' : 'medium');
+  const [size, setSize] = useLabParam<Count>('points', isSmall ? ['small', 'medium'] : ['small', 'large', 'huge'], isSmall ? 'small' : 'large');
   const count = COUNTS[size];
   const [flight, setFlight] = useLabParam('flight', FLIGHTS);
   const [caption, setCaption] = useState<string | null>(null);
@@ -103,63 +94,87 @@ export function WordExperiment() {
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, signal }: LabTools): Promise<Writing> => {
     const { fontFamily } = getComputedStyle(host);
-    const own = { color: createColors(count, themeMode), colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String) };
+    const { color, pace } = await loadRows(pointMaker, { count, stops: GRADIENTS[themeMode] }, signal);
+    const own = { color, colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String) };
     const nowhere = new Float32Array(count).fill(99);
     const sky = await createSky(host, {
       canvasLabel: '', columns: { ...own, x: nowhere, y: { y: nowhere } }, fail, meter, overviewMode: 'points', pointSizeScale: getPointScale(count), radius: 1,
       // It takes new places for every point in every picture sooner than WebGPU.
       renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(themeMode),
     });
-    let flock: ReturnType<typeof createFlock> | null = null;
+    let flock: Flock | null = null;
+    // The chart keeps the columns it draws, so every step writes into the other ones.
+    let spare: Flock | undefined;
+    let target: { readonly flight: Flight | null; readonly isNew: boolean; readonly places: Places } | null = null;
     let pointer: Pointer | null = null;
+    let turn = 0;
     let [frame, last, late] = [0, 0, 0];
+    let [hasNewPlaces, isBusy, isMoving] = [false, false, false];
     let current = '';
+    let turns = 0;
     // A slow graphics card skips steps, and never has more to do than one picture.
     let drawing: number | null = null;
     sky.plot.on('metrics', ({ phase }) => { if (phase === 'render') drawing = null; });
     const draw = () => {
       const now = performance.now();
-      if (drawing !== null && now - drawing < MAX_DRAW_MS) return false;
+      if (drawing !== null && now - drawing < MAX_DRAW_MS) return;
       drawing = now;
-      const { x, y } = flock!.getPlaces();
+      hasNewPlaces = false;
+      const { x, y } = flock!;
       sky.plot.update({ columns: { ...own, x, y: { y } } });
-      return true;
+    };
+    const moveTo = (next: Flock) => { [flock, spare] = [next, flock ?? undefined]; };
+    /** The workers move all points while the page draws the last step. */
+    const fly = async (steps: number) => {
+      const { flight, isNew, places: to } = target!;
+      if (isNew) {
+        target = { flight, isNew: false, places: to };
+        turn = startTurn(flight);
+        if (flight !== 'swirl') moveTo(await deriveRows(launchMaker, { flight, from: flock, seed: Math.floor(performance.now()), to }, signal, spare));
+      }
+      moveTo(await deriveRows(flyMaker, { from: flock!, pace, pointer, steps, to, turn }, signal, spare));
+      turn = brakeTurn(turn, steps);
+      hasNewPlaces = true;
+      isMoving = target!.isNew || !isResting(flock!);
     };
     const step = (now: number) => {
       late = Math.min(3, late + (now - last) * 60 / 1000);
       last = now;
-      let isMoving = true;
-      for (; late >= 1; late -= 1) isMoving = flock!.step(pointer);
-      const isDrawn = draw();
+      if (hasNewPlaces) draw();
+      if (isMoving && !isBusy && late >= 1) {
+        const steps = Math.floor(late);
+        late -= steps;
+        isBusy = true;
+        fly(steps).catch(fail).finally(() => { isBusy = false; });
+      }
       // The last step has to arrive.
-      frame = isMoving || !isDrawn ? requestAnimationFrame(step) : 0;
+      frame = isBusy || isMoving || hasNewPlaces ? requestAnimationFrame(step) : 0;
     };
     const wake = () => {
-      if (frame !== 0 || flock === null) return;
+      if (target === null) return;
+      isMoving = true;
+      if (frame !== 0) return;
       last = performance.now();
       late = 1;
       frame = requestAnimationFrame(step);
     };
-    const layOut = (text: string): Places | null => {
+    const placeWord = async (text: string, next: Flight) => {
       const { span } = sky.home();
       const aspect = Math.max(0.2, host.parentElement!.parentElement!.clientWidth / Math.max(1, host.parentElement!.parentElement!.clientHeight));
-      const [width, height] = [span * aspect * 0.86, span * 0.5];
-      return placeLetters(drawWord(text, fontFamily, width / height), count, { height, width });
+      const size = { height: span * 0.5, width: span * aspect * 0.86 };
+      const ink = drawWord(text, fontFamily, size.width / size.height);
+      if (ink.cells.length === 0) return;
+      const own = turns += 1;
+      const places = await deriveRows(letterMaker, { count, ink, size }, signal);
+      // Someone wrote something else in the meantime, or the window changed.
+      if (own !== turns) return;
+      const isFirst = target === null;
+      target = { flight: prefersReducedMotion() ? null : isFirst && next === 'swirl' ? 'burst' : next, isNew: true, places };
+      wake();
     };
     const write = (text: string, next: Flight) => {
       current = text;
-      const places = layOut(text);
-      if (places === null) return;
-      if (flock === null) {
-        flock = createFlock(places);
-        if (!prefersReducedMotion()) flock.send(places, next === 'swirl' ? 'burst' : next);
-      } else flock.send(places, next);
-      if (!prefersReducedMotion()) {
-        wake();
-        return;
-      }
-      flock.land();
-      draw();
+      placeWord(text, next).catch(fail);
     };
     let [width, height] = [host.clientWidth, host.clientHeight];
     const resizing = new ResizeObserver(() => {

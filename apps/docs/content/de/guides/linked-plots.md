@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: a1bea7b178a7
+source: bed581542a4c
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -22,10 +22,12 @@ selbst setzt:
 `connect` liefert ein Objekt mit `dispose()`, das die Verbindung löst. Entfernst du ein Diagramm, löst
 sie sich ebenfalls. Beides nimmt auch seine Auswahl weg.
 
+Ohne `rowCount` übernimmt die Verknüpfung die Zahl der Zeilen von ihren Diagrammen und wächst mit
+[Live-Diagrammen](/guides/streaming/#live-diagramme-verknüpfen).
+
 `connect` wirft einen Fehler bei Diagrammen ohne Datenansicht, mit einer anderen Zahl von Zeilen, mit
-einer Spalte `sourceIndex`, die Zeilen umsortiert, bei Live-Diagrammen und bei Balken, die schon gezählt
-sind. Auch wenn die Prüfung `validateWith` einer Datenansicht die Zeilen ablehnt, wirft es einen Fehler
-und ändert nichts.
+einer Spalte `sourceIndex`, die Zeilen umsortiert, und bei Balken, die schon gezählt sind. Auch wenn die Prüfung `validateWith` einer Datenansicht die Zeilen ablehnt, wirft es einen Fehler
+und ändert nichts. Ohne `rowCount` darf die Zahl der Zeilen abweichen, solange ein verknüpftes Live-Diagramm noch lädt.
 
 ## Wie sich eine Auswahl kombiniert
 
@@ -49,7 +51,8 @@ Die Teildiagramme eines Histogramms teilen sich seine Auswahl. Nimm ein Histogra
 sich gegenseitig filtern sollen.
 
 `getCount()` und `getRowMask()` ohne ID kombinieren jede Auswahl. Mit einer ID antworten sie für dieses
-Diagramm. `getSelection(id)` liefert die Zeilen einer Auswahl.
+Diagramm. `getSelection(id)` liefert die Zeilen einer Auswahl. Willst du nur wissen, ob es eine gibt, spart
+`hasSelection(id)` diese Liste.
 
 ## Aus deiner App auswählen
 
@@ -74,15 +77,20 @@ Zeilen sind Zeilennummern oder `{ mask }` mit einem Bit pro Zeile. Pack eine Mas
 würden ihre Zahlen als Zeilennummern gelten. `createRowMask` und `rowMaskToIndices` wandeln zwischen
 beiden um.
 
+Bei Millionen ausgewählten Zeilen ist eine Maske viel schneller als eine Liste.
+`getSelectedRowMask(event, rowCount)` liest sie aus `selectionchange`, und
+`plot.update(selectRowMask(mask, rowCount))` markiert ihre Zeilen in einem Diagramm ohne Verknüpfung.
+
 ## Vorschau beim Ziehen
 
 Verknüpfte Diagramme folgen einer Geste, während sie läuft. Histogramme zählen Bereiche auf einer
 Spalte, also auf einer parallelen Achse oder in einem Histogramm, aus vorbereiteten Tabellen. Jeder
-Schritt kostet so bei jeder Größe deutlich weniger als eine Millisekunde. Diagramme, die einzelne Zeilen
-zeichnen, folgen bis `previewRowLimit` Zeilen, standardmäßig 10.000.000, und ändern sich darüber erst am
-Ende der Geste. Bei vielen Zeilen können sie der Geste ein paar Bilder hinterher sein, und Diagramme
-außerhalb des Bildschirms folgen später. Dieselbe Grenze gilt für Histogramme mit mehr als 64 Farben, oder mit so vielen Balken,
-dass eine Tabelle mehr als 8 Millionen Felder bräuchte.
+Schritt kostet so bei jeder Größe deutlich weniger als eine Millisekunde. Auch Diagramme, die einzelne
+Zeilen zeichnen, folgen bei jeder Größe. Bei vielen Zeilen können sie der Geste ein paar Bilder hinterher
+sein, und Diagramme außerhalb des Bildschirms folgen später. Sollen sie sich erst am Ende einer Geste
+ändern, setz `previewRowLimit` auf die Zahl der Zeilen, ab der das gelten soll. Die Grenze gilt auch für
+Histogramme mit mehr als 64 Farben, oder mit so vielen Balken, dass eine Tabelle mehr als 8 Millionen Felder
+bräuchte.
 
 Eine Geste bereitet die Tabellen mit ihrem Beginn vor, bei parallelen Koordinaten mit der ersten
 Bewegung. Soll es früher geschehen, ruf `link.prepare(id)` auf, zum Beispiel wenn ein Diagramm ins Bild
@@ -131,7 +139,7 @@ Diagramme.
 Gemessene Zeiten stehen in den
 [Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md). Die
 [Live-Demo](https://m-charts.matthiaslettl.com/explorer) verknüpft diese Diagramme für eine Million
-Zeilen.
+Zeilen, und für bis zu 100 Millionen, wenn dein Rechner das hergibt. Der Knopf „Durchspielen“ bewegt einen Filter mit jedem Bild.
 
 Die Arten, eine Auswahl zu kombinieren (crossfilter, intersect, union und single), und die im Voraus
 vorbereiteten Zählungen für die sofortige Vorschau folgen Ideen aus

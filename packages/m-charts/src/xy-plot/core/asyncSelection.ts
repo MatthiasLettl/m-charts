@@ -1,4 +1,4 @@
-import { rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { runInSlices } from '../../client-data-view/core/slices.js';
 import { createPolygonGrid, type PolygonGrid } from './polygonGrid.js';
 import { createRowSearch, createRowTest, type RowShape, type SelectionColumns } from './selection.js';
@@ -36,9 +36,11 @@ export interface GpuSelectionRequest {
   readonly yKey: string;
 }
 
-/** @internal One bit per row. `uncertain` rows are too close to the outline for 32-bit floats. */
+/** @internal */
 export interface GpuSelectionResult {
-  readonly inside: Uint32Array;
+  /** One bit per row. */
+  readonly inside: RowMask;
+  /** The rows that are too close to the outline for 32-bit floats. */
   readonly uncertain: Uint32Array;
 }
 
@@ -76,9 +78,8 @@ export async function selectRows(
     const result = await selectOnGpu!(request);
     if (!isCurrent()) return null;
     if (result !== null) {
-      const test = createRowTest({ x: columns.x, xOrder: columns.xOrder }, y, shape, false);
-      const rows = result.inside;
-      const uncertain = rowMaskToIndices(result.uncertain);
+      const { inside: rows, uncertain } = result;
+      const test = createRowTest({ x: columns.x, xOrder: columns.xOrder }, y, shape, false, uncertain.length);
       const finished = await runInSlices(0, uncertain.length, SLICE_MS, isCurrent, (from, to) => {
         for (let index = from; index < to; index += 1) {
           const row = uncertain[index]!;
@@ -92,7 +93,7 @@ export async function selectRows(
 
   // Looking for a sorted X column would block the page like the search itself.
   const { end, rows, run, start } = createRowSearch(columns, y, shape, false);
-  return await runInSlices(start, end, SLICE_MS, isCurrent, run) ? { backend: 'cpu', rows } : null;
+  return await runInSlices(start, end, SLICE_MS, isCurrent, run, [columns.x, y]) ? { backend: 'cpu', rows } : null;
 }
 
 function createGpuRequest(

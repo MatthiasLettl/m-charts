@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 
 import {
-  buildFastScatterBubbleAggregation,
-  buildFastScatterHeatmapAggregation,
   createFastScatterSelectionState,
   isFastScatterPointInPolygon,
   materializeFastScatterSelectedIds,
@@ -16,8 +14,6 @@ import {
 } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 import {
   mergeFastScatterSelectionSourceIndices,
-  selectFastScatterBubbleAggregateSourceIndices,
-  selectFastScatterHeatmapCellSourceIndices,
 } from '../../packages/m-charts/src/m-scatter/core/selection.ts';
 import {
   isPointInPolygon,
@@ -294,109 +290,9 @@ assert.deepEqual(
   [1, 2],
 );
 
-const aggregateColumns: FastScatterPointColumns = {
-  ids: ['agg-0', 'agg-1', 'agg-2', 'agg-3'],
-  x: new Float64Array([10, 10, 75, 80]),
-  y: {
-    a: new Float64Array([4, 4, 8, 2]),
-  },
-};
-const aggregateBubble = buildFastScatterBubbleAggregation(aggregateColumns, {
-  mode: 'bubble',
-  subplots: [
-    {
-      plotHeightPx: 100,
-      plotId: 'a',
-      plotWidthPx: 100,
-      yKey: 'a',
-      yRange: { min: 0, max: 10 },
-    },
-  ],
-  xRange: { min: 0, max: 100 },
-});
-const aggregateHeatmap = buildFastScatterHeatmapAggregation(aggregateColumns, {
-  heatBinPx: 50,
-  mode: 'heatmap',
-  subplots: [
-    {
-      plotHeightPx: 100,
-      plotId: 'a',
-      plotWidthPx: 100,
-      yKey: 'a',
-      yRange: { min: 0, max: 10 },
-    },
-  ],
-  xRange: { min: 0, max: 100 },
-});
-const bubbleSelection = selectFastScatterBubbleAggregateSourceIndices(
-  aggregateColumns,
-  aggregateBubble.subplots[0]!,
-  0,
-);
-
-assert.deepEqual(Array.from(bubbleSelection.sourceIndices), [0, 1]);
-assert.equal(bubbleSelection.selectedCount, 2);
-assert.deepEqual(bubbleSelection.sampleIds, ['agg-0', 'agg-1']);
-assert.equal(
-  serializeFastScatterSelectedIdsForExport(
-    aggregateColumns,
-    bubbleSelection.sourceIndices,
-  ),
-  'agg-0\nagg-1\n',
-);
-
-const appendedBubbleSelection = selectFastScatterBubbleAggregateSourceIndices(
-  aggregateColumns,
-  aggregateBubble.subplots[0]!,
-  0,
-  {
-    currentSourceIndices: new Uint32Array([3]),
-    selectionKind: 'append',
-  },
-);
-
-assert.deepEqual(Array.from(appendedBubbleSelection.sourceIndices), [0, 1, 3]);
 assert.deepEqual(
-  Array.from(
-    mergeFastScatterSelectionSourceIndices(
-      new Uint32Array([3]),
-      bubbleSelection.sourceIndices,
-    ),
-  ),
+  Array.from(mergeFastScatterSelectionSourceIndices(new Uint32Array([3]), new Uint32Array([0, 1]))),
   [0, 1, 3],
-);
-
-const heatmapSelection = selectFastScatterHeatmapCellSourceIndices(
-  aggregateColumns,
-  aggregateHeatmap.subplots[0]!,
-  0,
-  {
-    currentSourceIndices: new Uint32Array([2]),
-    selectionKind: 'append',
-  },
-);
-
-assert.deepEqual(Array.from(heatmapSelection.sourceIndices), [0, 1, 2]);
-assert.equal(heatmapSelection.selectedCount, 3);
-
-const preservedEmptyHeatmapSelection = selectFastScatterHeatmapCellSourceIndices(
-  aggregateColumns,
-  aggregateHeatmap.subplots[0]!,
-  2,
-  {
-    currentSourceIndices: new Uint32Array([2]),
-    selectionKind: 'replace',
-  },
-);
-
-assert.equal(preservedEmptyHeatmapSelection.empty, true);
-assert.deepEqual(Array.from(preservedEmptyHeatmapSelection.sourceIndices), [2]);
-assert.equal(
-  serializeFastScatterSelectedIdsForExport(
-    aggregateColumns,
-    preservedEmptyHeatmapSelection.sourceIndices,
-  ),
-  'agg-2\n',
 );
 
 assert.throws(

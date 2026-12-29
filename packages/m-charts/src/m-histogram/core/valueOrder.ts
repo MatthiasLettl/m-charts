@@ -1,389 +1,179 @@
-import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
-import type { ColumnExtent, NumberColumn } from './rowPasses.js';
+import { countBits, getRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
+import { ROWS_PER_STEP, runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
+import { collectCells, hasRow, type BinCounts, type CountedRows, type NumberColumn } from './binCounts.js';
+import { classifyValue, createBinCells, type BinCells, type BinGrid } from './binGrid.js';
+import type { CountMeans } from './binRows.js';
 
-const STEP_ROWS = 8192;
-const CELL_COUNT = 1 << 16;
-const BUCKET_ROWS = 2048;
-/** More buckets than this slow down the pass that fills them. */
-const MAX_BUCKETS = 8192;
-/** A larger bucket is split again instead of being sorted at once. */
-const MAX_SORT_ROWS = 1 << 16;
-/** Values that still share a cell after this many splits are compared one by one. */
-const MAX_DEPTH = 8;
-const DIGIT_BITS = 11;
-const DIGIT_COUNT = 1 << DIGIT_BITS;
-const MAX_MOVES_PER_ROW = 8;
+/** Fewer rows are counted at once. */
+const MIN_ROWS = 1 << 17;
+/** Four bytes for each of more rows would be too much memory. */
+const MAX_ROWS = 1 << 25;
+/** With more of its rows, a selection is counted together with all rows. */
+const MAX_MARKED_SHARE = 1 / 16;
 
-/**
- * Rows from `starts[bucket]` to `starts[bucket + 1]` have smaller values than the
- * rows of the next bucket. A bucket is done when its rows are in order.
- */
-interface Split {
-  readonly bucketByCell: Uint16Array;
-  readonly children: Map<number, Split>;
-  readonly depth: number;
-  readonly done: Uint8Array;
-  readonly max: number;
-  readonly min: number;
-  /** Cells per unit. 0 for cells that get wider with the distance from the smallest value. */
-  readonly scale: number;
-  readonly starts: Uint32Array;
+/** The places of the visible rows in the order. */
+interface VisiblePlaces {
+  readonly bits: Uint32Array;
+  readonly mask: RowMask;
+  /** Visible rows before each word. */
+  readonly ranks: Uint32Array;
 }
 
-const exponent = new Float64Array(1);
-const exponentWords = new Uint32Array(exponent.buffer);
-const stepValues = new Float64Array(STEP_ROWS);
-const stepCells = new Int32Array(STEP_ROWS);
-
 /**
- * The rows of a column by value, and equal values by row. Two passes put the
- * rows into thousands of small buckets, which already gives the position of
- * each value to within a bucket. A bucket is sorted when an edge falls into it.
+ * The rows of a column by value, and by row for the same value. They tell the counts of any bins with a few searches. Sorting them takes longer
+ * than a count, so that only happens when more counts follow, and in the pauses between frames.
  */
 export class ValueOrder {
-  /** Rows with a finite number. */
-  readonly length: number;
-  /** Null for a column that ascends from row to row. */
+  /** The visible rows of the last count that looked at each row. */
+  private expected: RowMask | null | undefined;
+  private isReplaced = false;
+  private isSorting = false;
   private rows: Uint32Array | null = null;
-  private root: Split | null = null;
-  private readonly partitionWork: RowWork<void>;
-  private readonly sortWork: RowWork<void>;
-  isSorted: boolean;
-  private readonly listeners = new Set<(start: number, end: number) => void>();
+  private visible: VisiblePlaces | null = null;
 
-  /** The extent covers all finite numbers. */
-  constructor(private readonly values: NumberColumn, private readonly extent: ColumnExtent) {
-    this.length = values.length - extent.invalidCount;
-    this.partitionWork = this.createPartition();
-    this.sortWork = this.createSort();
-    this.isSorted = this.isAscending;
+  constructor(private readonly values: NumberColumn, private readonly means: CountMeans) {}
+
+  /** The column has more rows from now on. */
+  stop(): void {
+    this.isReplaced = true;
   }
 
-  get isAscending(): boolean {
-    return this.extent.isAscending && this.extent.invalidCount === 0;
+  /** Whether `list` has nothing to sort. */
+  get isKnown(): boolean {
+    return this.rows !== null;
   }
 
-  /** Whether positions can be looked up without a pass over all rows. */
-  get isReady(): boolean {
-    return this.isAscending || this.root !== null;
-  }
-
-  finish(): void {
-    runNow(this.partitionWork);
-  }
-
-  /** Makes lookups fast. They would otherwise do this themselves. */
-  *partition(): RowWork<void> {
-    while (!this.partitionWork.next().done) yield;
-  }
-
-  /** Sorts some of the buckets that no lookup has needed yet. */
-  sortSome(): void {
-    this.isSorted = this.sortWork.next().done === true;
-  }
-
-  /** Reports positions whose rows have changed places. */
-  onSort(listener: (start: number, end: number) => void): void {
-    this.listeners.add(listener);
-  }
-
-  offSort(listener: (start: number, end: number) => void): void {
-    this.listeners.delete(listener);
-  }
-
-  /** Rows by position. Null when each row is at its own position. */
-  getRows(): Uint32Array | null {
-    return this.rows;
-  }
-
-  /** Number of rows with a smaller value, or with the same one as well. */
-  find(value: number, includesEqual = false): number {
-    this.finish();
-    let start = 0;
-    let end = this.length;
-    for (let split = this.root; split !== null;) {
-      if (value < split.min) return split.starts[0]!;
-      if (value > split.max) return split.starts[split.starts.length - 1]!;
-      const bucket = split.bucketByCell[getCell(split, value)]!;
-      if (split.done[bucket] === 0 && !split.children.has(bucket)) runNow(this.open(split, bucket));
-      start = split.starts[bucket]!;
-      end = split.starts[bucket + 1]!;
-      split = split.children.get(bucket) ?? null;
+  /** Something had to look at each row. When that happens again for the same rows, the next times will not have to. */
+  expect(mask: RowMask | null): void {
+    const { means, values } = this;
+    if (this.isSorting || this.knows(mask) || values.length < MIN_ROWS || values.length > MAX_ROWS || hasThreads([values])) return;
+    if (this.expected !== mask) {
+      this.expected = mask;
+      return;
     }
-    const { rows, values } = this;
-    while (start < end) {
-      const middle = (start + end) >>> 1;
-      const other = values[rows === null ? middle : rows[middle]!]!;
-      if (other < value || (includesEqual && other === value)) start = middle + 1;
-      else end = middle;
-    }
-    return start;
+    this.isSorting = true;
+    const isNeeded = () => !this.isReplaced && !means.isDisposed;
+    // Without enough memory, there is no second try.
+    runInSlices(this.prepare(mask), isNeeded, true).then(() => { this.isSorting = false; }, () => undefined);
   }
 
-  /** Puts the rows between two positions in order. Returns whether rows have changed places. */
-  sort(start: number, end: number): boolean {
-    this.finish();
-    let hasChanged = false;
-    for (let position = start; position < end && !this.isAscending;) {
-      const { bucket, split } = this.findBucket(position);
-      if (split.done[bucket] === 1) {
-        position = split.starts[bucket + 1]!;
+  /** Whether the counts of these rows need no look at each of them. */
+  canCount({ colors, marks, mask }: CountedRows): boolean {
+    return !colors?.classes && this.knows(mask) && (marks === null || getRowMaskCount(marks) <= this.values.length * MAX_MARKED_SHARE);
+  }
+
+  /** Null when it needs a look at each row. */
+  count(grid: BinGrid, rows: CountedRows): BinCounts | null {
+    if (!this.canCount(rows)) return null;
+    const { marks, mask } = rows;
+    const { values } = this;
+    const cells = createBinCells(grid, values);
+    if (cells === null) return null;
+    const places = this.findCells(cells).map((place) => this.countVisible(place, mask));
+    const counts = Uint32Array.from(cells.bins, (_, cell) => cell === 0 ? 0 : places[cell]! - places[cell - 1]!);
+    const counted = collectCells({ counts, firstRows: new Uint32Array(0), firstValues: new Float64Array(0), marked: new Uint32Array(0) }, cells, grid, 0);
+    if (marks === null) return counted;
+    const marked = new Uint32Array(grid.binCount);
+    for (let word = 0; word < marks.length; word += 1) {
+      for (let bits = marks[word]! & (mask === null ? -1 : mask[word]!); bits !== 0; bits &= bits - 1) {
+        const bin = classifyValue(grid, values[word * 32 + 31 - Math.clz32(bits & -bits)]!);
+        if (bin >= 0) marked[bin]! += 1;
+      }
+    }
+    return { ...counted, marked };
+  }
+
+  /** The visible rows of some bins, one bin after the other. */
+  list(grid: BinGrid, mask: RowMask | null, bins: ReadonlySet<number> | null = null, limit = Infinity): Uint32Array {
+    const rows = this.rows ?? runNow(this.sort());
+    const cells = createBinCells(grid, this.values);
+    if (cells === null) return new Uint32Array(0);
+    const places = this.findCells(cells);
+    const parts = places.slice(1).map((end, index) => rows.subarray(places[index], cells.bins[index + 1]! >= 0 && bins?.has(cells.bins[index + 1]!) !== false ? end : places[index]));
+    const result = new Uint32Array(Math.min(limit, parts.reduce((sum, { length }) => sum + length, 0)));
+    let count = 0;
+    for (const part of parts) {
+      if (mask === null) {
+        const added = part.subarray(0, result.length - count);
+        result.set(added, count);
+        count += added.length;
         continue;
       }
-      runNow(this.open(split, bucket));
-      hasChanged = true;
+      for (let index = 0; index < part.length && count < result.length; index += 1) {
+        const row = part[index]!;
+        // Without a branch, which would be wrong for half of the rows.
+        result[count] = row;
+        count += mask[row >>> 5]! >>> (row & 31) & 1;
+      }
     }
-    return hasChanged;
+    return count === result.length ? result : result.slice(0, count);
   }
 
-  private findBucket(position: number): { readonly bucket: number; readonly split: Split } {
-    for (let split = this.root!;;) {
+  private knows(mask: RowMask | null): boolean {
+    return this.rows !== null && (mask === null || this.visible?.mask === mask);
+  }
+
+  /** The place of the first row of each cell. */
+  private findCells({ starts }: BinCells): number[] {
+    const { values } = this;
+    const rows = this.rows!;
+    return Array.from(starts, (start) => {
       let low = 0;
-      let high = split.starts.length - 1;
-      while (high - low > 1) {
-        const middle = (low + high) >>> 1;
-        if (split.starts[middle]! <= position) low = middle;
+      let high = rows.length;
+      while (low < high) {
+        // The sum of both can have more than 32 bits.
+        const middle = low + ((high - low) >>> 1);
+        if (values[rows[middle]!]! < start) low = middle + 1;
         else high = middle;
       }
-      const child = split.children.get(low);
-      if (child === undefined) return { bucket: low, split };
-      split = child;
-    }
+      return low;
+    });
   }
 
-  private *createSort(): RowWork<void> {
-    yield* this.partition();
-    for (let position = 0; position < this.length && !this.isAscending;) {
-      const { bucket, split } = this.findBucket(position);
-      if (split.done[bucket] === 1) position = split.starts[bucket + 1]!;
-      else yield* this.open(split, bucket);
+  /** Visible rows before a place. */
+  private countVisible(place: number, mask: RowMask | null): number {
+    if (mask === null) return place;
+    const { bits, ranks } = this.visible!;
+    return ranks[place >>> 5]! + countBits(bits[place >>> 5]! & ((1 << (place & 31)) - 1));
+  }
+
+  private *prepare(mask: RowMask | null): RowWork<void> {
+    const rows = yield* this.sort();
+    if (mask === null) return;
+    const bits = new Uint32Array((rows.length >>> 5) + 1);
+    const ranks = new Uint32Array(bits.length);
+    for (let word = 0; word < bits.length; word += 1) {
+      const end = Math.min(rows.length, word * 32 + 32);
+      let shown = 0;
+      for (let place = word * 32; place < end; place += 1) shown |= Number(hasRow(mask, rows[place]!)) << (place & 31);
+      bits[word] = shown;
+      if (word + 1 < bits.length) ranks[word + 1] = ranks[word]! + countBits(shown);
+      if (word % (ROWS_PER_STEP / 32) === 0) yield;
+    }
+    this.visible = { bits, mask, ranks };
+  }
+
+  private *sort(): RowWork<Uint32Array> {
+    const { values } = this;
+    if (this.rows !== null) return this.rows;
+    let rows = new Uint32Array(values.length);
+    let count = 0;
+    for (let start = 0; start < values.length; start += ROWS_PER_STEP) {
+      count = keepNumbers(values, rows, start, Math.min(values.length, start + ROWS_PER_STEP), count);
       yield;
     }
-  }
-
-  private *createPartition(): RowWork<void> {
-    if (this.isAscending) return;
-    const rows = new Uint32Array(this.length);
-    const { max, min } = this.extent;
-    const root = yield* this.split(null, rows, 0, min, max, 0);
-    this.rows = rows;
-    this.root = root;
-  }
-
-  /** Sorts a bucket, or splits it when it is too large for that. */
-  private *open(split: Split, bucket: number): RowWork<void> {
-    const start = split.starts[bucket]!;
-    const end = split.starts[bucket + 1]!;
-    const rows = this.rows!;
-    if (end - start <= MAX_SORT_ROWS || split.depth === MAX_DEPTH) {
-      if (sortRows(this.values, rows, start, end)) this.notify(start, end);
-      split.done[bucket] = 1;
-      return;
-    }
-    let min = Infinity;
-    let max = -Infinity;
-    for (let step = start; step < end; step += STEP_ROWS) {
-      const stepEnd = Math.min(end, step + STEP_ROWS);
-      for (let position = step; position < stepEnd; position += 1) {
-        const value = this.values[rows[position]!]!;
-        if (value < min) min = value;
-        if (value > max) max = value;
-      }
-      yield;
-    }
-    if (min < max) {
-      const sorted = new Uint32Array(end - start);
-      const child = yield* this.split(rows.subarray(start, end), sorted, start, min, max, split.depth + 1);
-      // A lookup may have done the same in the meantime.
-      if (split.done[bucket] === 1) return;
-      if (!split.children.has(bucket)) {
-        rows.set(sorted, start);
-        split.children.set(bucket, child);
-        this.notify(start, end);
-      }
-      return;
-    }
-    split.done[bucket] = 1;
-  }
-
-  /** Writes the rows to `target` by bucket. Without a source, these are all rows with a number. */
-  private *split(
-    source: Uint32Array | null, target: Uint32Array, offset: number, min: number, max: number, depth: number,
-  ): RowWork<Split> {
-    const rowCount = source?.length ?? this.values.length;
-    // Every other split has cells by exponent, for values that crowd at one end.
-    const cells = { min, scale: depth % 2 === 0 ? (CELL_COUNT - 1) / (max - min) : 0 };
-    const counts = new Uint32Array(CELL_COUNT);
-    for (let step = 0; step < rowCount; step += STEP_ROWS) {
-      countCells(this.readCells(source, step, Math.min(rowCount, step + STEP_ROWS), cells), counts);
-      yield;
-    }
-
-    const bucketRows = Math.max(BUCKET_ROWS, Math.ceil(target.length / MAX_BUCKETS));
-    const bucketByCell = new Uint16Array(CELL_COUNT);
-    const starts = [0];
-    let filled = 0;
-    let bucketStart = 0;
-    for (let cell = 0; cell < CELL_COUNT; cell += 1) {
-      const count = counts[cell]!;
-      if (filled > bucketStart && filled - bucketStart + count > bucketRows) {
-        starts.push(filled);
-        bucketStart = filled;
-      }
-      bucketByCell[cell] = starts.length - 1;
-      filled += count;
-    }
-    const next = Uint32Array.from(starts);
-    for (let step = 0; step < rowCount; step += STEP_ROWS) {
-      moveRows(this.readCells(source, step, Math.min(rowCount, step + STEP_ROWS), cells), step, source, target, bucketByCell, next);
-      yield;
-    }
-    starts.push(filled);
-    return {
-      ...cells, bucketByCell, children: new Map(), depth, done: new Uint8Array(starts.length - 1), max,
-      starts: Uint32Array.from(starts, (start) => start + offset),
-    };
-  }
-
-  private readCells(source: Uint32Array | null, start: number, end: number, cells: Pick<Split, 'min' | 'scale'>): number {
-    const count = end - start;
-    if (source === null) stepValues.set(this.values.subarray(start, end));
-    else for (let index = 0; index < count; index += 1) stepValues[index] = this.values[source[start + index]!]!;
-    const { min, scale } = cells;
-    if (scale === 0) {
-      for (let index = 0; index < count; index += 1) {
-        const value = stepValues[index]!;
-        stepCells[index] = value - value === 0 ? getCell(cells, value) : -1;
-      }
-    } else {
-      for (let index = 0; index < count; index += 1) {
-        const value = stepValues[index]!;
-        stepCells[index] = value - value === 0 ? (value - min) * scale : -1;
-      }
-    }
-    return count;
-  }
-
-  private notify(start: number, end: number): void {
-    for (const listener of this.listeners) listener(start, end);
+    if (count < rows.length) rows = rows.slice(0, count);
+    yield* sortRowsInSteps(rows, values);
+    return this.rows ??= rows;
   }
 }
 
-function countCells(count: number, counts: Uint32Array): void {
-  for (let index = 0; index < count; index += 1) {
-    const cell = stepCells[index]!;
-    if (cell >= 0) counts[cell]! += 1;
+function keepNumbers(values: NumberColumn, rows: Uint32Array, start: number, end: number, count: number): number {
+  for (let row = start; row < end; row += 1) {
+    rows[count] = row;
+    if (Number.isFinite(values[row]!)) count += 1;
   }
-}
-
-function moveRows(
-  count: number, firstRow: number, source: Uint32Array | null, target: Uint32Array, bucketByCell: Uint16Array, next: Uint32Array,
-): void {
-  for (let index = 0; index < count; index += 1) {
-    const cell = stepCells[index]!;
-    if (cell < 0) continue;
-    const bucket = bucketByCell[cell]!;
-    const position = next[bucket]!;
-    target[position] = source === null ? firstRow + index : source[firstRow + index]!;
-    next[bucket] = position + 1;
-  }
-}
-
-/** Never falls with a rising value. */
-function getCell({ min, scale }: Pick<Split, 'min' | 'scale'>, value: number): number {
-  if (scale > 0) return ((value - min) * scale) | 0;
-  // The sign, the exponent and four bits of the fraction: 16 cells per power of two.
-  // Adding 0 takes the sign from -0.
-  exponent[0] = value - min + 0;
-  return exponentWords[1]! >>> 16;
-}
-
-let bucketRows = new Uint32Array(0);
-let bucketValues = new Float64Array(0);
-let bucketKeys = new Uint32Array(0);
-let bucketOrder = new Uint32Array(0);
-let sortedRows = new Uint32Array(0);
-let sortedValues = new Float64Array(0);
-const lowStarts = new Uint32Array(DIGIT_COUNT);
-const highStarts = new Uint32Array(DIGIT_COUNT);
-
-/**
- * Two passes of a stable radix sort over 22 bits of the scaled values, then
- * single moves for values that are closer than that. Returns false for rows that
- * already are in order.
- */
-function sortRows(values: NumberColumn, rows: Uint32Array, start: number, end: number): boolean {
-  const count = end - start;
-  if (bucketRows.length < count) {
-    bucketRows = new Uint32Array(count);
-    bucketValues = new Float64Array(count);
-    bucketKeys = new Uint32Array(count);
-    bucketOrder = new Uint32Array(count);
-    sortedRows = new Uint32Array(count);
-    sortedValues = new Float64Array(count);
-  }
-  let min = Infinity;
-  let max = -Infinity;
-  let previous = -Infinity;
-  let isAscending = true;
-  for (let index = 0; index < count; index += 1) {
-    const row = rows[start + index]!;
-    const value = values[row]!;
-    bucketRows[index] = row;
-    bucketValues[index] = value;
-    if (value < min) min = value;
-    if (value > max) max = value;
-    if (isAscending && value < previous) isAscending = false;
-    previous = value;
-  }
-  if (isAscending) return false;
-
-  const scale = (DIGIT_COUNT * DIGIT_COUNT - 1) / (max - min);
-  lowStarts.fill(0);
-  highStarts.fill(0);
-  for (let index = 0; index < count; index += 1) {
-    const key = ((bucketValues[index]! - min) * scale) | 0;
-    bucketKeys[index] = key;
-    lowStarts[key & (DIGIT_COUNT - 1)]! += 1;
-    highStarts[key >>> DIGIT_BITS]! += 1;
-  }
-  toStarts(lowStarts);
-  toStarts(highStarts);
-  for (let index = 0; index < count; index += 1) {
-    const digit = bucketKeys[index]! & (DIGIT_COUNT - 1);
-    bucketOrder[lowStarts[digit]!++] = index;
-  }
-  for (let position = 0; position < count; position += 1) {
-    const index = bucketOrder[position]!;
-    const target = highStarts[bucketKeys[index]! >>> DIGIT_BITS]!++;
-    sortedRows[target] = bucketRows[index]!;
-    sortedValues[target] = bucketValues[index]!;
-  }
-
-  let moves = count * MAX_MOVES_PER_ROW;
-  for (let position = 1; position < count && moves > 0; position += 1) {
-    const value = sortedValues[position]!;
-    if (sortedValues[position - 1]! <= value) continue;
-    const row = sortedRows[position]!;
-    let target = position;
-    for (; target > 0 && sortedValues[target - 1]! > value; target -= 1) {
-      sortedRows[target] = sortedRows[target - 1]!;
-      sortedValues[target] = sortedValues[target - 1]!;
-      moves -= 1;
-    }
-    sortedRows[target] = row;
-    sortedValues[target] = value;
-  }
-  if (moves <= 0) sortedRows.subarray(0, count).sort((left, right) => values[left]! - values[right]! || left - right);
-  rows.set(sortedRows.subarray(0, count), start);
-  return true;
-}
-
-function toStarts(counts: Uint32Array): void {
-  let start = 0;
-  for (let index = 0; index < counts.length; index += 1) {
-    const count = counts[index]!;
-    counts[index] = start;
-    start += count;
-  }
+  return count;
 }

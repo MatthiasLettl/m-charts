@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 
-import { continueHoverGrids, prepareHoverGrid } from '../../packages/m-charts/src/m-scatter/core/hoverGrid.js';
-import { lookupFastScatterNearestPoint } from '../../packages/m-charts/src/m-scatter/core/hoverLookup.js';
+import { continueHoverGrids, findHoverRows, getHoverRows, prepareHoverGrid } from '../../packages/m-charts/src/m-scatter/core/hoverGrid.js';
+import { getHoverBox, lookupFastScatterNearestPoint, prepareScatterHover } from '../../packages/m-charts/src/m-scatter/core/hoverLookup.js';
+import { invalidateScatterXOrder } from '../../packages/m-charts/src/m-scatter/core/xOrder.js';
 import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.js';
 
 const ROWS = 150_000;
@@ -10,7 +11,7 @@ const NEAR = 18;
 
 let seed = 7;
 const random = (): number => {
-  seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+  seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fff_ffff;
   return seed / 2_147_483_648;
 };
 
@@ -104,3 +105,137 @@ assert.equal(getNearest(same, { x: 440, y: 270 }, 10, { x: 2, y: 3 }).found, 0);
 const none = createColumns({ x: createValues(ROWS).x, y: new Float32Array(ROWS).fill(Number.NaN) });
 await prepareHoverGrid(none, none.y.y!, 'y');
 assert.equal(getNearest(none, { x: 440, y: 270 }, 10, { x: 0, y: 0 }).found, null);
+
+// Before there is a grid, the closest rows are found in steps. A search through all rows finds the same one.
+const MANY = 2 ** 23 + 1_000;
+const many = createValues(MANY);
+const coarse = {
+  x: Uint16Array.from(many.x, (value) => 100 + value * 40), y: Uint8Array.from(many.y, (value) => 100 + value * 40),
+};
+const few = { x: Uint8Array.from(many.x, () => random() * 3), y: Int8Array.from(many.y, () => random() * 3 - 1) };
+const third = new Uint32Array(Math.ceil(MANY / 32)).fill(0x92492492);
+const cases: [name: string, columns: FastScatterPointColumns, size: number][] = [
+  ['many', createColumns(many), 1],
+  ['many filtered', createColumns(many, third), 1],
+  ['coarse', { ids: [], x: coarse.x, y: { y: coarse.y } }, 40],
+  ['coarse with source rows', { ids: [], sourceIndex: Uint32Array.from(coarse.x, (_, row) => MANY - row), x: coarse.x, y: { y: coarse.y } }, 40],
+  ['few places', { ids: [], x: few.x, y: { y: few.y } }, 1],
+  ['few places filtered', { activeMask: third, ids: [], x: few.x, y: { y: few.y } }, 1],
+  ['sorted', createColumns({ x: many.x.slice().sort(), y: many.y }, third), 1],
+  ['plain numbers', { ids: [], x: Array.from(many.x.subarray(0, ROWS)), y: { y: Array.from(many.y.subarray(0, ROWS)) } }, 1],
+];
+for (const [name, large, size] of cases) {
+  let hits = 0;
+  for (const share of [40, 4, 1, 0.01]) {
+    for (let index = 0; index < 3; index += 1) {
+      const span = share * size;
+      const row = Math.floor(random() * large.x.length);
+      const middle = Number.isFinite(large.y.y![row]!) ? row : 1;
+      const viewport = {
+        x: { max: large.x[middle]! + span / 2, min: large.x[middle]! - span / 2 },
+        yByPlot: { p: { max: large.y.y![middle]! + span / 2, min: large.y.y![middle]! - span / 2 } },
+      };
+      const pointer = { maxDistanceCssPx: NEAR, pointerCssX: 440 + (index - 1) * 5.3, pointerCssY: 270 + index * 3.1 };
+      const box = getHoverBox(PLOT, viewport.x, viewport.yByPlot.p, pointer);
+      const look = (options: Partial<Parameters<typeof lookupFastScatterNearestPoint>[0]> = {}) => lookupFastScatterNearestPoint({
+        ...pointer, columns: large, plotRects: [PLOT], spec: { plots: [PLOT], xLabel: 'x' }, viewport, ...options,
+      }).hit;
+      // Forgets the grid and the rows of the last place.
+      invalidateScatterXOrder(large.x);
+      const expected = look();
+      invalidateScatterXOrder(large.x);
+      const preparation = prepareScatterHover(large, 'y', box);
+      if (name === 'sorted' && share < 40) assert.equal(preparation, null, 'a short part of sorted rows is fast');
+      await preparation;
+      const near = getHoverRows(large, large.y.y!, box);
+      // Few rows already have their grid by now.
+      if (preparation !== null && large.x.length === MANY) assert(near !== null && near.rows.length < 200, `${name}, span ${span}: ${near?.rows.length} rows`);
+      const found = look();
+      assert.deepEqual([found?.pointIndex, found?.distancePx], [expected?.pointIndex, expected?.distancePx], `${name}, span ${span}`);
+      hits += Number(found !== null);
+      if (found === null || index > 0) continue;
+      const afterClosest = look({ isPointEligible: (candidate) => candidate !== found.pointIndex });
+      // Without the closest row, the next one follows, whether a mask or a renderer leaves it out.
+      invalidateScatterXOrder(large.x);
+      const closest = found.pointIndex;
+      const others = large.activeMask?.slice() ?? new Uint32Array(Math.ceil(large.x.length / 32)).fill(0xffffffff);
+      others[closest >>> 5]! &= ~(1 << (closest & 31));
+      const [masked, eligible] = [
+        look({ columns: { ...large, activeMask: others } }), look({ isPointEligible: (candidate) => candidate !== closest }),
+      ];
+      assert.notEqual(eligible?.pointIndex, closest);
+      assert.deepEqual([eligible?.pointIndex, eligible?.distancePx], [masked?.pointIndex, masked?.distancePx], `${name}, span ${span}, without the closest row`);
+      assert.deepEqual([afterClosest?.pointIndex, afterClosest?.distancePx], [masked?.pointIndex, masked?.distancePx], `${name}, span ${span}, prepared before`);
+    }
+  }
+  invalidateScatterXOrder(large.x);
+  assert(hits > 6, `${name}: ${hits} hits`);
+}
+
+// A row exactly as far away as a hover reaches is found among many rows as well as among a few.
+{
+  const count = 100_001;
+  const [x, y] = [new Float64Array(count).fill(9), new Float64Array(count).fill(9)];
+  [x[70_000], y[70_000]] = [0.5, 0.92];
+  const plot = { ...PLOT, heightCssPx: 100, widthCssPx: 100, xCssPx: 0, yCssPx: 0 };
+  for (const rows of [count, 50_000]) {
+    const { hit } = lookupFastScatterNearestPoint({
+      columns: { ids: [], x: x.subarray(count - rows), y: { y: y.subarray(count - rows) } }, maxDistanceCssPx: NEAR, plotRects: [plot],
+      pointerCssX: 50, pointerCssY: 26, spec: { plots: [plot], xLabel: 'x' }, viewport: { x: { max: 1, min: 0 }, yByPlot: { p: { max: 1, min: 0 } } },
+    });
+    assert.equal(hit?.pointIndex, 70_000 - (count - rows), `${rows} rows`);
+  }
+}
+
+// Of many rows at the same place, only the one that is shown stays.
+{
+  const count = 1_000_000;
+  const [x, y] = [new Float32Array(count).fill(0.5), new Float32Array(count).fill(0.5)];
+  const box = { x: { max: 0.6, min: 0.4 }, y: { max: 0.6, min: 0.4 } };
+  const sourceIndex = Uint32Array.from(x, (_, row) => (row * 7919 + 13) % count);
+  const { rows } = findHoverRows({ sourceIndex, x }, y, box, 0, count);
+  assert.deepEqual([rows.length, rows[0]], [1, sourceIndex.indexOf(0)]);
+  assert.deepEqual([...findHoverRows({ x }, y, box, 0, count).rows], [0]);
+}
+
+// Rows of a place that is far away do not keep the many rows at a closer one from being found as one.
+{
+  const [ring, count] = [36, 250_000];
+  const [x, y] = [new Float64Array(count).fill(0.5), new Float64Array(count).fill(0.5)];
+  for (let row = 0; row < ring; row += 1) {
+    x[row] = 0.5 + 0.05 * Math.cos(2 * Math.PI * row / ring);
+    y[row] = 0.5 + 0.05 * Math.sin(2 * Math.PI * row / ring);
+  }
+  const box = { x: { max: 0.6, min: 0.4 }, y: { max: 0.6, min: 0.4 } };
+  const first = findHoverRows({ x }, y, box, 0, count).rows;
+  assert.deepEqual([first.length, first[0]], [1, ring]);
+  // Also when the rows at both places are as close as each other, with one place after the other.
+  for (let row = ring; row < count; row += 1) x[row] = row % 2 === 0 ? 0.499 : 0.501;
+  const { rows } = findHoverRows({ x }, y, box, 0, count);
+  assert(rows.length < 1_000, `${rows.length} rows`);
+}
+
+// Other source rows change which of the rows at the same place is shown, also while there is no grid yet.
+{
+  const count = 2 ** 23 + 1;
+  const [x, y] = [new Float32Array(count).fill(9), new Float32Array(count).fill(9)];
+  x.fill(0.5, 0, 2);
+  y.fill(0.5, 0, 2);
+  // Not in order.
+  x[count - 1] = 0;
+  const viewport = { x: { max: 1, min: 0 }, yByPlot: { p: { max: 1, min: 0 } } };
+  const pointer = { maxDistanceCssPx: NEAR, pointerCssX: 440, pointerCssY: 270 };
+  const sourceIndex = Uint32Array.from({ length: count }, (_, row) => row);
+  const look = (order: Uint32Array) => lookupFastScatterNearestPoint({
+    ...pointer, columns: { ids: [], sourceIndex: order, x, y: { y } }, plotRects: [PLOT], spec: { plots: [PLOT], xLabel: 'x' }, viewport,
+  }).hit?.pointIndex;
+  const search = prepareScatterHover({ ids: [], sourceIndex, x, y: { y } }, 'y', getHoverBox(PLOT, viewport.x, viewport.yByPlot.p, pointer));
+  assert(search !== null);
+  await search;
+  assert.equal(look(sourceIndex), 0);
+  const swapped = sourceIndex.slice();
+  [swapped[0], swapped[1]] = [1, 0];
+  assert.equal(look(swapped), 1);
+}
+
+console.log('scatter hover grid tests passed');

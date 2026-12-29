@@ -1,5 +1,16 @@
+import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
+
 /** One bit per source row, least significant bit first. Bits past the row count stay zero. */
 export type RowMask = Uint32Array;
+
+/** With fewer rows, a kernel is no faster than a loop. */
+const MIN_KERNEL_ROWS = 2 ** 18;
+
+const counts = new WeakMap<RowMask, number>();
+
+export const isRowMarked = (mask: RowMask, row: number): boolean => (mask[row >>> 5]! >>> (row & 31) & 1) !== 0;
 
 export function assertRowCount(rowCount: number): void {
   if (!Number.isSafeInteger(rowCount) || rowCount < 0 || rowCount > 0xffff_ffff) {
@@ -16,10 +27,25 @@ function lastWordBits(rowCount: number): number {
   return rowCount % 32 === 0 ? 0xffff_ffff : 0xffff_ffff >>> (32 - rowCount % 32);
 }
 
-export function createFullRowMask(rowCount: number): RowMask {
-  const mask = new Uint32Array(rowMaskLength(rowCount)).fill(0xffff_ffff);
+/**
+ * @internal The same rows with room for others up to `nextCount`. The caller writes the words from `from` on. Both share their
+ * memory, unless the mask ends within a word: whoever has it must not find new rows there.
+ */
+export function extendRowMask(mask: RowMask, rowCount: number, nextCount: number, from = rowCount >>> 5): RowMask {
+  const length = rowMaskLength(nextCount);
+  if (rowCount % 32 === 0) return extendColumn(mask, length, from);
+  const longer = new Uint32Array(length);
+  longer.set(mask);
+  markAppended(longer, mask);
+  return longer;
+}
+
+/** `known` is the one of the first `knownCount` rows. */
+export function createFullRowMask(rowCount: number, known?: RowMask, knownCount = 0): RowMask {
+  const from = known === undefined ? 0 : knownCount >>> 5;
+  const mask = (known === undefined ? new Uint32Array(rowMaskLength(rowCount)) : extendRowMask(known, knownCount, rowCount)).fill(0xffff_ffff, from);
   if (mask.length > 0) mask[mask.length - 1] = lastWordBits(rowCount);
-  return mask;
+  return setRowMaskCount(mask, rowCount);
 }
 
 export function createRowMask(rows: Uint32Array | readonly number[], rowCount: number): RowMask {
@@ -44,6 +70,17 @@ export function assertRowMask(mask: RowMask, rowCount: number): void {
   }
 }
 
+/** The same rows for a longer or shorter plot. A mask that fits already stays the same. */
+export function resizeRowMask(mask: RowMask, rowCount: number): RowMask {
+  const length = rowMaskLength(rowCount);
+  const last = lastWordBits(rowCount);
+  if (mask.length === length && (length === 0 || (mask[length - 1]! & ~last) === 0)) return mask;
+  const resized = new Uint32Array(length);
+  resized.set(mask.subarray(0, length));
+  if (length > 0) resized[length - 1]! &= last;
+  return resized;
+}
+
 export function countBits(word: number): number {
   word -= (word >>> 1) & 0x5555_5555;
   word = (word & 0x3333_3333) + ((word >>> 2) & 0x3333_3333);
@@ -51,6 +88,9 @@ export function countBits(word: number): number {
 }
 
 export function countRowMask(mask: RowMask): number {
+  const rowCount = mask.length * 32;
+  const runner = rowCount < MIN_KERNEL_ROWS ? null : createRowRunner({ mask, op: 'mask' });
+  if (runner !== null) return runner.run(0, rowCount).markedCount;
   let count = 0;
   for (let index = 0; index < mask.length; index += 1) count += countBits(mask[index]!);
   return count;
@@ -63,13 +103,28 @@ export function countMaskedRows(mask: RowMask, rowCount: number): number {
   return countRowMask(mask.subarray(0, words)) + countBits(rest);
 }
 
-const counts = new WeakMap<RowMask, number>();
+/** @internal For masks that no longer change. They can have bits past the last row. */
+export function showsAllRows(mask: RowMask, rowCount: number): boolean {
+  const rest = (mask[mask.length - 1] ?? 0) & ~lastWordBits(rowCount);
+  return mask.length === rowMaskLength(rowCount) && getRowMaskCount(mask) - countBits(rest) === rowCount;
+}
 
 /** The same as `countRowMask`, for masks that no longer change. */
 export function getRowMaskCount(mask: RowMask): number {
   let count = counts.get(mask);
   if (count === undefined) counts.set(mask, count = countRowMask(mask));
   return count;
+}
+
+/** Whether this mask is known to mark all rows. Does not look at other masks. One that was made for other rows can have as many marks and still lack a row. */
+export function isKnownFullRowMask(mask: RowMask, rowCount: number): boolean {
+  return counts.get(mask) === rowCount && mask.length === rowMaskLength(rowCount) && (rowCount === 0 || mask[mask.length - 1] === lastWordBits(rowCount));
+}
+
+/** Remembers the count of a mask that no longer changes, for whoever knows it already. */
+export function setRowMaskCount(mask: RowMask, count: number): RowMask {
+  counts.set(mask, count);
+  return mask;
 }
 
 export function isRowMaskEmpty(mask: RowMask): boolean {
@@ -85,11 +140,16 @@ export function equalRowMasks(left: RowMask, right: RowMask): boolean {
 
 /** Marked rows in ascending order. */
 export function rowMaskToIndices(mask: RowMask): Uint32Array {
+  return listMaskedRows(mask, 0);
+}
+
+/** @internal The same for a part of a mask that begins with the word `firstWord`. */
+export function listMaskedRows(mask: RowMask, firstWord: number): Uint32Array {
   const rows = new Uint32Array(countRowMask(mask));
   let count = 0;
   for (let index = 0; index < mask.length; index += 1) {
     let word = mask[index]!;
-    const first = index * 32;
+    const first = (firstWord + index) * 32;
     if (word === 0xffff_ffff) {
       for (let row = first; row < first + 32; row += 1) rows[count++] = row;
       continue;
@@ -133,11 +193,60 @@ export type RowMaskOperation = 'intersect' | 'subtract' | 'union';
 
 /** Always returns a new mask. */
 export function combineRowMasks(left: RowMask, right: RowMask, operation: RowMaskOperation): RowMask {
+  const rowCount = left.length * 32;
+  if (rowCount >= MIN_KERNEL_ROWS && right.length >= left.length) {
+    const [first, second] = [{ mask: left, op: 'mask' }, { mask: right, op: 'mask' }] as const;
+    const runner = createRowRunner({
+      args: [first, operation === 'subtract' ? { arg: second, op: 'not' } : second], op: operation === 'union' ? 'or' : 'and',
+    });
+    if (runner !== null) {
+      const mask = runner.createMask(rowCount);
+      runner.run(0, rowCount, mask);
+      return mask;
+    }
+  }
   const mask = left.slice();
   if (operation === 'union') for (let i = 0; i < mask.length; i += 1) mask[i]! |= right[i]!;
   else if (operation === 'subtract') for (let i = 0; i < mask.length; i += 1) mask[i]! &= ~right[i]!;
   else for (let i = 0; i < mask.length; i += 1) mask[i]! &= right[i]!;
   return mask;
+}
+
+/** Marks the rows of `added` in a mask that nobody else has yet. */
+export function uniteInto(mask: RowMask, added: RowMask): void {
+  for (let word = 0; word < mask.length; word += 1) mask[word]! |= added[word]!;
+}
+
+/**
+ * @internal Combines the masks of a stream. When all of them go on from the ones of the last call,
+ * only words with new rows cost something, and the result goes on from the last one.
+ */
+export class GrowingRowMask {
+  private last: { readonly mask: RowMask; readonly parts: readonly RowMask[]; readonly rowCount: number } | null = null;
+
+  constructor(private readonly operation: 'intersect' | 'union') {}
+
+  combine(parts: readonly RowMask[], rowCount: number): RowMask {
+    const { last } = this;
+    if (last?.rowCount === rowCount && parts.length === last.parts.length && parts.every((part, index) => part === last.parts[index])) return last.mask;
+    const isLonger = last !== null && last.rowCount <= rowCount && parts.length === last.parts.length &&
+      parts.every((part, index) => continues(part, last.parts[index]!));
+    const first = isLonger ? last.rowCount >>> 5 : 0;
+    const length = rowMaskLength(rowCount);
+    const [left, ...others] = parts.map((part) => part.subarray(first, length));
+    let added = resizeRowMask(left!, rowCount - first * 32);
+    for (const other of others) added = combineRowMasks(added, other, this.operation);
+    if (length > first) added[length - first - 1]! &= lastWordBits(rowCount);
+    let mask = added;
+    if (isLonger) {
+      const count = getRowMaskCount(last.mask) - countRowMask(last.mask.subarray(first)) + countRowMask(added);
+      mask = extendRowMask(last.mask, last.rowCount, rowCount);
+      mask.set(added, first);
+      setRowMaskCount(mask, count);
+    }
+    this.last = { mask, parts, rowCount };
+    return mask;
+  }
 }
 
 type Combinations = WeakMap<RowMask, WeakMap<RowMask, RowMask>>;

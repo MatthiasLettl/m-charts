@@ -104,13 +104,15 @@ const plot = await createScatterStreamingPlot(host, {
 plot.use(createDefaultScatterBindings());
 ```
 
-- **Collect values.** A batch every 100 to 500 milliseconds is better than one per row.
+- **Batches of any size.** The chart puts small ones together before it draws. A batch costs what
+  it brings, however many rows are there already. In three cases the chart goes through all rows again: a
+  heatmap whose range grows, more than a million different bubbles, and a sorted table with a filter.
 - **Keep the types.** Every batch needs the same columns with the same kinds of arrays.
 - **`expectedCount`** is optional and saves memory copies. Scatter plots, lines, maps and
   tables may receive more. Histograms and parallel coordinates check the number at the end.
-- **`idAt`** makes the ids of scatter plots, lines and maps from the row number:
-  `idAt: (row) => String(row)`. This saves memory. Every batch still needs a list with one entry
-  per row, which may be empty: `ids: new Array(count).fill('')`.
+- **`idAt`** makes the ids from the row number: `idAt: (row) => String(row)`. This saves memory.
+  Every batch still needs a list with one entry per row, which may be empty:
+  `ids: new Array(count).fill('')`. Tables need no ids.
 - **Pass a signal to your source.** A function that waits for the next message cannot be stopped
   from outside. Without the signal, the socket above would stay open after `dispose()`.
 
@@ -119,7 +121,7 @@ plot.use(createDefaultScatterBindings());
 | Scatter, lines | `domain` sets the full range in advance, if you know it. |
 | Map | Over a basemap the view stays where it is, unless you set `viewportPolicy: 'expand'`. `domain` holds the area as `{ x, y }`, each with `min` and `max`. |
 | Histogram | Takes raw rows, not bars. |
-| Parallel coordinates | Needs `domainsByAxis` with the range of each axis from the start. `getBuffers()` returns the rows, and `axisviewportchange` reports the visible range. |
+| Parallel coordinates | Needs `domainsByAxis` with the range of each axis from the start, and from -0.5 to 7.5 for 8 categories. A later batch can name more categories in `axes`, behind the ones before. Times count in milliseconds from the first one. `getBuffers()` returns the rows, and `axisviewportchange` reports the visible range. |
 | Table | Stays at the first rows. With `viewportPolicy: 'expand'` it shows the newest ones. |
 
 ## Follow new rows
@@ -138,7 +140,7 @@ plot.streaming.on('followingchange', ({ following }) => {
 all rows, and `boundschange` reports when it grows.
 
 If you pass a `viewport` at the start, the view stays there. `viewportPolicy: 'expand'`
-lets it follow anyway, and `'preserve'` never does. With
+lets it follow anyway. With `'preserve'` it only follows after `setViewportFollowing(true)`. With
 `pauseViewportFollowingOnInteraction: false`, gestures no longer pause.
 
 When you store the visible range, skip the automatic changes. `viewportchange` marks them
@@ -158,6 +160,31 @@ plot.dispose(); // removes the chart
 `plot.streaming.abort()` stops loading as well, but cannot wake a source that is waiting.
 
 `done` also rejects when your iterable throws. The rows so far stay visible.
+
+## From your server
+
+The fastest way is binary: the numbers of the columns, without JSON. `readColumnBatches` reads them while
+they arrive:
+
+```ts
+import { createScatterStreamingPlot, readColumnBatches } from '@matthiaslettl/m-charts';
+
+const response = await fetch('/api/rides');
+const parts = readColumnBatches(response.body!, {
+  columns: { time: Float64Array, fare: Float32Array }, rowsPerBlock: 65_536,
+});
+async function* readRides() {
+  for await (const { columns, ids } of parts) yield { columns: { ids, x: columns.time, y: { fare: columns.fare } } };
+}
+const plot = await createScatterStreamingPlot(host, {
+  dataSource: { batches: readRides(), spec: { xLabel: 'Time', plots: [{ id: 'fare', label: 'Fare', yKey: 'fare' }] } },
+  mode: 'zoom', axisMode: 'xy',
+});
+```
+
+The server sends blocks of `rowsPerBlock` rows, and in each block one column after the other, here
+65,536 times 8 bytes and then 65,536 times 4 bytes. The lowest byte of a number comes first, as in the memory of
+common computers. Only the last block may be shorter. The next part is read when the chart is ready for it.
 
 ## From JSON
 
@@ -190,11 +217,55 @@ const plot = await createScatterStreamingPlot(host, {
 Categories get their place on the axis in the order of their first appearance, unless
 the schema lists them.
 
-## What does not work while rows arrive
+## Filter, compute and style live rows
 
-A live chart takes no [client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles) and no link to other
-charts. When loading is done, `plot.streaming.getColumns()` returns all rows, or `getBuffers()`
-for parallel coordinates. Create a normal chart with them if you need filters.
+A live chart makes its own [client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles) if you pass `clientView`. New
+rows go through the same filters, formulas and styles as the ones before them:
+
+```ts
+const plot = await createScatterStreamingPlot(host, {
+  clientView: {
+    state: {
+      filters: [{ id: 'fast', predicate: { op: 'gte', field: 'speed', value: 20 } }],
+      styles: [{ id: 'look', channels: { color: { op: 'hashedColor', field: 'driver' } } }],
+    },
+  },
+  dataSource, mode: 'zoom', axisMode: 'xy',
+});
+plot.streaming.view?.updateFilter('fast', { id: 'fast', predicate: { op: 'gte', field: 'speed', value: 40 } });
+```
+
+Columns that the chart does not draw come with the batches as `fields`, each time the same ones:
+`{ columns, fields: { speed: { kind: 'numeric', values: speeds } } }`. `plot.streaming.view` changes the
+rules at any time, and only that goes through all rows. A new batch only costs what it brings. For
+differences between rows this holds with `direction: 'backward'`, as long as the rows arrive in the order of `orderBy` and
+`partitionBy` gives at most 2,097,152 groups. With `'forward'`, or when `orderBy` is a column with categories, every batch
+goes through all rows.
+
+- **Names.** `xField` and `yFieldByKey` name the fields for X and Y, for example a computed one. Histograms have
+  `fieldByParameter`, parallel coordinates `fieldByAxis` and tables `fieldByKey`.
+- **Hidden rows count for the range** that the chart follows. A calculated X or Y leaves out the rows that a filter without
+  `stage: 'transformed'` hides, since they get no value. Another formula or filter changes the range at once.
+- **New rows report no `change`** of the view. `updateFields` does not work here, since the stream brings the values.
+
+## Link live charts
+
+Create a [link](LINKED_PLOTS.md#linked-plots) without `rowCount`, and it follows the streams of its charts. Each of them needs a
+`clientView`, which may be empty:
+
+```ts
+const link = createPlotLink();
+link.connect('points', scatter);
+link.connect('histogram', histogram);
+```
+
+Row `i` must be the same record in every stream. New rows wait for the slowest stream, so that all charts
+show the same ones. While someone drags a selection, they come once per second at most. A brush on a parallel
+axis and selected histogram bars also select among the new rows. Any other selection keeps the rows it had.
+
+When loading is done, `plot.streaming.getColumns()` returns all rows, or `getBuffers()` for parallel
+coordinates. On a page that [uses all processor cores](https://m-charts.matthiaslettl.com/docs/guides/speed/#use-all-processor-cores), columns of 32 MB
+and more are in shared memory, which a `Blob` does not take. Copy them with `slice()` for a download.
 
 ## Live data
 
@@ -203,8 +274,8 @@ How to use it is described in [Live data](#live-data).
 ### Options
 
 The functions with `Streaming` in their name take the options of the normal chart. Left out is what
-the source brings: `columns`, `spec`, `dataDomain`, `buffers` of parallel coordinates, `aggregation` of
-histograms, and `clientView`. In addition:
+the source brings: `columns`, `spec`, `dataDomain`, `buffers` of parallel coordinates and `aggregation` of
+histograms. In addition:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
@@ -213,6 +284,15 @@ histograms, and `clientView`. In addition:
 | `pauseViewportFollowingOnInteraction` | `boolean` | Default true: following stops when someone zooms or pans. False leaves it to your application. |
 | `onStreamProgress` | `(progress: XyStreamProgress) => void` | Called after every batch. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. Stops loading when it is aborted. |
+
+`clientView` has no `view` here, since the stream makes it from its rows:
+
+| Chart | Fields of `clientView` |
+| --- | --- |
+| Scatter, lines, map | `state`, `xField`, `yFieldByKey`, `onListenerError` |
+| Histogram | `state`, `fieldByParameter`, `onListenerError` |
+| Parallel coordinates | `state`, `fieldByAxis`, `onListenerError` |
+| Table | `state`, `fieldByKey`, `onListenerError` |
 
 ### The source
 
@@ -232,8 +312,8 @@ The others differ in what they know in advance:
 | Chart | Fields |
 | --- | --- |
 | Map | As above. `domain` is an area with `x` and `y`, each with `min` and `max`. |
-| Histogram | `batches`, `spec`, `expectedCount`, `initialCapacity` |
-| Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
+| Histogram | `batches`, `spec`, `expectedCount`, `idAt`, `initialCapacity` |
+| Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `idAt`, `initialCapacity`, `missingValueCountByAxis` |
 | Table | `batches`, `spec`, `expectedCount`, `initialCapacity` |
 
 ### The controller
@@ -242,15 +322,16 @@ The others differ in what they know in advance:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `done` | `Promise<void>` | Resolves with the last batch. Rejects when the source fails or loading is stopped. |
-| `abort` | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
-| `getColumns` | `() => LineColumns` | All rows so far. |
-| `getProgress` | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
-| `getBounds` | `() => XyDataDomain` | The full range of the data so far. |
-| `getViewportFollowing` | `() => boolean` | Whether the visible range follows new rows. |
-| `fitViewport` | `() => void` | Fits once and pauses following. |
-| `setViewportFollowing` | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
-| `on` | `<K extends "boundschange" \| "followingchange">(type: K, handler: EventHandler<StreamingViewportEvents<XyDataDomain>[K]>) => Unsubscribe` | Listens to an event. Returns a function that stops listening. |
+| `done` (required) | `Promise<void>` | Resolves with the last batch. Rejects when the source fails or loading is stopped. |
+| `abort` (required) | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
+| `getColumns` (required) | `() => LineColumns` | All rows so far. |
+| `getProgress` (required) | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
+| `getBounds` (required) | `() => XyDataDomain` | The full range of the data so far. |
+| `getViewportFollowing` (required) | `() => boolean` | Whether the visible range follows new rows. |
+| `fitViewport` (required) | `() => void` | Fits once and pauses following. |
+| `setViewportFollowing` (required) | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
+| `on` (required) | `<K extends "boundschange" \| "followingchange">(type: K, handler: EventHandler<StreamingViewportEvents<XyDataDomain>[K]>) => Unsubscribe` | Listens to an event. Returns a function that stops listening. |
+| `view` | `ClientDataView` | The view of `clientView`. New rows come without a `change` event, and a row mask hides them. |
 
 For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 
@@ -269,5 +350,6 @@ or `axisviewportchange` in parallel coordinates.
 
 | Function | Result |
 | --- | --- |
+| `readColumnBatches(body, { columns, rowsPerBlock, signal })` | Batches of columns from a [binary response](#from-your-server) |
 | `createScatterJsonRecordBatchSource(stream, { schema })` | Batches of rows from `{ "records": [ … ] }` |
 | `createScatterStreamSourceFromRecordBatches(batches)` | A source for `createScatterStreamingPlot` |

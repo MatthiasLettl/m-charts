@@ -1,8 +1,8 @@
 import { mixBits } from '../../plot-engine/core/mixBits.js';
-import type { MapPositions } from './mercator.js';
+import { BLOCK_ROWS } from './buffers.js';
+import { EARTH_RADIUS_METERS, WORLD_UNITS, type MapPositions } from './mercator.js';
 
-/** Rows per block. Looking at a block costs about as much as looking at one row. */
-export const BLOCK_ROWS = 64;
+export { BLOCK_ROWS };
 
 /** Bounds of every `BLOCK_ROWS` rows: smallest X, largest X, smallest Y, largest Y. */
 export type Blocks = Uint32Array;
@@ -27,8 +27,12 @@ const STEP_ROWS = 131_072;
 export interface SampledOrder {
   readonly blocks: Blocks;
   readonly length: number;
+  /** The shared memory that `order` and `places` are in. `keepArrays` gives it to the next order when nobody needs this one any more. */
+  readonly memory?: Uint32Array;
   /** Rows by position in the order. Has room for as many rows as the positions. */
   readonly order: Uint32Array;
+  /** X and Y by position in the order. */
+  readonly places: Uint32Array;
   /** Where each finer sample starts. */
   readonly starts: readonly number[];
 }
@@ -220,6 +224,7 @@ class SampleWriter {
   private readonly next: number[];
   private readonly order: Uint32Array;
   private readonly picked: Uint32Array;
+  private readonly places: Uint32Array;
   private readonly sizes: readonly number[];
   private readonly steps: number;
 
@@ -229,6 +234,7 @@ class SampleWriter {
     this.chunk = { rows: new Uint32Array(size), x: new Uint32Array(size), y: new Uint32Array(size) };
     this.picked = new Uint32Array(size);
     this.order = new Uint32Array(capacity);
+    this.places = new Uint32Array(total * 2);
     this.blocks = new Uint32Array(Math.ceil(total / BLOCK_ROWS) * 4);
     for (let at = 0; at < this.blocks.length; at += 2) this.blocks[at] = 0xffff_ffff;
     this.sizes = Array.from({ length: this.steps + 2 }, (_, steps) => (steps > this.steps ? 0 : Math.ceil(total / 2 ** steps)));
@@ -262,7 +268,7 @@ class SampleWriter {
       }
       this.write(position % chunkRows, this.next[steps]!++);
     }
-    return { blocks: this.blocks, length: total, order: this.order, starts: sizes.slice(0, -1).reverse() };
+    return { blocks: this.blocks, length: total, order: this.order, places: this.places, starts: sizes.slice(0, -1).reverse() };
   }
 
   private writeChunk(chunk: number): void {
@@ -282,10 +288,10 @@ class SampleWriter {
   }
 
   private write(place: number, target: number): void {
-    const { blocks, chunk: { rows, x, y }, order } = this;
+    const { blocks, chunk: { rows, x, y }, order, places } = this;
     order[target] = rows[place]!;
-    const px = x[place]!;
-    const py = y[place]!;
+    const px = places[target * 2] = x[place]!;
+    const py = places[target * 2 + 1] = y[place]!;
     const at = (target >>> 6) * 4;
     if (px < blocks[at]!) blocks[at] = px;
     if (px > blocks[at + 1]!) blocks[at + 1] = px;
@@ -318,46 +324,66 @@ function spread(value: number): number {
   return (bits | bits << 1) & 0x5555_5555;
 }
 
-/** Bounds of the rows of `order`. With `ends` they contain a line from every row to its end. */
-export function createBlocks(
-  positions: MapPositions, order: Uint32Array, count: number,
-  { ends, previous }: {
-    readonly ends?: BlockEnds;
-    /** Blocks that are full already. */
-    readonly previous?: Blocks;
-  } = {},
-): Blocks {
+/** Bounds of the rows by position. */
+export function createPlaceBlocks(places: Uint32Array, count: number): Blocks {
   const blocks = new Uint32Array(Math.ceil(count / BLOCK_ROWS) * 4);
-  if (previous !== undefined) blocks.set(previous);
-  fillBlocks(blocks, positions, order, (previous?.length ?? 0) / 4 * BLOCK_ROWS, count, ends);
+  fillPlaceBlocks(blocks, places, 0, count);
   return blocks;
 }
 
-type BlockEnds = MapPositions & { readonly isCurved?: boolean };
-
-/** The same for the blocks between two positions of the order. Both are the start of a block or the end of all rows. */
-export function fillBlocks(
-  blocks: Blocks, { x, y }: MapPositions, order: Uint32Array, from: number, to: number, ends?: BlockEnds,
-): void {
+/** The same for the blocks between two positions. The first one is the start of a block. */
+export function fillPlaceBlocks(blocks: Blocks, places: Uint32Array, from: number, to: number): void {
   for (let start = from; start < to; start += BLOCK_ROWS) {
-    let [minX, minY, maxX, maxY] = [0xffff_ffff, 0xffff_ffff, 0, 0];
+    const at = start / BLOCK_ROWS * 4;
+    let [minX, maxX, minY, maxY] = [0xffff_ffff, 0, 0xffff_ffff, 0];
+    const end = Math.min(to, start + BLOCK_ROWS) * 2;
+    for (let index = start * 2; index < end; index += 2) {
+      const x = places[index]!;
+      const y = places[index + 1]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    blocks[at] = minX;
+    blocks[at + 1] = maxX;
+    blocks[at + 2] = minY;
+    blocks[at + 3] = maxY;
+  }
+}
+
+/** The ends of strokes. */
+export interface BlockEnds extends MapPositions {
+  readonly isCurved?: boolean;
+  /** The length of all strokes in meters, if they are straight and have the same. */
+  readonly reach?: number;
+}
+
+/** What an order has of the starts of strokes. */
+export interface BlockStarts {
+  readonly blocks: Blocks;
+  readonly order: Uint32Array;
+  readonly places: Uint32Array;
+}
+
+/** Bounds of strokes, from the blocks of their starts between two positions of the order. Both are the start of a block or the end of all rows. */
+export function fillEndBlocks(blocks: Blocks, starts: BlockStarts, ends: BlockEnds, from: number, to: number): void {
+  if (ends.reach !== undefined) return widenBlocks(blocks, starts.blocks, ends.reach, from / BLOCK_ROWS * 4, Math.ceil(to / BLOCK_ROWS) * 4);
+  const { order, places } = starts;
+  for (let start = from; start < to; start += BLOCK_ROWS) {
+    const at = start / BLOCK_ROWS * 4;
+    let [minX, maxX, minY, maxY] = [starts.blocks[at]!, starts.blocks[at + 1]!, starts.blocks[at + 2]!, starts.blocks[at + 3]!];
     const end = Math.min(to, start + BLOCK_ROWS);
     for (let position = start; position < end; position += 1) {
       const row = order[position]!;
-      const px = x[row]!;
-      const py = y[row]!;
-      if (px < minX) minX = px;
-      if (px > maxX) maxX = px;
-      if (py < minY) minY = py;
-      if (py > maxY) maxY = py;
-      if (ends === undefined || !hasPosition(ends.valid, row)) continue;
-      const endX = ends.x[row]!;
-      const endY = ends.y[row]!;
-      if (endX < minX) minX = endX;
-      if (endX > maxX) maxX = endX;
-      if (endY < minY) minY = endY;
-      if (endY > maxY) maxY = endY;
-      const width = Math.abs(px - endX);
+      if (!hasPosition(ends.valid, row)) continue;
+      const x = ends.x[row]!;
+      const y = ends.y[row]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      const width = Math.abs(places[position * 2]! - x);
       if (width > 0x8000_0000) {
         // The shorter way crosses the antimeridian.
         minX = 0;
@@ -370,11 +396,31 @@ export function fillBlocks(
         maxY = Math.min(0xffff_ffff, maxY + room);
       }
     }
-    const at = start / BLOCK_ROWS * 4;
     blocks[at] = minX;
     blocks[at + 1] = maxX;
     blocks[at + 2] = minY;
     blocks[at + 3] = maxY;
+  }
+}
+
+/** A latitude in Mercator radians, just before the edge of the flat map. Closer to a pole a stroke can reach any longitude. */
+const POLAR_RADIANS = 3.1;
+
+/** Strokes with a short length go no further than that, so nobody has to look at their ends. */
+function widenBlocks(blocks: Blocks, starts: Blocks, meters: number, from: number, to: number): void {
+  const angle = Math.max(0, meters) / EARTH_RADIUS_METERS;
+  const radians = 2 * Math.PI / WORLD_UNITS;
+  for (let at = from; at < to; at += 4) {
+    const [minX, maxX, minY, maxY] = [starts[at]!, starts[at + 1]!, starts[at + 2]!, starts[at + 3]!];
+    const latitude = Math.max(Math.abs(minY - WORLD_UNITS / 2), Math.abs(maxY - WORLD_UNITS / 2)) * radians;
+    // The scale of the map grows towards the poles, also on the way of the stroke.
+    const farthest = latitude + 1.5 * angle * Math.cosh(latitude);
+    const room = farthest > POLAR_RADIANS ? WORLD_UNITS : 1.01 * angle * Math.cosh(farthest) / radians + 2;
+    const isAround = minX < room || maxX + room >= WORLD_UNITS;
+    blocks[at] = isAround ? 0 : minX - room;
+    blocks[at + 1] = isAround ? 0xffff_ffff : maxX + room;
+    blocks[at + 2] = Math.max(0, minY - room);
+    blocks[at + 3] = Math.min(0xffff_ffff, maxY + room);
   }
 }
 
@@ -477,7 +523,7 @@ export function findBlocks(blocks: Blocks, area: Area | null, originX: number, o
 }
 
 /** Whether a way between two rows can be inside of an area. */
-export function createWayTest({ x, y }: MapPositions, area: Area | null, originX: number, originY: number): (row: number, next: number) => boolean {
+export function createWayTest({ x, y }: Pick<MapPositions, 'x' | 'y'>, area: Area | null, originX: number, originY: number): (row: number, next: number) => boolean {
   const way = new Uint32Array(4);
   const isVisible = createBlockTest(way, area, originX, originY);
   return (row, next) => {

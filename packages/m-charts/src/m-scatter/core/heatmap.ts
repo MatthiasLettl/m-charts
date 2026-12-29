@@ -1,80 +1,103 @@
-import { BLOCK_ROWS, createRowBlock, isAscending, type RowBlock } from './rowBlocks.js';
-import type { SelectedRows } from './selectionBits.js';
+import { getRowsCount, type Rows } from '../../client-data-view/core/rowList.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { runInSlices } from '../../client-data-view/core/slices.js';
+import { addPlaceCounts, createPlaceCounts, type PlaceCounts } from '../../plot-engine/core/rowKernels.js';
+import { waitFor, type RowWork } from '../../plot-engine/core/rowWork.js';
+import {
+  addHeatmapRow, countCells, countMarkedCells, createCellSearch, FIRST_ROWS, getCell, type HeatmapGrid, type HeatmapSource,
+} from './heatmapCells.js';
+import { BLOCK_ROWS, createRowBlock, isAscending } from './rowBlocks.js';
+import type { SelectedRows, SelectionKey } from './selectionBits.js';
 import { getVisibleRows } from './visibleRows.js';
 import { isScatterXSorted } from './xOrder.js';
-import type {
-  FastScatterHeatmapSubplotAggregation, FastScatterPointColumns, FastScatterRange,
-} from './types.js';
+import type { FastScatterHeatmapSubplotAggregation, FastScatterPointColumns } from './types.js';
 
 export type HeatmapColumns = Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>;
 
-export interface HeatmapGrid {
-  readonly xBinCount: number;
-  readonly xRange: FastScatterRange;
-  readonly yBinCount: number;
-  readonly yRange: FastScatterRange;
-}
-
-/** Rows per cell that are known without another pass, which is what a tooltip shows. */
-const FIRST_ROWS = 5;
-const ROW_YIELD_WORDS = BLOCK_ROWS / 32;
-
 /** The rows behind a heat map, to look up what only some charts ever need. */
-interface HeatmapRows {
-  readonly block: RowBlock;
+interface HeatmapRows extends HeatmapSource, PlaceCounts {
   readonly end: number;
-  readonly firstRows: Uint32Array;
-  readonly grid: HeatmapGrid;
   isAscending?: boolean;
-  readonly lastRows: Uint32Array;
   readonly sourceIndex?: Uint32Array;
   readonly start: number;
 }
 
 const rowsByAggregation = new WeakMap<FastScatterHeatmapSubplotAggregation, HeatmapRows>();
 
+/** What a heat map has counted, for a pass that only adds the rows after them. */
+export type CountedHeatmapRows = Pick<HeatmapRows, 'counts' | 'end' | 'firstRows' | 'grid' | 'lastRows' | 'start'> & {
+  readonly selected?: { readonly counts: Uint32Array; readonly key: SelectionKey };
+};
+
+/** With fewer rows, the processor is done before the GPU has answered. */
+const MIN_COUNTER_ROWS = 2 ** 20;
+const SLICE_MS = 8;
+
+/** The counts of a GPU, where rounding leaves some rows open. */
+export interface FoundHeatmapRows extends PlaceCounts {
+  /** Rows too close to the edge of a cell. They are in no count yet. */
+  readonly closeRows: Uint32Array;
+  /** Unset when the GPU does not have the selection. */
+  readonly selectedCounts?: Uint32Array | undefined;
+}
+
+/** Counts somewhere else. Null when that is not possible for these rows. */
+export type HeatmapCounter = (
+  yKey: string, rows: Pick<HeatmapRows, 'columns' | 'end' | 'grid' | 'start' | 'yValues'>,
+) => Promise<FoundHeatmapRows | null> | null;
+
 type HeatmapCounts = Pick<
   FastScatterHeatmapSubplotAggregation, 'counts' | 'hovered' | 'populatedCellCount' | 'selectedCounts'
 >;
 
 /**
- * Counts the rows of every cell in one pass over the columns, in the order in
- * which they lie in memory. Pauses are possible between any two blocks of rows.
+ * Counts the rows of every cell, with pauses. With `previous` the rows until its
+ * end are the same as before.
  */
 export function* countHeatmapRows(
   columns: HeatmapColumns, yValues: ArrayLike<number> | undefined, grid: HeatmapGrid,
-  selectedSourceIndices: Uint32Array | undefined, selectedRows: SelectedRows, hoverRows: readonly number[],
-): Generator<void, HeatmapCounts & { attach(aggregation: FastScatterHeatmapSubplotAggregation): void }> {
+  selected: Rows | undefined, selectedRows: SelectedRows, hoverRows: readonly number[], previous?: CountedHeatmapRows,
+  counter?: (rows: Parameters<HeatmapCounter>[1]) => ReturnType<HeatmapCounter>,
+): RowWork<HeatmapCounts & {
+  attach(aggregation: FastScatterHeatmapSubplotAggregation): void;
+  readonly counted?: CountedHeatmapRows;
+}> {
   const cellCount = grid.xBinCount * grid.yBinCount;
-  const counts = new Uint32Array(cellCount);
   const hovered = new Uint8Array(cellCount);
-  const selectedCounts = new Uint32Array(cellCount);
   if (yValues === undefined) {
-    return { attach: () => undefined, counts, hovered, populatedCellCount: 0, selectedCounts };
+    return { attach: () => undefined, counts: new Uint32Array(cellCount), hovered, populatedCellCount: 0, selectedCounts: new Uint32Array(cellCount) };
   }
   const { sourceIndex, x, xOrder } = columns;
-  const rows: HeatmapRows = {
-    // An order from the app tells nothing about the rows themselves.
-    ...getVisibleRows(x, grid.xRange, xOrder === undefined && isScatterXSorted(x)),
-    block: createRowBlock(columns, yValues),
-    firstRows: new Uint32Array(cellCount * FIRST_ROWS),
-    grid,
-    lastRows: new Uint32Array(cellCount),
-    sourceIndex,
-  };
-  for (let start = rows.start; start < rows.end; start += BLOCK_ROWS) {
-    const end = Math.min(rows.end, start + BLOCK_ROWS);
-    rows.block.read(start, end);
-    countBlock(rows, counts, start, end);
-    yield;
-  }
-  if (selectedSourceIndices !== undefined && selectedSourceIndices.length > 0) {
-    const { bitset: bits } = yield* selectedRows.find(selectedSourceIndices, columns);
-    for (let word = rows.start >>> 5; word < bits.length; word += ROW_YIELD_WORDS) {
-      yield;
-      countMarkedRows(columns, yValues, grid, bits.subarray(word, word + ROW_YIELD_WORDS), word * 32, selectedCounts);
+  const key = selectedRows.getKey(selected);
+  // An order from the app tells nothing about the rows themselves.
+  const { end, start } = getVisibleRows(x, grid.xRange, xOrder === undefined && isScatterXSorted(x));
+  const known = previous !== undefined && previous.start === start && previous.end <= end && isSameGrid(previous.grid, grid) ? previous : null;
+  const from = known?.end ?? start;
+  const hasSelection = getRowsCount(selected) > 0;
+  const knownSelected = known?.selected?.key === key ? known.selected : undefined;
+  /** Rows before it are in all counts already. */
+  const first = hasSelection && knownSelected === undefined ? start : from;
+  let cells: PlaceCounts = known === null ? createPlaceCounts(cellCount)
+    : { counts: known.counts.slice(), firstRows: known.firstRows.slice(), lastRows: known.lastRows.slice() };
+  const source = { columns, end, grid, yValues };
+  const selectedCounts = knownSelected?.counts.slice() ?? new Uint32Array(cellCount);
+  const counted = yield* waitFor(end - first < MIN_COUNTER_ROWS ? null : counter?.({ ...source, start: first }) ?? null);
+  const bits = hasSelection ? (yield* selectedRows.find(selected!, columns)).bitset : undefined;
+  if (counted !== null) {
+    if (first < from) cells = createPlaceCounts(cellCount);
+    addPlaceCounts(cells, counted);
+    const isSelectionCounted = bits !== undefined && counted.selectedCounts !== undefined;
+    if (isSelectionCounted) addCounts(selectedCounts, counted.selectedCounts!);
+    for (const row of counted.closeRows) {
+      const cell = getCell(grid, x[row]!, yValues[row]!);
+      if (cell < 0) continue;
+      addHeatmapRow(cells, cell, row);
+      if (isSelectionCounted) selectedCounts[cell]! += (bits[row >>> 5] ?? 0) >>> (row & 31) & 1;
     }
-  }
+  } else yield* countCells(source, cells, from, end);
+  if (bits !== undefined && counted?.selectedCounts === undefined) addCounts(selectedCounts, yield* countMarkedCells(source, bits, first, end));
+  const rows: HeatmapRows = { ...cells, columns, end, grid, sourceIndex, start, yValues };
+  const { counts } = cells;
   for (const row of hoverRows) {
     const cell = getCell(grid, x[row]!, yValues[row]!);
     if (cell >= 0) hovered[cell] = 1;
@@ -83,59 +106,20 @@ export function* countHeatmapRows(
   for (let cell = 0; cell < cellCount; cell += 1) if (counts[cell]! > 0) populatedCellCount += 1;
   return {
     attach: (aggregation) => { rowsByAggregation.set(aggregation, rows); },
+    // An app can transfer the other ones to a worker.
+    counted: { ...rows, counts: counts.slice(), ...(hasSelection && { selected: { counts: selectedCounts.slice(), key } }) },
     counts, hovered, populatedCellCount, selectedCounts,
   };
 }
 
-/** Keep the rule for edges in step with getBinIndex: the last cell includes the upper edge of the range. */
-function countBlock({ block, firstRows, grid, lastRows }: HeatmapRows, counts: Uint32Array, start: number, end: number): void {
-  const { x, y } = block;
-  const { xBinCount, xRange: { max: xMax, min: xMin }, yBinCount, yRange: { max: yMax, min: yMin } } = grid;
-  const xSpan = xMax - xMin;
-  const ySpan = yMax - yMin;
-  const length = end - start;
-  for (let index = 0; index < length; index += 1) {
-    const xValue = x[index]!;
-    const yValue = y[index]!;
-    if (!(xValue >= xMin && xValue <= xMax && yValue >= yMin && yValue <= yMax)) continue;
-    let column = (((xValue - xMin) / xSpan) * xBinCount) | 0;
-    let line = (((yValue - yMin) / ySpan) * yBinCount) | 0;
-    if (column >= xBinCount) column = xBinCount - 1;
-    if (line >= yBinCount) line = yBinCount - 1;
-    const cell = line * xBinCount + column;
-    const count = counts[cell]!;
-    counts[cell] = count + 1;
-    if (count < FIRST_ROWS) firstRows[cell * FIRST_ROWS + count] = start + index;
-    lastRows[cell] = start + index;
-  }
+function addCounts(counts: Uint32Array, added: Uint32Array): void {
+  for (let index = 0; index < counts.length; index += 1) counts[index]! += added[index]!;
 }
 
-/** The cell of a value pair, or -1 outside the heat map. */
-function getCell(
-  { xBinCount, xRange, yBinCount, yRange }: HeatmapGrid, x: number, y: number,
-): number {
-  if (!(x >= xRange.min && x <= xRange.max && y >= yRange.min && y <= yRange.max)) return -1;
-  const column = Math.min(xBinCount - 1, (((x - xRange.min) / (xRange.max - xRange.min)) * xBinCount) | 0);
-  const line = Math.min(yBinCount - 1, (((y - yRange.min) / (yRange.max - yRange.min)) * yBinCount) | 0);
-  return line * xBinCount + column;
-}
-
-function getActiveCell(columns: HeatmapColumns, yValues: ArrayLike<number>, grid: HeatmapGrid, row: number): number {
-  const { activeMask } = columns;
-  if (activeMask !== undefined && ((activeMask[row >>> 5] ?? 0) & (1 << (row & 31))) === 0) return -1;
-  return getCell(grid, columns.x[row]!, yValues[row]!);
-}
-
-function countMarkedRows(
-  columns: HeatmapColumns, yValues: ArrayLike<number>, grid: HeatmapGrid,
-  words: Uint32Array, firstRow: number, counts: Uint32Array,
-): void {
-  for (let index = 0; index < words.length; index += 1) {
-    for (let word = words[index]!; word !== 0; word &= word - 1) {
-      const cell = getActiveCell(columns, yValues, grid, firstRow + index * 32 + 31 - Math.clz32(word & -word));
-      if (cell >= 0) counts[cell]! += 1;
-    }
-  }
+function isSameGrid(left: HeatmapGrid, right: HeatmapGrid): boolean {
+  return left.xBinCount === right.xBinCount && left.yBinCount === right.yBinCount &&
+    left.xRange.min === right.xRange.min && left.xRange.max === right.xRange.max &&
+    left.yRange.min === right.yRange.min && left.yRange.max === right.yRange.max;
 }
 
 /** All rows of the heat map by cell, those of one cell in ascending order. */
@@ -166,34 +150,70 @@ export function listHeatmapRows(
   return list;
 }
 
-/** Source indices of all rows in the marked cells. */
-export function collectHeatmapRows(
-  aggregation: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array,
-): Uint32Array {
-  const { counts } = aggregation;
-  let count = 0;
-  for (let cell = 0; cell < isMarked.length; cell += 1) if (isMarked[cell] === 1) count += counts[cell] ?? 0;
-  const list = new Uint32Array(count);
-  let length = 0;
-  const rows = rowsByAggregation.get(aggregation);
-  if (rows === undefined) {
-    const { membershipOffsets, sourceIndices } = aggregation;
-    for (let cell = 0; cell < isMarked.length; cell += 1) {
-      const offset = membershipOffsets[cell] ?? 0;
-      for (let index = 0; isMarked[cell] === 1 && index < counts[cell]!; index += 1) {
-        list[length++] = sourceIndices[offset + index]!;
-      }
-    }
-    return list;
-  }
-  const { sourceIndex } = rows;
-  visitRows(rows, (cell, row) => {
-    if (isMarked[cell] === 1 && length < count) list[length++] = sourceIndex === undefined ? row : sourceIndex[row]!;
-  });
-  return length < count ? list.slice(0, length) : list;
+/** Which rows a GPU has found in some cells. */
+export interface CellRows {
+  /** Rows too close to the edge of a cell. They are not in `rows` yet. */
+  readonly closeRows: Uint32Array;
+  readonly rows: RowMask;
 }
 
-function visitRows({ block, end, grid, start }: HeatmapRows, visit: (cell: number, row: number) => void): void {
+/** @internal Looks for rows somewhere else. Null when that is not possible for these rows. */
+export type HeatmapRowFinder = (
+  yKey: string, rows: Pick<HeatmapRows, 'columns' | 'end' | 'grid' | 'start' | 'yValues'>, isMarked: Uint8Array,
+) => Promise<CellRows | null> | null;
+
+/** @internal Renderers that find the rows of cells. Not a method, since custom renderers may have one of the same name. */
+export const heatmapRowFinders = new WeakMap<object, HeatmapRowFinder>();
+
+/** All rows in the marked cells, whether a client view shows them or not. Null when the heat map only has a list of them. */
+export function findHeatmapRows(aggregation: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array): RowMask | null {
+  const search = createHeatmapSearch(aggregation, isMarked);
+  search?.run(search.start, search.end);
+  return search && search.rows;
+}
+
+function createHeatmapSearch(aggregation: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array) {
+  const rows = rowsByAggregation.get(aggregation);
+  if (rows === undefined) return null;
+  const { columns: { x }, end, grid, start, yValues } = rows;
+  return { ...createCellSearch({ columns: { x }, grid, yValues }, isMarked), end, start: start - start % 32 };
+}
+
+/** The same without blocking the page. Undefined once `isCurrent` is false. */
+export async function findHeatmapRowsAsync(
+  aggregation: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array, isCurrent: () => boolean, finder?: HeatmapRowFinder,
+): Promise<RowMask | null | undefined> {
+  const source = rowsByAggregation.get(aggregation);
+  if (source === undefined) return null;
+  const { columns: { x }, end, grid, start, yValues } = source;
+  const found = end - start < MIN_COUNTER_ROWS ? null : await finder?.(aggregation.yKey, source, isMarked) ?? null;
+  if (!isCurrent()) return undefined;
+  if (found !== null) {
+    for (const row of found.closeRows) {
+      const cell = getCell(grid, x[row]!, yValues[row]!);
+      if (cell >= 0 && isMarked[cell] === 1) found.rows[row >>> 5]! |= 1 << (row & 31);
+    }
+    return found.rows;
+  }
+  const search = createHeatmapSearch(aggregation, isMarked)!;
+  return await runInSlices(search.start, search.end, SLICE_MS, isCurrent, search.run, [x, yValues]) ? search.rows : undefined;
+}
+
+/** Source indices of all rows in the marked cells, for a heat map that only has a list of them. */
+export function listMarkedHeatmapRows(
+  { counts, membershipOffsets, sourceIndices }: FastScatterHeatmapSubplotAggregation, isMarked: Uint8Array,
+): Uint32Array {
+  const list = new Uint32Array(counts.reduce((total, count, cell) => isMarked[cell] === 1 ? total + count : total, 0));
+  let length = 0;
+  for (let cell = 0; cell < isMarked.length; cell += 1) {
+    const offset = membershipOffsets[cell] ?? 0;
+    for (let index = 0; isMarked[cell] === 1 && index < counts[cell]!; index += 1) list[length++] = sourceIndices[offset + index]!;
+  }
+  return list;
+}
+
+function visitRows({ columns, end, grid, start, yValues }: HeatmapRows, visit: (cell: number, row: number) => void): void {
+  const block = createRowBlock(columns, yValues);
   for (let first = start; first < end; first += BLOCK_ROWS) {
     const next = Math.min(end, first + BLOCK_ROWS);
     block.read(first, next);

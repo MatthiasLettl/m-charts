@@ -2,12 +2,16 @@
 const FRAME_MS = 8;
 /** Shorter work fits in every frame. */
 const SHORT_MS = 1;
+/** A plot that needs longer than this several times in a row does not follow any more. */
+const SLOW_MS = 50;
+const MAX_SLOW_STEPS = 3;
 
 interface Cost {
   /** Work while the plot takes new rows. */
   apply: number;
   /** Work of the plot in the frame after that. */
   draw: number;
+  slowSteps: number;
 }
 
 /**
@@ -25,8 +29,8 @@ export class PreviewFrames {
   private hasRun = false;
   private start = 0;
 
-  /** `rowCount` gives a first guess of how long a plot draws. */
-  constructor(private readonly rowCount: number) {}
+  /** The rows give a first guess of how long a plot draws. */
+  constructor(private readonly getRowCount: () => number) {}
 
   /** The plots have drawn by now, as they asked for this frame before the link did. */
   begin(timestamp: number): void {
@@ -53,6 +57,17 @@ export class PreviewFrames {
     return (apply < SHORT_MS || spent + apply < FRAME_MS) && (this.draws === 0 || this.draws + draw < FRAME_MS);
   }
 
+  /** Whether the page would stand still again and again if this plot followed. */
+  isTooSlow(target: object): boolean {
+    return this.getCost(target).slowSteps >= MAX_SLOW_STEPS;
+  }
+
+  /** Gives a slow plot another chance. */
+  retry(target: object): void {
+    const cost = this.getCost(target);
+    cost.slowSteps = Math.min(cost.slowSteps, MAX_SLOW_STEPS - 1);
+  }
+
   /** Runs work for a plot, which `draws` in the next frame. */
   run(target: object, work: () => void, draws = true): void {
     const cost = this.getCost(target);
@@ -65,12 +80,16 @@ export class PreviewFrames {
       this.drawing.push(target);
       this.draws += cost.draw;
     }
-    try { work(); } finally { cost.apply = (cost.apply + performance.now() - startedAt) / 2; }
+    try { work(); } finally {
+      const duration = performance.now() - startedAt;
+      cost.apply = (cost.apply + duration) / 2;
+      cost.slowSteps = duration > SLOW_MS ? cost.slowSteps + 1 : 0;
+    }
   }
 
   private getCost(target: object): Cost {
     let cost = this.costs.get(target);
-    if (cost === undefined) this.costs.set(target, cost = { apply: SHORT_MS, draw: this.rowCount / 1_000_000 });
+    if (cost === undefined) this.costs.set(target, cost = { apply: SHORT_MS, draw: this.getRowCount() / 1_000_000, slowSteps: 0 });
     return cost;
   }
 }

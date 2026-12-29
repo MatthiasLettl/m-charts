@@ -1,8 +1,10 @@
+import { getSourceColumn } from '../../client-data-view/core/fieldDecoding.js';
 import { resetColumnIndexes } from '../../xy-plot/core/columnCache.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import { bindClientView } from '../../xy-plot/engine/clientBinding.js';
 import type { XyEngineOptions, XyPlotInstance } from '../../xy-plot/engine/types.js';
 import { createMapViewSource, evaluateMapClientView, hasMapPoints } from '../core/clientView.js';
+import { resetColumnRanges } from '../core/columnRange.js';
 import type { MapColumns } from '../core/types.js';
 import { getMapInternals, screenShapes } from './createMapEngine.js';
 import type { MapPlotInstance, MapPlotOptions } from './types.js';
@@ -22,15 +24,17 @@ export function prepareMapBinding(options: MapPlotOptions): {
   const hasPoints = hasMapPoints(spec);
   const source = createMapViewSource(columns, hasPoints);
   resetColumnIndexes(source, true);
+  resetColumnRanges([source.x, columns.series, ...Object.values(columns.y), ...Object.values(clientView.view.dataset.fields).map(getSourceColumn)]);
   const binding = bindClientView<XyEngineOptions, XyPlotInstance>({
     clientView,
-    evaluate: () => evaluateMapClientView(clientView, source, hasPoints),
+    evaluate: (_, columns) => evaluateMapClientView(clientView, columns, hasPoints),
     name: 'Map',
     needsEvaluation: () => false,
     options: options as unknown as XyEngineOptions,
     // A preview reads the marks that are on the screen, like the selection does afterwards.
     readAggregates: (plot, _columns, { points = [] }) => () =>
       getMapInternals(plot).select(screenShapes.get(points) ?? { kind: 'ground', points }),
+    readSource: (columns) => createMapViewSource(columns as MapColumns, hasPoints),
     source,
   });
   return {
