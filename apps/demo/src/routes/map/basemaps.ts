@@ -112,7 +112,7 @@ export function showStyle(map: MapLibreMap, { name, projection, terrain, themeMo
 }
 
 const loadMapLibre = () => Promise.all([
-  import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl-worker.mjs?url'), import('maplibre-gl/dist/maplibre-gl.css'),
+  import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl-worker.mjs?raw'), import('maplibre-gl/dist/maplibre-gl.css'),
 ]);
 
 /** Loads MapLibre while a page still waits for its rows. */
@@ -125,10 +125,14 @@ export function prepareBasemapMap() {
 export async function createBasemapMap(
   container: HTMLElement, look: BasemapLook, { bearing = 0, center, pitch = 0, zoom }: MapViewport, signal: AbortSignal,
 ): Promise<MapLibreMap> {
-  const [{ AttributionControl, Map, setWorkerUrl }, { default: workerUrl }] = await loadMapLibre();
+  const [{ AttributionControl, Map, getWorkerUrl, setWorkerUrl }, { default: workerSource }] = await loadMapLibre();
   // Removing a map would take the styles of the next one in the same element with it.
   signal.throwIfAborted();
-  setWorkerUrl(workerUrl);
+  // Load MapLibre's self-contained worker as a script with the map code. A
+  // failed worker request leaves vector maps blank while raster tiles still load.
+  // https://github.com/maplibre/maplibre-gl-js/issues/8018
+  // The shared pool can restart its workers for the life of the page.
+  if (!getWorkerUrl()) setWorkerUrl(URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' })));
   const map = new Map({
     attributionControl: false, bearing, center: [center.x, center.y], container, interactive: false, maxPitch: 85, pitch, zoom,
   });

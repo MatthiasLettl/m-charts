@@ -180,6 +180,22 @@ for (const renderer of renderers) {
   });
 }
 
+test.describe('vector maps on a phone', () => {
+  test.use({ deviceScaleFactor: 2.25, hasTouch: true, isMobile: true, viewport: { height: 747, width: 398 } });
+
+  test('draws Zürich when the standalone MapLibre worker cannot be fetched', async ({ page }) => {
+    // The attribution and flight paths appear even if only the archive header loads.
+    await page.route('**/maplibre-gl-worker*.mjs', (route) => route.abort());
+    const ranges: Response[] = [];
+    page.on('response', (response) => { if (response.url().endsWith('.pmtiles')) ranges.push(response); });
+    await page.goto('/m-map?source=zurich&lang=de&theme=dark');
+    await expect(credits(page)).toContainText('OpenStreetMap', { timeout: 40_000 });
+    await expect.poll(() => imageColours(page)).toBeGreaterThan(1000);
+    checkRanges(ranges, ['map']);
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+});
+
 /** Replace only the uncompressed metadata in a copy of an example. */
 function withMetadata(data: Buffer, metadata: object) {
   const copy = Buffer.from(data);
