@@ -8,6 +8,7 @@ import { BLOCK_ROWS } from '../../packages/m-charts/src/m-map/core/spatialOrder.
 import { MapScene } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { createStrokeEnds, findRayEnds } from '../../packages/m-charts/src/m-map/core/strokeTrace.ts';
 import type { MapColumns, MapRayLayer } from '../../packages/m-charts/src/m-map/core/types.ts';
+import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCache.ts';
 
 let state = 9;
@@ -58,6 +59,42 @@ const isMarked = (mask: Uint32Array | null, row: number) => mask === null || (ma
     }
     assert.equal(drawn > count / 2, ray.length !== 0, text);
     assert.ok(decided > 250 || ray.length === 0, `${text}: ${decided}`);
+  }
+}
+
+// Where the map has its edge, a rounding error would put the end on its other side. All rows get there like one row.
+{
+  const x = Float64Array.of(60, -60, 60, 420, -300, 0);
+  const lat = Float64Array.of(-3, 3, 0, -3, -3, 0);
+  const angle = Float64Array.of(87, -87, 90, 87, 87, 90);
+  // To 180 degrees, one time or several times around the world.
+  const findLength = (row: number) => {
+    let [low, high] = [0, Math.PI * EARTH_RADIUS_METERS * 0.999];
+    const goal = Math.sign(Math.sin(angle[row]! * Math.PI / 180)) * (x[row] === 0 ? 180 : 120);
+    for (let step = 0; step < 200; step += 1) {
+      const middle = (low + high) / 2;
+      if (Math.abs(movePosition({ x: x[row]!, y: lat[row]! }, angle[row]!, middle).x - x[row]!) < Math.abs(goal)) low = middle;
+      else high = middle;
+    }
+    return high;
+  };
+  const length = x.map((_, row) => findLength(row));
+  length[0] = 13_356_499.918_534_331;
+  const spec = { layers: [{ ...layer, lengthKey: 'length' }] };
+  for (let row = 0; row < x.length; row += 1) {
+    // Neighbours in the last digits, on both sides of the edge.
+    for (const shift of [-3, -2, -1, 0, 1, 2, 3]) {
+      const end = length[row]! * (1 + shift * 2 ** -52);
+      const repeat = (value: number, size: number) => new Float64Array(size).fill(value);
+      const create = (size: number): MapColumns => ({ ids: [], x: repeat(x[row]!, size), y: { angle: repeat(angle[row]!, size), lat: repeat(lat[row]!, size), length: repeat(end, size) } });
+      const expected = movePosition({ x: x[row]!, y: lat[row]! }, angle[row]!, end).x;
+      const ends = findRayEnds(spec.layers[0]!, create(32_768), 0, 32_768, null);
+      if (!(Math.abs(wrapLongitude(ends.x[5]!) - wrapLongitude(expected)) < 1e-8)) assert.fail(`ray ${row} ends at ${ends.x[5]} instead of ${expected}`);
+      const [all, one] = [calculateMapDomain(create(32_768), spec)!, calculateMapDomain(create(1), spec)!];
+      for (const side of ['max', 'min'] as const) {
+        for (const axis of ['x', 'y'] as const) if (!(Math.abs(all[axis][side] - one[axis][side]) < 1e-8)) assert.fail(`ray ${row}, ${shift}: ${JSON.stringify({ all, one })}`);
+      }
+    }
   }
 }
 
