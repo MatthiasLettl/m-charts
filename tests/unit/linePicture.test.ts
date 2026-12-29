@@ -432,10 +432,8 @@ for (const prepared of [false, true]) {
     series: Array.from({ length: count }, (_, i) => ({ opacity: 0.7, yAxisId: Math.floor(i / runLength) % 2 ? 'b' : 'a' })),
     xLabel: 'X',
   });
-  const scene = new LineScene({
-    columns: createColumns(count, 3500, (i) => 4 + 3 * Math.sin(i % count + i / 2000)), navigatorCssPx: 0,
-    spec: spec(1), viewport: viewport(0, 10),
-  });
+  const columns = createColumns(count, 3500, (i) => 4 + 3 * Math.sin(i % count + i / 2000));
+  const scene = new LineScene({ columns, navigatorCssPx: 0, spec: spec(1), viewport: viewport(0, 10) });
   scene.resize(800, 400, 800);
   scene.getFrame();
   scene.update({ viewport: viewport(1, 7) });
@@ -505,6 +503,70 @@ for (const prepared of [false, true]) {
     settle(count / runLength);
   }
   scene.dispose();
+
+  // Two groups can both abandon their strips on every jump. Even without a cached
+  // wider view they should start on the newly visible lines in that same frame.
+  const jumping = new LineScene({ columns, navigatorCssPx: 0, spec: spec(12), viewport: viewport(0, 0.5) });
+  jumping.resize(800, 400, 800);
+  jumping.getFrame();
+  for (let frame = 1; frame <= 12; frame++) {
+    jumping.update({ viewport: viewport(frame * 0.75, 0.5) });
+    const { draws } = jumping.getFrame(0, true);
+    assert.ok(draws.some(({ kind }) => kind === 'line'), `no line at jump ${frame}`);
+  }
+  jumping.dispose();
+
+  // Finding the ends of a middle slice spans several frames. New selections must
+  // leave time for the base lines and let every group display a fresh highlight.
+  const rows = 20_000;
+  const indices = Uint32Array.from({ length: count * rows }, (_, i) => i);
+  const moving = new LineScene({
+    columns: createColumns(count, rows, (i) => 4 + 3 * Math.sin(i % count + i / 2000)), navigatorCssPx: 0,
+    spec: spec(6), selectedSourceIndices: indices, viewport: viewport(0, 1),
+  });
+  moving.resize(800, 400, 800);
+  moving.getFrame();
+  const groups = [...moving['pictures']].filter(([key]) => key.startsWith('selection:')).map(([, pictures]) => pictures);
+  assert.equal(groups.length, 4);
+  let visible = false;
+  for (let frame = 1; frame <= 180; frame++) {
+    const selectedSourceIndices = indices.subarray(indices.length / 4 + frame, 3 * indices.length / 4 + frame);
+    moving.update({ selectedSourceIndices, ...(frame === 10 && { viewport: viewport(4, 1) }) });
+    const { draws } = moving.getFrame(0, true);
+    if (frame >= 10 && frame < 20 && draws.some(({ kind }) => kind === 'line')) visible = true;
+    const active = [...moving['pictures'].values()].flatMap(({ next, shown }) => [next, shown]).filter((picture) => picture?.isPreparing);
+    assert.ok(active.length <= 2);
+  }
+  assert.ok(visible, 'the selection search blocked the lines after the viewport jump');
+  for (const { shown } of groups) {
+    const { levels, seriesStart } = shown!.content.layers[0]!;
+    assert.ok(!levels.isActive(seriesStart) && levels.isActive(seriesStart + rows / 2));
+  }
+  // When the brush stops, a later frame must pick up the final update on its own.
+  moving.update({ selectedSourceIndices: indices.subarray(indices.length * 3 / 4) });
+  moving.getFrame(0);
+  for (let frame = 0; moving.isCoarse && frame < 60; frame++) moving.getFrame(performance.now() + 100);
+  assert.equal(moving.isCoarse, false);
+  for (const { shown } of groups) {
+    const { levels, seriesStart, seriesEnd } = shown!.content.layers[0]!;
+    assert.ok(!levels.isActive(seriesStart + rows / 2) && levels.isActive(seriesEnd - 1));
+  }
+  // Ignore any unfinished snapshot when an exact frame is requested.
+  moving.update({ selectedSourceIndices: indices.subarray(indices.length / 4, indices.length * 3 / 4) });
+  moving.getFrame(0);
+  moving.update({ selectedSourceIndices: indices.subarray(0, indices.length / 4) });
+  moving.getFrame();
+  assert.equal(moving.isCoarse, false);
+  for (const { shown } of groups) {
+    const { levels, seriesStart } = shown!.content.layers[0]!;
+    assert.ok(levels.isActive(seriesStart) && !levels.isActive(seriesStart + rows / 2));
+  }
+  moving.update({ selectedSourceIndices: indices.subarray(indices.length / 4, indices.length * 3 / 4) });
+  moving.getFrame(0);
+  moving.update({ selectedSourceIndices: new Uint32Array(0) });
+  moving.getFrame(0);
+  assert.equal([...moving['pictures'].keys()].some((key) => key.startsWith('selection:')), false);
+  moving.dispose();
 }
 
 // Panning only the second scale or replacing the selection must invalidate the right pictures.

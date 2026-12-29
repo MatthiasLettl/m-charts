@@ -147,18 +147,15 @@ export class LinePicture {
   prepare(area: LineArea, roomPx: number, deadline: number, yieldBetweenStrips = false): boolean {
     const [start, end] = this.getColumns(area, roomPx);
     // Do not keep the coverage grid of an abandoned pan or margin.
-    const previousCount = this.strips.length;
     this.trimStrips(start, end, true);
-    // If a fast pan abandoned the strip we were working on, give other pictures a turn.
-    let pause = yieldBetweenStrips && previousCount !== this.strips.length;
-    while (!pause) {
+    for (;;) {
       const strip = this.replacement ??
         this.strips.find((other) => !other.isComplete && other.start < end && other.end > start) ?? this.addStrip(start, end);
       if (strip === null) return true;
       if (!strip.build(deadline)) return false;
       if (strip === this.replacement) this.replace(strip);
       // A pan can uncover more columns every frame. Leave the next strip for a later turn.
-      pause = yieldBetweenStrips && performance.now() >= deadline;
+      if (yieldBetweenStrips && performance.now() >= deadline) break;
     }
     return this.findMissing(start, end) === null;
   }
@@ -173,9 +170,9 @@ export class LinePicture {
     return left + (this.origin - xMin) * xScale + column * xScale / this.area.xScale;
   }
 
-  /** Forgets strips that are further away than the width of the area. */
-  trim(area: LineArea): void {
-    this.trimStrips(...this.getColumns(area, area.right - area.left), false);
+  /** Keep completed strips one view beyond the edges, or drop just the unfinished work outside the view. */
+  trim(area: LineArea, unfinished = false): void {
+    this.trimStrips(...this.getColumns(area, unfinished ? 0 : area.right - area.left), unfinished);
   }
 
   private trimStrips(start: number, end: number, onlyUnfinished: boolean): void {
