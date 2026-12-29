@@ -4,6 +4,7 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 
 import type { createBasemapMap } from '../../apps/demo/src/routes/map/basemaps.ts';
 import { ZURICH, type ArchiveKind } from '../../apps/demo/src/routes/map/zurich.ts';
+import { mapWithLeaf, serveArchives } from './archiveServer.ts';
 import { answerMapTiles } from './basemapTiles.ts';
 
 const renderers = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1' ? ['webgl2', 'webgpu'] : ['webgl2'];
@@ -11,6 +12,12 @@ const source = (page: Page, name: string) => page.getByTestId('map-source').getB
 const credits = (page: Page) => page.locator('.maplibregl-ctrl-attrib');
 const files: ArchiveKind[] = ['map', 'aerial', 'terrain'];
 const privateName = 'my local file.pmtiles';
+// Keep these independent of the UI so a swapped provider URL fails the test.
+const WORLD_URLS = {
+  map: 'https://tiles.jasontally.com/basemap.pmtiles',
+  aerial: 'https://download.mapterhorn.com/imagery/planet.pmtiles',
+  terrain: 'https://download.mapterhorn.com/planet.pmtiles',
+};
 
 test.use({ actionTimeout: 10_000 });
 test.beforeEach(async ({ page }) => {
@@ -54,7 +61,7 @@ function checkRanges(responses: Response[], kinds: ArchiveKind[]) {
   expect(new Set(responses.map((response) => new URL(response.url()).pathname))).toEqual(new Set(kinds.map((kind) => ZURICH[kind].path)));
   for (const kind of kinds) {
     const { bytes, path } = ZURICH[kind];
-    const chunks = responses.filter((response) => response.url().endsWith(path));
+    const chunks = responses.filter((response) => new URL(response.url()).pathname === path);
     expect(chunks.length).toBeGreaterThan(1);
     let sum = 0;
     for (const chunk of chunks) {
@@ -125,7 +132,7 @@ for (const renderer of renderers) {
     expect(requests.every((url) => new URL(url).origin === origin && url.endsWith('.pmtiles'))).toBe(true);
 
     await page.getByText('Download demo files').click();
-    await expect(page.getByText('open it under “Your files”')).toBeVisible();
+    await expect(page.getByText('open it under “Your sources”')).toBeVisible();
     const downloads = new Map<ArchiveKind, Buffer>();
     for (const kind of files) {
       const downloading = page.waitForEvent('download');
@@ -139,7 +146,7 @@ for (const renderer of renderers) {
       downloads.set(kind, bytes);
     }
 
-    await source(page, 'Your files');
+    await source(page, 'Your sources');
     requests.length = 0;
     const positions = page.getByRole('checkbox', { name: 'Positions' });
     await expect(positions).not.toBeChecked();
@@ -183,6 +190,30 @@ for (const renderer of renderers) {
 test.describe('vector maps on a phone', () => {
   test.use({ deviceScaleFactor: 2.25, hasTouch: true, isMobile: true, viewport: { height: 747, width: 398 } });
 
+  test('tilts directly into terrain without losing edge tiles and keeps relief in 2D', async ({ page }) => {
+    await page.setViewportSize({ width: 398, height: 858 });
+    await page.goto('/m-map?source=zurich&lang=de&theme=dark');
+    await expect(credits(page)).toContainText('OpenStreetMap', { timeout: 40_000 });
+    await expect.poll(() => imageColours(page)).toBeGreaterThan(1000);
+    const state = await observeMap(page);
+    const terrain = page.getByRole('checkbox', { name: /Gelände/u });
+    const pitch = () => state.evaluate(({ map }) => map?.areTilesLoaded() && Math.round(map.getPitch()));
+    await page.getByRole('button', { name: 'Zur 3D-Ansicht wechseln' }).click();
+    await expect.poll(pitch).toBe(50);
+    await expect(terrain).toBeChecked();
+    await expect.poll(() => state.evaluate(({ map }) => map!.queryTerrainElevation([8.55, 47.46]) ?? 0)).toBeGreaterThan(400);
+    await page.getByRole('button', { name: 'Zur 2D-Ansicht wechseln' }).click();
+    await expect.poll(pitch).toBe(0);
+    const relief = () => state.evaluate(({ map }) =>
+      map?.getStyle()?.layers.filter(({ type }) => type === 'color-relief' || type === 'hillshade').map(({ type }) => type));
+    expect(await relief()).toEqual(['color-relief', 'hillshade']);
+    await page.getByTestId('archive-basemap').getByRole('button', { name: 'Luftbild' }).click();
+    await expect(credits(page)).toContainText('VersaTiles');
+    expect(await relief()).toEqual([]);
+    await expect(terrain).toBeChecked();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+  });
+
   test('draws Zürich when the standalone MapLibre worker cannot be fetched', async ({ page }) => {
     // The attribution and flight paths appear even if only the archive header loads.
     await page.route('**/maplibre-gl-worker*.mjs', (route) => route.abort());
@@ -209,6 +240,208 @@ function withMetadata(data: Buffer, metadata: object) {
 
 const example = (kind: ArchiveKind) => readFile(`apps/demo/public${ZURICH[kind].path}`);
 
+test('world suggestions only fill the address and keep the view across different maximum zooms', async ({ page }) => {
+  // Serve small real tiles at the suggested addresses. Never contact a provider in CI.
+  const shared = { attribution: '<a href="https://mapterhorn.com/attribution">© Mapterhorn</a>' };
+  const data = {
+    map: await example('map'),
+    aerial: withMetadata(await example('aerial'), shared),
+    terrain: withMetadata(await example('terrain'), shared),
+  };
+  data.map[101] = 15; // Protomaps goes to z15, imagery to z13.
+  const requests = new Set<string>();
+  await page.route(/^https:\/\//u, async (route) => {
+    const url = route.request().url();
+    requests.add(url);
+    const kind = files.find((key) => WORLD_URLS[key] === url);
+    const range = /^bytes=(\d+)-(\d+)$/u.exec(route.request().headers().range ?? '');
+    if (!kind || !range) return route.abort();
+    const bytes = data[kind];
+    const start = Number(range[1]);
+    const end = Math.min(Number(range[2]), bytes.length - 1);
+    await route.fulfill({
+      status: 206, body: bytes.subarray(start, end + 1),
+      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Range': `bytes ${start}-${end}/${bytes.length}` },
+    });
+  });
+  await page.goto('/m-map?source=local&renderer=webgl2');
+  await expect(page.getByTestId('map-route-host')).toHaveAttribute('data-render-state', 'ready', { timeout: 40_000 });
+  const state = await observeMap(page);
+  const providers = { map: 'Protomaps · Jason Tally', aerial: 'Mapterhorn Imagery', terrain: 'Mapterhorn Terrain' };
+  const labels = { map: 'Basemap', aerial: 'Aerial imagery', terrain: 'Elevation' };
+  const layer = (kind: ArchiveKind) => page.getByRole('group', { name: labels[kind], exact: true });
+  for (const kind of files) {
+    const row = layer(kind);
+    await row.getByRole('button', { name: `Enter URL for ${labels[kind]}` }).click();
+    await row.getByRole('button', { name: new RegExp(providers[kind], 'u') }).click();
+    await expect(row.getByRole('textbox')).toHaveValue(WORLD_URLS[kind]);
+    await expect(row.getByRole('textbox')).toBeFocused();
+  }
+  expect(requests.size).toBe(0);
+  const open = async (kind: ArchiveKind) => {
+    await layer(kind).getByRole('button', { name: 'Open' }).click();
+    await expect(layer(kind).getByRole('textbox')).toHaveCount(0);
+    await expect(credits(page)).toContainText(providers[kind]);
+    await expect.poll(() => state.evaluate(({ map }) => map?.loaded())).toBe(true);
+  };
+  await open('map');
+  await expect(credits(page).getByRole('link', { name: /OpenStreetMap/u })).toHaveAttribute('href', 'https://www.openstreetmap.org/copyright');
+  expect([...requests]).toEqual([WORLD_URLS.map]);
+  const zoom = () => state.evaluate(({ map }) => map!.getZoom());
+  const start = await zoom();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(zoom).toBeCloseTo(start + 1);
+  await open('aerial');
+  expect(await zoom()).toBeCloseTo(start + 1);
+  expect(await state.evaluate(({ map }) => map!.getMaxZoom())).toBe(16);
+  await expect(credits(page)).not.toContainText('OpenStreetMap');
+  await expect(credits(page).getByRole('link', { name: /Copernicus/u })).toHaveAttribute('href', '/world-sources.txt');
+  await layer('terrain').getByRole('button', { name: 'Open' }).click();
+  await page.getByRole('checkbox', { name: /Terrain/u }).check();
+  await expect(credits(page).getByRole('link', { name: 'Mapterhorn Terrain' })).toHaveAttribute('href', 'https://mapterhorn.com/attribution/');
+  await page.getByTestId('archive-basemap').getByRole('button', { name: 'Protomaps' }).click();
+  await expect(credits(page)).toContainText('Jason Tally');
+  await expect(credits(page)).not.toContainText('Imagery');
+  expect(await zoom()).toBeCloseTo(start + 1);
+  expect(await state.evaluate(({ map }) => map!.getMaxZoom())).toBe(18);
+  expect(requests).toEqual(new Set(Object.values(WORLD_URLS)));
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('opens remote archives on demand and mixes them with files without sharing the address or view', async ({ page }) => {
+  const server = await serveArchives();
+  try {
+    await page.context().addCookies([{ url: server.origin, name: 'visitor', value: 'private' }]);
+    const responses: Response[] = [];
+    page.on('response', (r) => { if (r.url().startsWith(server.origin)) responses.push(r); });
+    await page.goto('/m-map?source=local&renderer=webgl2');
+    const host = page.getByTestId('map-route-host');
+    await expect(host).toHaveAttribute('data-render-state', 'ready', { timeout: 40_000 });
+    const state = await observeMap(page);
+    const open = async (kind: ArchiveKind, name: string, query = '') => {
+      await page.getByRole('button', { name: `Enter URL for ${name}` }).click();
+      const field = page.getByRole('textbox', { name: `URL for ${name}` });
+      await expect(field).toBeFocused();
+      await field.fill(`${server.origin}${ZURICH[kind].path}${query}`);
+      if (kind === 'map') expect(server.requests).toEqual([]);
+      await field.press('Enter');
+      await expect(field).toHaveCount(0);
+    };
+    const loaded = () => state.evaluate(({ map }) => map?.loaded() && map.areTilesLoaded());
+    await open('map', 'Basemap', '?token=for-this-tab');
+    await expect(credits(page)).toContainText('OpenStreetMap');
+    await expect.poll(loaded).toBe(true);
+    await expect.poll(() => state.evaluate(({ map }) => map!.queryRenderedFeatures({ layers: ['cities'] })
+      .some((feature) => feature.properties.name === 'Zürich'))).toBe(true);
+    expect(server.requests.every((url) => url.endsWith('?token=for-this-tab'))).toBe(true);
+    checkRanges(responses, ['map']);
+    await open('aerial', 'Aerial imagery', '?hidden');
+    await expect(credits(page)).toContainText('swisstopo');
+    await expect.poll(loaded).toBe(true);
+    await expect.poll(() => imageColours(page)).toBeGreaterThan(2000);
+    checkRanges(responses, ['aerial']);
+    await page.getByTestId('local-map').setInputFiles(`apps/demo/public${ZURICH.map.path}`);
+    await expect(credits(page)).toContainText('OpenStreetMap');
+    await expect.poll(loaded).toBe(true);
+    await open('terrain', 'Elevation');
+    await page.getByRole('button', { name: 'Switch to 3D' }).click();
+    await expect.poll(() => state.evaluate(({ map }) => Math.round(map!.getPitch()))).toBe(50);
+    await expect.poll(() => state.evaluate(({ map }) => map!.queryTerrainElevation([8.55, 47.46]) ?? 0)).toBeGreaterThan(400);
+    await expect.poll(loaded).toBe(true);
+    expect(responses.length).toBeGreaterThan(2);
+    expect(responses.every((response) => response.url().endsWith(ZURICH.terrain.path) && response.status() === 206)).toBe(true);
+    expect(new URL(page.url()).searchParams.has('map')).toBe(false);
+    expect(page.url()).not.toContain('for-this-tab');
+    await page.getByRole('button', { name: 'Remove URL for Elevation' }).click();
+    await expect(page.getByRole('button', { name: 'Enter URL for Elevation' })).toBeFocused();
+    await expect(credits(page)).not.toContainText('Mapterhorn');
+    await page.getByRole('button', { name: 'Switch to 2D' }).click();
+    await expect.poll(() => state.evaluate(({ map }) => map!.getPitch())).toBe(0);
+    await expect(page.getByRole('button', { name: 'Switch to 3D' })).toHaveCount(0);
+    const count = server.requests.length;
+    await page.reload();
+    await expect(host).toHaveAttribute('data-render-state', 'ready');
+    await expect(page.getByText('Open a basemap or aerial image', { exact: false })).toBeVisible();
+    expect(server.requests).toHaveLength(count);
+  } finally { server.close(); }
+});
+
+test('retries a remote directory after a temporary outage', async ({ page }) => {
+  const { data, start } = await mapWithLeaf();
+  let offline = true;
+  let version = '"original"';
+  let headers = 0;
+  let leafReads = 0;
+  await page.route('**/region.pmtiles', (route) => {
+    const [from, to] = route.request().headers().range.slice(6).split('-').map(Number);
+    if (from === 0) headers++;
+    if (from === start) leafReads++;
+    if (offline && from === start) return route.fulfill({ status: 503 });
+    return route.fulfill({
+      status: 206, headers: { 'Content-Range': `bytes ${from}-${to}/${data.length}`, ETag: version },
+      body: data.subarray(from, to + 1),
+    });
+  });
+  await page.goto('/m-map?source=local');
+  await expect(page.getByTestId('map-route-host')).toHaveAttribute('data-render-state', 'ready', { timeout: 40_000 });
+  const state = await observeMap(page);
+  await page.getByRole('button', { name: 'Enter URL for Basemap' }).click();
+  const field = page.getByTestId('url-map');
+  await field.fill(new URL('/region.pmtiles', page.url()).href);
+  await field.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Some map data could not be read.');
+  await expect.poll(() => state.evaluate(({ map }) => map?.areTilesLoaded())).toBe(true);
+  offline = false;
+  // A retry may recover the same archive, but cannot open a different one.
+  version = '"replacement"';
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(() => headers).toBe(2);
+  await expect(page.getByRole('alert')).toContainText('open its URL again');
+  version = '"original"';
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(() => state.evaluate(({ map }) => map?.queryRenderedFeatures({ layers: ['cities'] })
+    .some((feature) => feature.properties.name === 'Zürich'))).toBe(true);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(leafReads).toBe(2);
+});
+
+test('keeps a working map on a URL error and cancels superseded downloads', async ({ page }) => {
+  const server = await serveArchives();
+  try {
+    await page.goto('/m-map?source=local&lang=de');
+    await page.getByTestId('local-map').setInputFiles(`apps/demo/public${ZURICH.map.path}`);
+    await expect(credits(page)).toContainText('OpenStreetMap', { timeout: 40_000 });
+    const toggle = page.getByRole('button', { name: 'URL eingeben für Grundkarte' });
+    await toggle.click();
+    const field = page.getByTestId('url-map');
+    const submit = async (url: string) => {
+      await field.fill(url);
+      await page.getByRole('button', { name: 'Öffnen', exact: true }).click();
+    };
+    await submit('file:///example.pmtiles');
+    await expect(page.getByRole('alert')).toContainText('HTTPS');
+    expect(server.requests).toEqual([]);
+    const url = server.origin + ZURICH.map.path;
+    for (const [mode, error] of [
+      ['private', 'CORS'], ['tilejson', 'direkten Link'], ['whole', 'Teilabrufe'], ['wrong', 'Teilabrufe'], ['changed', 'geändert'],
+    ] as const) {
+      await submit(`${url}?${mode}`);
+      await expect(page.getByRole('alert')).toContainText(error);
+      await expect(credits(page)).toContainText('OpenStreetMap');
+    }
+    await expect.poll(() => server.cancelled).toContain('whole');
+    await submit(server.origin + ZURICH.aerial.path);
+    await expect(page.getByRole('alert')).toContainText('Protomaps-v4-Archiv');
+    await submit(`${url}?slow`);
+    await expect.poll(() => server.requests.at(-1)).toContain('?slow');
+    await field.press('Escape');
+    await expect(toggle).toBeFocused();
+    await expect.poll(() => server.cancelled).toContain('slow');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await expect(credits(page)).toContainText('OpenStreetMap');
+  } finally { server.close(); }
+});
+
 function outsideZurich(data: Buffer) {
   const copy = Buffer.from(data);
   copy.writeInt32LE(-1230000000, 102); // west and east, in 10⁻⁷ degrees
@@ -233,14 +466,27 @@ test.describe('local files on a phone', () => {
     await expect(page.getByTestId('map-route-host')).toHaveAttribute('data-render-state', 'ready', { timeout: 40_000 });
     await expect(page.getByRole('heading', { name: 'Kartenquelle' })).toBeVisible();
     const sources = page.getByRole('group', { name: 'Kartenquelle' }).getByRole('button');
-    await expect(sources).toHaveText(['Kartendienst', 'Demo-Dateien', 'Eigene Dateien']);
+    await expect(sources).toHaveText(['Kartendienst', 'Demo-Dateien', 'Eigene Quellen']);
+    // Leave the bottom half free for the on-screen keyboard and browser controls.
+    await page.getByRole('button', { name: 'URL eingeben für Höhenmodell' }).tap();
+    const suggestion = page.getByRole('button', { name: /Mapterhorn Terrain.*URL einsetzen/u });
+    await expect.poll(() => suggestion.evaluate((b) => b.getBoundingClientRect().bottom / innerHeight)).toBeLessThan(0.5);
+    // The suggestion can still be tappable when the sticky header covers the field.
+    const field = page.getByTestId('url-terrain');
+    await field.evaluate((input) => window.scrollBy(0, input.getBoundingClientRect().top - 28));
+    await suggestion.tap();
+    await expect(field).toHaveValue(WORLD_URLS.terrain);
+    await expect(field).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => field.evaluate((input) =>
+      input.getBoundingClientRect().top >= document.querySelector('header')!.getBoundingClientRect().bottom)).toBe(true);
+    await field.press('Escape');
     const vector = await example('map');
     const aerial = await example('aerial');
     const terrain = await example('terrain');
     await set('map', vector);
     await expect(credits(page)).toContainText('OpenStreetMap');
     await set('map', vector.subarray(0, 17000));
-    await expect(page.getByRole('alert')).toContainText('Datei nicht lesbar');
+    await expect(page.getByRole('alert')).toContainText('Archiv nicht lesbar');
     await set('map', withMetadata(vector, { vector_layers: [{ id: 'roads', fields: { class: 'String' } }] }));
     await expect(page.getByRole('alert')).toContainText('Protomaps-v4-Archiv');
     await expect(credits(page)).toContainText('OpenStreetMap');
@@ -253,6 +499,7 @@ test.describe('local files on a phone', () => {
     await set('map', outsideZurich(vector));
     await expect(page.getByTestId('map-approach')).toHaveCount(0);
     await page.getByRole('button', { name: 'Datei entfernen für Luftbild' }).click();
+    await expect(page.getByRole('button', { name: 'Datei wählen für Luftbild' })).toBeFocused();
     await set('map', vector);
     await set('terrain', aerial);
     await expect(page.getByRole('alert')).toContainText('Terrarium');
@@ -268,6 +515,18 @@ test.describe('local files on a phone', () => {
     await set('aerial', withMetadata(terrain, { tile_schema: 'terrarium' }));
     await expect(page.getByRole('alert')).toContainText('PNG, JPEG oder WebP');
     await expect(page.getByRole('button', { name: 'Datei entfernen für Luftbild' })).toHaveCount(0);
+    // Both Mapterhorn planet archives credit the same provider without an encoding tag.
+    const shared = { attribution: '© Mapterhorn' };
+    await set('aerial', withMetadata(terrain, shared));
+    await expect(page.getByRole('alert')).toContainText('PNG, JPEG oder WebP');
+    await set('aerial', withMetadata(aerial, { ...shared, tile_schema: 'dem/mapbox' }));
+    await expect(page.getByRole('alert')).toContainText('PNG, JPEG oder WebP');
+    await set('aerial', withMetadata(aerial, shared));
+    await expect(page.getByRole('button', { name: 'Datei entfernen für Luftbild' })).toBeVisible();
+    await set('terrain', withMetadata(aerial, shared));
+    await expect(page.getByRole('alert')).toContainText('Terrarium');
+    await set('terrain', withMetadata(terrain, shared));
+    await expect(page.getByRole('alert')).toHaveCount(0);
     const url = 'https://example.invalid/tile';
     await set('aerial', withMetadata(aerial, { attribution: `<img src="${url}"/>My images`, tiles: [url] }));
     await expect(credits(page)).toContainText('My images');
@@ -289,7 +548,7 @@ test.describe('local files on a phone', () => {
     await expect(page.getByTestId('map-dataset').getByRole('button', { name: 'Streaming' })).toHaveAttribute('aria-pressed', 'true');
     await expect(credits(page)).toContainText('OpenStreetMap', { timeout: 20_000 });
     await page.reload();
-    await expect(page.getByText('Wähle eine lokale Grundkarte', { exact: false })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText('Öffne eine Grundkarte', { exact: false })).toBeVisible({ timeout: 20_000 });
     expect(external).toEqual([]);
   });
 });
@@ -303,7 +562,7 @@ test('remembers the display before the approach when changing flight datasets', 
   await expect.poll(() => new URL(page.url()).searchParams.get('map')).toContain(',177,51');
   await dataset.getByRole('button', { name: 'Streaming' }).click();
   await expect(positions).toBeDisabled();
-  await source(page, 'Your files');
+  await source(page, 'Your sources');
   await expect(positions).toBeChecked();
   await dataset.getByRole('button', { name: 'One day of flights' }).click();
   await expect(positions).toBeEnabled();
@@ -323,7 +582,7 @@ test('a later approach cannot change the display of an earlier history entry', a
   await page.goBack();
   await expect(dataset.getByRole('button', { name: 'Streaming' })).toHaveAttribute('aria-pressed', 'true');
   await dataset.getByRole('button', { name: 'One day of flights' }).click();
-  await source(page, 'Your files');
+  await source(page, 'Your sources');
   await expect(heights.getByRole('button', { name: 'Ground' })).toHaveAttribute('aria-pressed', 'true');
 });
 

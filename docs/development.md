@@ -249,12 +249,23 @@ out of both directories above, unset `M_CHARTS_MAP_ORIGIN` and run
 `prepare:maps`. It reports the new size and digest at the first mismatch.
 Update that entry after review, then repeat for the remaining files.
 
-The demo loads the PMTiles protocol only on demand. A local file must be
+The demo loads the PMTiles protocol only on demand. Files and URLs must provide
 PMTiles v3 with uncompressed or gzip data. The style uses the
 [Protomaps v4 schema](https://docs.protomaps.com/basemaps/layers), including
 `kind` in `roads`, `places` and `water`. Raster tiles are square, 256 or 512 px.
 Images may be JPEG, PNG or WebP. Elevation uses lossless WebP or PNG with
 `encoding: terrarium`, `tile_schema: dem/terrarium` or Mapterhorn attribution.
+Use a direct HTTPS URL under **Your sources**. The browser requests byte
+ranges without credentials or a referrer. The host must return `206` and
+[allow the demo origin](https://docs.protomaps.com/pmtiles/cloud-storage).
+Expose `Content-Range` and a strong `ETag` so the demo can check offsets and
+detect a replacement. Prefer a versioned archive. The demo accepts HTTP
+when served over HTTP for local testing. No URL is read from the page link.
+The optional worldwide URLs in `archives.ts` only fill the form. When
+changing one, verify range access and the visible credits, check the
+[provider notices](../apps/demo/public/world-sources.txt) and update them.
+Both [Mapterhorn archives](https://mapterhorn.com/data-access/) share the
+same attribution. Imagery uses lossy WebP and terrain uses lossless WebP.
 Test all three with `pnpm test:e2e:gpu tests/e2e/mapArchives.spec.ts`.
 
 ### Demo pipeline controls

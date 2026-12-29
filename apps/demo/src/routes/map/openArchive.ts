@@ -1,16 +1,10 @@
 import { bytesToHeader, Compression, FileSource, PMTiles, tileIdToZxy, TileType, type Header } from 'pmtiles';
 
 import type { Archive, Bounds } from './archives.ts';
+import { RemoteArchive } from './remoteArchive.ts';
 import { ZURICH, ZURICH_BOUNDS, type ArchiveKind } from './zurich.ts';
 
 let serial = 0;
-// FileSource normally uses the file name as its protocol key. Two choices
-// can have the same name. Keep names and paths out of URLs and error logs.
-// https://pmtiles.io/typedoc/classes/FileSource.html
-class LocalSource extends FileSource {
-  private readonly key = `local-${++serial}`;
-  getKey() { return this.key; }
-}
 
 const supported = (compression: Compression) => compression === Compression.None || compression === Compression.Gzip;
 
@@ -35,13 +29,28 @@ async function sampleTile(pmtiles: PMTiles, h: Header) {
   return result.data;
 }
 
-/** Never follow URLs or pass HTML from a file to MapLibre. Return null for
- * a readable archive of the wrong kind. Leave the last working file in place. */
-export async function openArchive(file: File, kind: ArchiveKind): Promise<Archive | null> {
-  const header = await file.slice(0, 127).arrayBuffer();
-  if (!/\.pmtiles$/iu.test(file.name) || new TextDecoder().decode(header.slice(0, 8)) !== 'PMTiles\x03') throw new Error('archive');
-  checkHeader(bytesToHeader(header), file.size);
-  const pmtiles = new PMTiles(new LocalSource(file));
+/** Never follow URLs or pass HTML from the metadata to MapLibre. Return null
+ * for a readable archive of the wrong kind. */
+export async function openArchive(input: File | URL, kind: ArchiveKind, signal: AbortSignal): Promise<Archive | null> {
+  signal.throwIfAborted();
+  if (input instanceof File && !/\.pmtiles$/iu.test(input.name)) throw new Error('archive');
+  const source = input instanceof File ? new FileSource(input) : new RemoteArchive(input, signal);
+  const fileSize = () => source instanceof FileSource ? source.file.size : source.size;
+  // Neither duplicate file names nor query strings belong in protocol keys.
+  // https://pmtiles.io/typedoc/interfaces/Source.html
+  const key = `archive-${++serial}`;
+  const pmtiles = new PMTiles({
+    getKey: () => key,
+    async getBytes(offset, length, cancel) {
+      const bytes = await source.getBytes(offset, length, cancel);
+      if (offset === 0) {
+        const header = bytes.data.slice(0, 127);
+        if (new TextDecoder().decode(header.slice(0, 8)) !== 'PMTiles\x03') throw new Error('archive');
+        checkHeader(bytesToHeader(header), fileSize() ?? Number.MAX_SAFE_INTEGER);
+      }
+      return bytes;
+    },
+  });
   const h = await pmtiles.getHeader();
   const bounds: Bounds = [h.minLon, Math.max(h.minLat, -85.051129), h.maxLon, Math.min(h.maxLat, 85.051129)];
   if (bounds[1] >= bounds[3]) throw new Error('archive');
@@ -61,15 +70,21 @@ export async function openArchive(file: File, kind: ArchiveKind): Promise<Archiv
     const encoding = meta.encoding ?? meta.tile_schema;
     const mapterhorn = typeof meta.attribution === 'string' && /\bmapterhorn\b/iu.test(meta.attribution);
     const terrarium = encoding === 'terrarium' || encoding === 'dem/terrarium';
+    // Both Mapterhorn products have the same credit. Their imagery is lossy
+    // WebP (VP8), whereas terrain preserves the height channels (VP8L).
+    // https://mapterhorn.com/data-access/
+    // https://developers.google.com/speed/webp/docs/riff_container
+    const webp = h.tileType === TileType.Webp ? new TextDecoder().decode(tile.slice(12, 16)) : undefined;
+    // An extractor may name just the channels. Never override an explicit encoding.
+    const channelsOnly = meta.encoding === undefined && (encoding === undefined || encoding === 'rgb' || encoding === 'rgba');
     if (kind === 'terrain') {
-      // The colour channels encode numbers. A lossy image corrupts them.
-      const lossless = h.tileType === TileType.Png ||
-        (h.tileType === TileType.Webp && new TextDecoder().decode(tile.slice(12, 16)) === 'VP8L');
-      // Some extractors label Mapterhorn's raw channels as RGB(A). That
-      // says nothing about the height encoding. Respect explicit DEM tags.
-      const channelsOnly = meta.encoding === undefined && (encoding === undefined || encoding === 'rgb' || encoding === 'rgba');
+      const lossless = h.tileType === TileType.Png || webp === 'VP8L';
       if (!lossless || !(terrarium || (channelsOnly && mapterhorn))) return null;
-    } else if (terrarium || mapterhorn || meta.encoding !== undefined || String(encoding).startsWith('dem/')) return null;
+    } else if (mapterhorn) {
+      // Re-encoded imagery may be JPEG. Neither lossy format can preserve Terrarium heights.
+      const lossy = h.tileType === TileType.Jpeg || webp === 'VP8 ';
+      if (!channelsOnly || !lossy) return null;
+    } else if (terrarium || meta.encoding !== undefined || String(encoding).startsWith('dem/')) return null;
     const image = await createImageBitmap(new Blob([tile]));
     tileSize = image.width;
     const square = tileSize === image.height;
@@ -77,10 +92,11 @@ export async function openArchive(file: File, kind: ArchiveKind): Promise<Archiv
     if (!square || (tileSize !== 256 && tileSize !== 512)) return null;
   }
   const credit = typeof meta.attribution === 'string' ? meta.attribution.replace(/<[^>]*>/gu, '').replaceAll('&copy;', '©').trim() : '';
-  const isExample = meta['m-charts:zurich'] === kind && file.size === ZURICH[kind].bytes &&
+  const isExample = meta['m-charts:zurich'] === kind && (fileSize() ?? h.tileDataOffset + (h.tileDataLength ?? 0)) === ZURICH[kind].bytes &&
     bounds.every((value, i) => value === ZURICH_BOUNDS[i]);
+  const origin = input instanceof File ? { name: input.name } : { name: input.host, url: input };
   return {
-    bounds, local: { credit, name: file.name, pmtiles }, maxZoom: h.maxZoom, minZoom: h.minZoom, tileSize, vector,
+    bounds, custom: { credit, ...origin, pmtiles }, maxZoom: h.maxZoom, minZoom: h.minZoom, tileSize, vector,
     ...(isExample && { sample: kind }),
   };
 }

@@ -54,16 +54,30 @@ gets none of your rows.
 **PMTiles.** The [map demo](https://m-charts.matthiaslettl.com/m-map) starts with
 a world map from an external provider (**Map service**). Under **Map source**,
 choose **Demo files** to explore Zurich. The browser reads only the data
-needed for the current view from the archives on the demo site. Try the
-street map, switch to aerial imagery or turn on terrain for the approach
-to Zurich Airport. Download an archive and open it under **Your files** to
-see the same map from your device without uploading it.
+needed for the current view from the archives on the demo site. **Terrain**
+adds elevation colors and shaded relief to street maps. **3D** by the compass
+tilts the view and turns on terrain. Aerial imagery follows the ground and
+keeps its colors. **2D** returns to the view from above.
+
+Under **Your sources**, open a PMTiles file from your device or enter its
+direct HTTPS address and choose **Open**. You can mix files and URLs for
+the basemap, aerial imagery and elevation. Try this with the downloads under
+**Demo files**. Local files stay on your device. The demo keeps the addresses
+out of shared links. A remote host sees which parts of the archive you request
+and must support [HTTP range requests and CORS](https://docs.protomaps.com/pmtiles/cloud-storage).
+
+To try a worldwide archive, select **URL** for a layer, then **Insert URL**.
+You can edit the address. Only **Open** contacts the provider.
+[Jason Tally](https://tiles.jasontally.com/en/) independently hosts the
+Protomaps basemap. [Mapterhorn](https://mapterhorn.com/data-access/) provides
+imagery and terrain. Follow the links on the map for the original sources
+and their licences. The providers may update or remove these archives.
 
 The application registers the [PMTiles protocol with MapLibre](https://docs.protomaps.com/pmtiles/maplibre).
 It can read a URL with HTTP range requests or a
 [file selected in the browser](https://pmtiles.io/typedoc/classes/FileSource.html).
-The demo keeps local files in the tab and uses its own style and fonts.
-Neither mode needs a tile service. Both use the same `createMapLibreBasemap`.
+The demo supplies the style and fonts. Both PMTiles modes use the same
+`createMapLibreBasemap` and work without a tile service.
 
 ## Data
 
