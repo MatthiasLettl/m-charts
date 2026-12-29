@@ -70,10 +70,9 @@ async function measure(name: string, view: ClientDataView, plot: Plot, coordinat
       if (operation !== 'transform') assert(coordinateAllocationBytes === 0, `${name}/${operation}: copied coordinate arrays`);
       if (operation === 'filter' && name === 'histogram') assert(wasmSetupBytes === Math.ceil(rows / 32) * 4, 'Histogram must copy only visibility to WASM');
       if (operation === 'filter' && name === 'parallel') {
-        // All benchmark sizes fill equal pages. Each page ends on a separate mask word.
-        const pages = d.pageCount ?? 0;
-        assert(pages > 0 && rows % pages === 0, 'Expected equal-sized parallel GPU pages');
-        const maskBytes = pages * Math.ceil((rows / pages) / 32) * Uint32Array.BYTES_PER_ELEMENT;
+        // Full pages end on 32-row boundaries. Only the last page can have a partial mask word.
+        assert((d.pageCount ?? 0) > 0, 'Expected parallel data in GPU pages');
+        const maskBytes = Math.ceil(rows / 32) * Uint32Array.BYTES_PER_ELEMENT;
         assert(viewUploadBytes === maskBytes, `Parallel visibility upload: expected ${maskBytes} bytes, got ${viewUploadBytes}`);
       }
     }
