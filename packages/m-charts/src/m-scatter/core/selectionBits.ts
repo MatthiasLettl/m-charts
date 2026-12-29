@@ -1,6 +1,7 @@
 import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { countBits } from '../../client-data-view/core/rowMask.js';
 import { createSourceSelectionInSteps, type SourceSelection } from '../../client-data-view/core/sourceSelection.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
 import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import type { FastScatterPointColumns } from './types.js';
 
@@ -69,10 +70,10 @@ function markRows(
 
 /** The bits of rows that are a mask already, with room for rows that arrive later. */
 export function getKnownBits(
-  rows: Rows, { sourceIndex, x: { length: pointCount } }: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>, capacity = pointCount,
+  rows: Rows, columns: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>, capacity = columns.x.length,
 ): SelectionBits | null {
   if (getRowsCount(rows) === 0) return { bitset: new Uint32Array(0), count: 0, pending: false };
-  if (!(rows instanceof RowList) || sourceIndex !== undefined || rows.rowCount > pointCount) return null;
+  if (!(rows instanceof RowList) || rows.rowCount > columns.x.length || !hasOwnSource(columns)) return null;
   const { count, mask } = rows;
   const words = Math.ceil(capacity / 32);
   if (words <= mask.length) return { bitset: mask, count, pending: false };
@@ -95,6 +96,9 @@ export class SelectedRows {
   } | null = null;
   private key: { readonly ids: Rows } | null = null;
 
+  /** Without `isKept`, an application can fill the array of the source index again at any time. */
+  constructor(private readonly isKept = false) {}
+
   forget(): void {
     this.lookup = null;
     this.key = null;
@@ -110,7 +114,8 @@ export class SelectedRows {
   *find(ids: Rows, columns: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {
     const known = getKnownBits(ids, columns);
     if (known !== null) return known;
-    const { sourceIndex, x: { length: rowCount } } = columns;
+    const { x: { length: rowCount } } = columns;
+    const sourceIndex = this.isKept && hasOwnSource(columns) ? undefined : columns.sourceIndex;
     let { lookup } = this;
     if (lookup?.ids !== ids || lookup.sourceIndex !== sourceIndex || lookup.rowCount !== rowCount) {
       lookup = { ids, rowCount, sourceIndex, work: createSelectionBitsInSteps(listRows(ids), rowCount, sourceIndex) };

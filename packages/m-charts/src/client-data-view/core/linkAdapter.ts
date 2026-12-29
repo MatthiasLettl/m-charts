@@ -2,6 +2,7 @@ import type { ClientDataView } from './types.js';
 import { RowList } from './rowList.js';
 import { combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
 import { toDisposable, type Disposable } from '../../plot-engine/core/disposable.js';
+import { hasRowNumbers } from '../../plot-engine/core/rowNumbers.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 
 export type LinkSelectionKind = 'append' | 'replace';
@@ -216,6 +217,7 @@ export function equalRows(rows: Uint32Array, other: Uint32Array | undefined): bo
 /** @internal Plots identify rows by position, so the source index must be the position. */
 export function hasPositionalRows(sourceIndex: ArrayLike<number> | undefined): boolean {
   if (sourceIndex === undefined) return true;
+  if (sourceIndex instanceof Uint32Array) return hasRowNumbers(sourceIndex);
   for (let row = 0; row < sourceIndex.length; row += 1) if (sourceIndex[row] !== row) return false;
   return true;
 }

@@ -22,7 +22,7 @@ export interface ScatterAggregationHelp extends BubbleHelp {
  */
 export class ScatterAggregationProvider {
   private heatmaps = new Map<string, CountedHeatmapRows>();
-  private selectedRows = new SelectedRows();
+  private selectedRows = new SelectedRows(true);
   private places = new Map<string, BubblePlaces>();
   private bubbles = new BubbleCache(true, this.selectedRows, this.places);
 
@@ -42,7 +42,7 @@ export class ScatterAggregationProvider {
   }
 
   private forgetBubbles(): void {
-    this.selectedRows = new SelectedRows();
+    this.selectedRows = new SelectedRows(true);
     this.bubbles = new BubbleCache(true, this.selectedRows, this.places);
   }
 

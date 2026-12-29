@@ -207,6 +207,11 @@ export function combineRowMasks(left: RowMask, right: RowMask, operation: RowMas
   return mask;
 }
 
+/** Marks the rows of `added` in a mask that nobody else has yet. */
+export function uniteInto(mask: RowMask, added: RowMask): void {
+  for (let word = 0; word < mask.length; word += 1) mask[word]! |= added[word]!;
+}
+
 /**
  * @internal Combines the masks of a stream. When all of them go on from the ones of the last call,
  * only words with new rows cost something, and the result goes on from the last one.

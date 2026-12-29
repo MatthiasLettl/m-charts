@@ -1,3 +1,4 @@
+import { selectRowMask } from '@matthiaslettl/m-charts/client-data-view';
 import {
   createDefaultScatterBindings, createDefaultTableBindings, createPlotLink, createScatterClientDataView, createScatterPlot, createTableClientDataView,
   createTablePlot, createTableStreamingPlot, type TableColumns, type TableGestureMap, type TableGesturePreset, type TablePlotInstance,
@@ -53,6 +54,36 @@ export async function open({ count = 200, extras = false, gestures, pageScroll, 
   plot.use(createDefaultTableBindings({ gestures, pageScroll, preset }));
   listen();
   await settle();
+}
+
+/** Selects rows whose source indices are their numbers and `offset`, also ones that come and go. Returns the selections without it. */
+export async function walkNumbers(offset: number) {
+  const pick = (count: number): TableColumns => ({ ...createColumns(count), sourceIndex: Uint32Array.from({ length: count }, (_, row) => row + offset) });
+  const [few, many] = [pick(90), pick(300)];
+  const own = (...rows: number[]) => Uint32Array.from(rows, (row) => row + offset);
+  const other = new Uint32Array(4).fill(0x0f0f_0f0f);
+  await open({ columns: pick(100) });
+  const events: unknown[] = [];
+  plot.on('selectionchange', ({ kind, sampleIds, selectedCount, sourceIndices, tool }) => {
+    events.push({ kind, sampleIds, selectedCount, sourceIndices: [...sourceIndices].map((index) => index - offset), tool });
+  });
+  const steps: (() => unknown)[] = [
+    () => plot.commands.selectRows({ from: 3, to: 10 }), () => plot.commands.selectRows({ from: 95, kind: 'append', to: 99 }),
+    () => plot.update({ columns: few }), () => plot.commands.selectRows({ from: 20, kind: 'append', to: 22 }),
+    () => plot.update({ columns: many }), () => plot.commands.toggleRow(4 + offset), () => plot.commands.selectRows({ kind: 'append', sourceIndices: own(250, 7) }),
+    () => plot.update({ selectedSourceIndices: own(5, 260, 400) }), () => plot.commands.selectRows({ from: 0, kind: 'append', to: 1 }), () => plot.commands.toggleRow(260 + offset),
+    () => plot.update({ columns: few }), () => plot.commands.toggleRow(5 + offset), () => plot.update({ columns: many }), () => plot.commands.selectRows({ from: 0, to: 0 }),
+    () => plot.update({ columns: { ...many, activeMask: Uint32Array.from({ length: 10 }, () => 0x5555_5555) } }), () => plot.commands.selectRows({ from: 2, kind: 'append', to: 9 }),
+    ...(offset === 0 ? [() => plot.update(selectRowMask(other, 128))] : [() => plot.update({ selectedSourceIndices: own(...Array.from({ length: 128 }, (_, row) => row).filter((row) => row % 8 < 4)) })]),
+    () => plot.commands.selectRows({ from: 100, kind: 'append', to: 101 }), () => plot.commands.clearSelection(),
+  ];
+  const results: unknown[] = [];
+  for (const step of steps) {
+    step();
+    const { selected } = await read();
+    results.push({ events: events.splice(0), marks: readMarks(), selected: selected.map((index) => index - offset), text: await plot.commands.getSelectionText() });
+  }
+  return results;
 }
 
 /** Counts how often elements were filled and emptied, to see that scrolling only touches new rows. */

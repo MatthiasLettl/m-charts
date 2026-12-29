@@ -203,6 +203,8 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   selectAggregatesAsync?(
     shape: XyChartShape, context: XyChartContext<Options, Renderer>, isCurrent: () => boolean,
   ): Promise<XyChartSelection | null>;
+  /** Another one means that a selection of the same shape can have other rows. */
+  selectionMode?(options: Options): string;
   showsAggregates?(context: XyChartContext<Options, Renderer>): boolean;
   /** Additional fields of `getRenderSnapshot` and `getStateSnapshot`. */
   renderSnapshot?(context: XyChartContext<Options, Renderer>): object;

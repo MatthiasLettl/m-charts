@@ -4,7 +4,7 @@ import {
   getCoverageLevels, getSortedStep, iterateCoveragePhases, MAX_PHASE_ROWS, splitCoveragePhase, type CoverageOrder,
 } from '../../plot-engine/core/coverage.js';
 import { WebglCoverage } from '../../plot-engine/core/webglCoverage.js';
-import { normalizeHoverSourceIndex } from './sourceSelection.js';
+import { invalidateScatterRows, normalizeHoverSourceIndex } from './sourceSelection.js';
 import {
   defineRows, extendWithRows, getRows, getRowsCount, listRows, type Rows,
 } from '../../client-data-view/core/rowList.js';
@@ -961,6 +961,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     spec: FastScatterPlotSpec,
     isFirst = false,
   ): void {
+    // An application can have filled the array again.
+    if (columns.sourceIndex !== undefined && !boundScatterColumns.has(columns)) invalidateScatterRows(columns.sourceIndex);
     this.uploadStartedAt = performance.now();
     this.rowsVersion += 1;
     this.streamCapacity = 0;

@@ -52,9 +52,11 @@ import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js'
 import {
   defineRows, extendWithRows, getRows, getRowsCount, hasSameRows, RowList, type Rows,
 } from '../../client-data-view/core/rowList.js';
-import { combineRowMasks, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { rowMaskLength, uniteInto, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { gpuSelections, selectRows, type SelectionShape, type SelectRowsOnGpu } from '../core/asyncSelection.js';
-import { createRowSearch, findVisibleRows, limitToValues, materializeXySelectedIdSample, mergeRows } from '../core/selection.js';
+import {
+  createRowSearch, ensureSortedUniqueSelectionSourceIndices, findVisibleRows, limitToValues, materializeXySelectedIdSample, mergeRows,
+} from '../core/selection.js';
 import type {
   XyBinding,
   XyChart,
@@ -1132,10 +1134,13 @@ export function createXyEngine<
       search.run(search.start, search.end);
       candidateCount += search.getCandidateCount();
       const rows = limitToValues(search.rows, columns, yKey);
-      shapeRows = shapeRows === undefined ? rows : combineRowMasks(shapeRows, rows, 'union');
+      if (shapeRows === undefined) shapeRows = rows;
+      else uniteInto(shapeRows, rows);
     }
     shapeRows ??= new Uint32Array(rowMaskLength(columns.x.length));
-    return { candidateCount, mode: 'source-indices', rows: runNow(findVisibleRows(shapeRows, columns)), shapeRows };
+    const rows = runNow(findVisibleRows(shapeRows, columns));
+    // Several lines share the numbers that an application gives to more than one row.
+    return { candidateCount, mode: 'source-indices', rows: rows instanceof RowList || yKeys.length < 2 ? rows : ensureSortedUniqueSelectionSourceIndices(rows), shapeRows };
   }
 
   async function selectAsync(
@@ -1146,7 +1151,6 @@ export function createXyEngine<
   ): Promise<XySelectionEvent | null> {
     if (disposed || signal?.aborted) return null;
     const { kind = 'replace', plotId, tool } = request;
-    const yKeys = getSelectionKeys(plotId, request.yKey);
     const version = ++selectionVersion;
     const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
     const startedAt = performance.now();
@@ -1156,35 +1160,43 @@ export function createXyEngine<
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
       const { columns } = optionsState;
+      const selectionMode = chart.selectionMode?.(optionsState);
+      const yKeys = getSelectionKeys(plotId, request.yKey);
+      const isSameChart = () => {
+        const now = getSelectionKeys(plotId, request.yKey);
+        return chart.selectionMode?.(optionsState) === selectionMode && now.length === yKeys.length && now.every((key, index) => key === yKeys[index]);
+      };
       if (bounds === null || yKeys.length === 0) break;
       if (chart.showsAggregates?.(context) === true) {
         const found = await chart.selectAggregatesAsync?.(request.shape, context, isCurrent);
         if (!isCurrent()) return null;
         // What is drawn instead of rows depends on all of the columns.
-        if (optionsState.columns !== columns) continue;
+        if (optionsState.columns !== columns || !isSameChart()) continue;
         if (found == null) break;
         return commitShape(request, found, performance.now() - startedAt);
       }
-      const found: RowMask[] = [];
+      let found: RowMask | null = null;
       let backendName = 'cpu';
       for (const yKey of yKeys) {
         const result = await selectRows(columns, { ...bounds, yKey }, isCurrent, selectOnGpu);
         if (result === null || !isCurrent()) return null;
-        found.push(result.rows);
+        const rows = limitToValues(result.rows, columns, yKey);
+        if (found === null) found = rows;
+        else uniteInto(found, rows);
         backendName = result.backend;
       }
       const current = optionsState.columns;
       // Only the columns of a client view keep their values. Applications can
-      // refill the same arrays and pass them in a new object.
-      if (current !== columns && !(
-        boundColumns.has(columns) && boundColumns.has(current) &&
-        current.x === columns.x && yKeys.every((yKey) => current.y[yKey] === columns.y[yKey])
-      )) continue;
-      const shapeRows = found.map((rows, index) => limitToValues(rows, current, yKeys[index]!))
-        .reduce((rows, next) => combineRowMasks(rows, next, 'union'));
+      // refill the same arrays and pass them in a new object. A filter in front
+      // of a formula gives other rows a value.
+      if (!isSameChart() || (current !== columns && !(
+        boundColumns.has(columns) && boundColumns.has(current) && current.x === columns.x &&
+        yKeys.every((yKey) => current.y[yKey] === columns.y[yKey] && getValueRows(current, [current.x, current.y[yKey]]) === getValueRows(columns, [columns.x, columns.y[yKey]]))
+      ))) continue;
+      const shapeRows = found!;
       const visibleRows = await runInSlices(findVisibleRows(shapeRows, current), isCurrent);
       if (visibleRows === null || !isCurrent()) return null;
-      if (optionsState.columns !== current) continue;
+      if (optionsState.columns !== current || !isSameChart()) continue;
       const computeMs = performance.now() - startedAt;
       return commitSelection({
         durationMs: computeMs,

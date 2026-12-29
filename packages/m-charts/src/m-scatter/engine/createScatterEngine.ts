@@ -1,7 +1,8 @@
 import { getBubbleRadii, getMaxBubbleCount } from '../core/bubbleLayer.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
-import { findVisibleRows, limitToValues } from '../../xy-plot/core/selection.js';
+import { findVisibleRows, limitToValues, rowsToSourceIndices } from '../../xy-plot/core/selection.js';
 import { findHeatmapRows, findHeatmapRowsAsync, heatmapRowFinders, listMarkedHeatmapRows } from '../core/heatmap.js';
 import { continueHoverGrids } from '../core/hoverGrid.js';
 import { getHoverBox, prepareScatterHover } from '../core/hoverLookup.js';
@@ -169,6 +170,8 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
   renderSnapshot: (context) => ({ aggregation: getCountedAggregation(context) }),
   selectAggregates: selectHeatmapCells,
   selectAggregatesAsync: selectHeatmapCellsAsync,
+  // A zoom meanwhile changes nothing: the shape was drawn over the cells of that moment.
+  selectionMode: ({ heatmapBinSizePx, visualizationMode }) => visualizationMode === 'heatmap' ? `heatmap ${heatmapBinSizePx}` : 'rows',
   showsAggregates: (context) => completeHeatmap(context) !== null,
   stateSnapshot: ({ heatmapBinSizePx, pointSizeScale, visualizationMode = 'points' }) =>
     ({ heatmapBinSizePx, pointSizeScale, visualizationMode }),
@@ -213,7 +216,7 @@ function getFallbackRect(hostElement: HTMLElement): DOMRect | undefined {
 /** A heat map selects the whole cells whose center is inside the shape. */
 function selectHeatmapCells(shape: XyChartShape, context: ScatterContext): XyChartSelection | null {
   const marked = markHeatmapCells(shape, context);
-  return marked && runNow(describeSelection(marked, context, marked.subplot && findHeatmapRows(marked.subplot, marked.isMarked)));
+  return marked && runNow(describeSelection(marked, marked.subplot && findHeatmapRows(marked.subplot, marked.isMarked)));
 }
 
 async function selectHeatmapCellsAsync(
@@ -224,24 +227,27 @@ async function selectHeatmapCellsAsync(
   const renderer = context.getRenderer();
   const rows = marked.subplot &&
     await findHeatmapRowsAsync(marked.subplot, marked.isMarked, isCurrent, renderer === null ? undefined : heatmapRowFinders.get(renderer));
-  return rows === undefined ? null : runInSlices(describeSelection(marked, context, rows), isCurrent);
+  return rows === undefined ? null : runInSlices(describeSelection(marked, rows), isCurrent);
 }
 
 interface MarkedCells {
   readonly candidateCount: number;
+  /** The ones of the heat map. New ones can arrive while its rows are looked up. */
+  readonly columns: FastScatterPointColumns;
   readonly isMarked: Uint8Array;
   /** Null without cells in the shape. */
   readonly subplot: FastScatterHeatmapSubplotAggregation | null;
 }
 
 function* describeSelection(
-  { candidateCount, isMarked, subplot }: MarkedCells, context: ScatterContext, cellRows: RowMask | null,
+  { candidateCount, columns, isMarked, subplot }: MarkedCells, cellRows: RowMask | null,
 ): RowWork<XyChartSelection> {
   const mode = 'aggregate-heatmap';
   if (cellRows !== null && subplot !== null) {
-    const { columns } = context.getOptions();
     const shapeRows = limitToValues(cellRows, columns, subplot.yKey);
-    return { candidateCount, mode, rows: yield* findVisibleRows(shapeRows, columns), shapeRows };
+    // The numbers of an application stay in the order of the rows.
+    const rows = hasOwnSource(columns) ? yield* findVisibleRows(shapeRows, columns) : rowsToSourceIndices(shapeRows, columns, false);
+    return { candidateCount, mode, rows, shapeRows };
   }
   return { candidateCount, mode, rows: subplot === null ? new Uint32Array(0) : listMarkedHeatmapRows(subplot, isMarked) };
 }
@@ -249,8 +255,9 @@ function* describeSelection(
 function markHeatmapCells(shape: XyChartShape, context: ScatterContext): MarkedCells | null {
   const aggregation = completeHeatmap(context);
   if (aggregation === null) return null;
+  const { columns } = context.getOptions();
   const subplot = aggregation.subplots.find((candidate) => candidate.plotId === shape.plotId);
-  if (subplot === undefined || ('points' in shape && shape.points.length < 3)) return { candidateCount: 0, isMarked: new Uint8Array(0), subplot: null };
+  if (subplot === undefined || ('points' in shape && shape.points.length < 3)) return { candidateCount: 0, columns, isMarked: new Uint8Array(0), subplot: null };
   const isMarked = new Uint8Array(subplot.cellCount);
   let candidateCount = 0;
   for (let cellIndex = 0; cellIndex < subplot.cellCount; cellIndex += 1) {
@@ -264,7 +271,7 @@ function markHeatmapCells(shape: XyChartShape, context: ScatterContext): MarkedC
       : center.x >= shape.x.min && center.x <= shape.x.max && center.y >= shape.y.min && center.y <= shape.y.max;
     if (isInside) isMarked[cellIndex] = 1;
   }
-  return { candidateCount, isMarked, subplot };
+  return { candidateCount, columns, isMarked, subplot };
 }
 
 function lookupAggregateHoverAtPoint(

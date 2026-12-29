@@ -1,3 +1,4 @@
+import { forgetRowNumbers } from '../../plot-engine/core/rowNumbers.js';
 import type { XyColumns } from './types.js';
 
 // Most interactions already have the displayed row or need only a few
@@ -6,6 +7,7 @@ const lookups = new WeakMap<Uint32Array, Map<number, number> | Uint32Array>();
 
 export function invalidateRows(source: Uint32Array): void {
   lookups.delete(source);
+  forgetRowNumbers(source);
 }
 
 export function findRow(source: Uint32Array, id: number): number {

@@ -1,5 +1,6 @@
 import { getRows, getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, resizeRowMask, rowMaskLength } from '../../client-data-view/core/rowMask.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
 import { runInSlices, runNow, yieldToPage, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import { createXyPointRef } from '../../xy-plot/core/pointRef.js';
@@ -1236,7 +1237,7 @@ export class LineScene {
     const table = this.getTable();
     const { rows } = table;
     const isLarge = getRowsCount(selected) > rows.size / 16;
-    if (isLarge && selected instanceof RowList && sourceIndex === undefined) {
+    if (isLarge && selected instanceof RowList && hasOwnSource(columns)) {
       const mask = resizeRowMask(selected.mask, x.length);
       return table.createLevels(yKey, activeMask === undefined ? mask : combineRowMasks(mask, activeMask, 'intersect'));
     }

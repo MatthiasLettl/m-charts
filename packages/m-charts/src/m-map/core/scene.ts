@@ -3,6 +3,7 @@ import { getRowsCount, RowList, type Rows } from '../../client-data-view/core/ro
 import { combineRowMasks, createRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { mixBits } from '../../plot-engine/core/mixBits.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
@@ -1366,10 +1367,11 @@ export class MapScene {
   /** @internal One bit per selected row that is visible. */
   getSelectedMask(): RowMask {
     if (this.selectedMask !== null) return this.selectedMask;
-    const { columns: { activeMask, sourceIndex: ids }, selectedRows = [] } = this.options;
+    const { columns, selectedRows = [] } = this.options;
+    const { activeMask, sourceIndex: ids } = columns;
     const { rowCount } = this;
     let mask: RowMask;
-    if (selectedRows instanceof RowList && ids === undefined && selectedRows.rowCount <= rowCount) {
+    if (selectedRows instanceof RowList && selectedRows.rowCount <= rowCount && hasOwnSource(columns)) {
       ({ mask } = selectedRows);
       // A stream added rows meanwhile.
       if (mask.length < rowMaskLength(rowCount)) (mask = createRowMask([], rowCount)).set(selectedRows.mask);

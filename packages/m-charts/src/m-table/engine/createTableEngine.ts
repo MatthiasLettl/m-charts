@@ -1,6 +1,6 @@
 import { addRowMask, getRows, getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, countRowMask, createRowMask, equalRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
-import { hasPositionalRows, isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import {
   addEventListenerDisposable, brushEventNameForPhase, createEmitter, createLatestRafScheduler, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
@@ -8,6 +8,7 @@ import {
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { installDefaultStyles } from '../../plot-engine/core/defaultStyles.js';
 import type { GesturePoint } from '../../plot-engine/core/gestures.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
 import { rowsToSourceIndices } from '../../xy-plot/core/asyncSelection.js';
 import { createXySelectionState, mergeXySelectionSourceIndices } from '../../xy-plot/core/selection.js';
 import { findRow, invalidateRows, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
@@ -301,21 +302,22 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     return Number.isInteger(row) && row >= 0 && row < rowCount ? row : -1;
   }
   const toSourceIndex = (row: number) => columns.sourceIndex?.[row] ?? row;
+  const isOwnSource = () => hasOwnSource({ sourceIndex: columns.sourceIndex, x: { length: rowCount } });
   const getRow = (position: number) => order.getRow(position);
 
   function toMask(sourceIndices: Uint32Array | readonly number[]): RowMask | null {
     if (sourceIndices.length === 0) return null;
     const mask = new Uint32Array(Math.ceil(rowCount / 32));
-    if (columns.sourceIndex === undefined) {
+    if (isOwnSource()) {
       for (let index = 0; index < sourceIndices.length; index += 1) {
         const row = sourceIndices[index]!;
         if (row < rowCount) mask[row >>> 5]! |= 1 << (row & 31);
-        else hasLateRows = true;
+        else if (columns.sourceIndex === undefined) hasLateRows = true;
       }
       return mask;
     }
     const selection = createSourceSelection(sourceIndices, rowCount);
-    for (let row = 0; row < rowCount; row += 1) if (selection.has(columns.sourceIndex[row]!)) mask[row >>> 5]! |= 1 << (row & 31);
+    for (let row = 0; row < rowCount; row += 1) if (selection.has(columns.sourceIndex![row]!)) mask[row >>> 5]! |= 1 << (row & 31);
     return mask;
   }
 
@@ -984,7 +986,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const before = isAppend ? selection : null;
     let own: TableSelectedRows;
     let next: TableSelectedRows;
-    if (columns.sourceIndex === undefined && late.length === 0 && !hasLateRows) {
+    // Other rows than the ones here only have a list.
+    if (late.length === 0 && !hasLateRows && (columns.sourceIndex === undefined || !isAppend || selection.mask !== null) && isOwnSource()) {
       // A row is its own source index, so nobody has to list them.
       const mask = keepsHidden || columns.activeMask === undefined ? rows : intersectMasks(rows, columns.activeMask)!;
       own = createMaskedSelection(mask);
@@ -1024,6 +1027,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (columns.sourceIndex === undefined) return hasLateRows ? selection.sourceIndices.filter((index) => index >= rowCount) : EMPTY;
     // Links only select rows that are here.
     if (linkedSelections.has(instance) || (selectedMask !== null && countRowMask(selectedMask) === selection.count)) return EMPTY;
+    if (isOwnSource()) return selection.sourceIndices.filter((index) => index >= rowCount);
     const here = createSourceSelection(columns.sourceIndex.subarray(0, rowCount), rowCount);
     return selection.sourceIndices.filter((index) => !here.has(index));
   }
@@ -1423,7 +1427,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         committedMask = null;
       }
       // An application can also select rows by numbers of their own, or ones that a stream still brings.
-      if (nextSelection instanceof RowList && (isLinked || nextSelection.rowCount <= rowCount && hasPositionalRows(columns.sourceIndex))) {
+      if (nextSelection instanceof RowList && (isLinked || nextSelection.rowCount <= rowCount && isOwnSource())) {
         const mask = resizeRowMask(nextSelection.mask, rowCount);
         setSelection(createMaskedSelection(mask, nextSelection.count), nextSelection.count === 0 ? null : mask);
       } else {
@@ -1434,7 +1438,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       // Without numbers of their own, rows that are gone can never come back.
       const { sourceIndices } = selection;
       const known = rowCount < before.rowCount && columns.sourceIndex === undefined ? sourceIndices.filter((index) => index < rowCount) : sourceIndices;
-      setSelection(known === sourceIndices ? selection : createListedSelection(known), toMask(known));
+      // A mask has no place for rows that are gone.
+      setSelection(known === sourceIndices && selection.mask === null ? selection : createListedSelection(known), toMask(known));
       if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
     }
     if (hoverSourceIndex !== undefined) {

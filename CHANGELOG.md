@@ -50,6 +50,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - **Heatmaps and bubbles** count on the graphics card or on all cores. With WebGPU, bubbles keep their size while you zoom in.
 - **The density view** of a scatter plot with WebGL2 is counted by all cores as well, and keeps its counts while only the selection
   changes. Without a graphics card, a change of 5 million rows takes about 15 ms instead of 430.
+- **Selections** list their rows only when you read `sourceIndices`, also if your `sourceIndex` just numbers the rows. To mark
+  15 of 20 million points takes a few milliseconds instead of 50 to 160.
 - **Histograms** count bars, colors and the selection in one pass. They need about 400 MB less memory with 100 million rows.
 - **Parallel coordinates** count colored lines for each pair of axes on all cores or on the graphics card, and keep the counts
   of earlier zooms and orders of the axes. Axes with times start 5 times

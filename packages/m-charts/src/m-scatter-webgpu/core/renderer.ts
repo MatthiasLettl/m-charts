@@ -64,6 +64,7 @@ import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { isCounting } from '../../plot-engine/core/rowNumbers.js';
 import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
@@ -3688,17 +3689,6 @@ async function hasRowNumbers(values: Uint32Array): Promise<boolean> {
     await pause();
   }
   return true;
-}
-
-/** Four rows at a time without a branch. A comparison for every row takes more than twice as long. */
-function isCounting(values: Uint32Array, from: number, to: number): boolean {
-  let difference = 0;
-  let row = from;
-  for (; row + 4 <= to; row += 4) {
-    difference |= (values[row]! ^ row) | (values[row + 1]! ^ (row + 1)) | (values[row + 2]! ^ (row + 2)) | (values[row + 3]! ^ (row + 3));
-  }
-  for (; row < to; row += 1) difference |= values[row]! ^ row;
-  return difference === 0;
 }
 
 async function createSourceMapping(columns: FastScatterPointColumns): Promise<{

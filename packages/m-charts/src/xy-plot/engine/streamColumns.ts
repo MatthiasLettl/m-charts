@@ -1,5 +1,6 @@
 import { markCalculatedTimes } from '../../client-data-view/core/fieldDecoding.js';
 import { createReadonlyArrayView, GrowingColumn, PartList } from '../../plot-engine/core/growingColumn.js';
+import { setRowNumbers } from '../../plot-engine/core/rowNumbers.js';
 import type { XyEncodedAxis } from '../core/encodedAxis.js';
 import type { XyColorArray, XyRecordIdentity, XyTypedNumericArray } from '../core/types.js';
 import type { XyStreamBatch, XyStreamChart, XyStreamColumns } from './streaming.js';
@@ -125,6 +126,7 @@ export class XyStreamStorage {
     const y = show(this.y);
     const columns = show(this.columns);
     const color = this.color?.view(start, end);
+    if (start === 0 && columns.sourceIndex !== undefined) setRowNumbers(columns.sourceIndex as Uint32Array);
     const axisByColumn = axes && Object.fromEntries(Object.entries(axes).map(([key, axis]) => {
       const values = key === xKey ? x : y[key];
       return [key, values === undefined || axis.kind !== 'datetime-ns' ? axis : {

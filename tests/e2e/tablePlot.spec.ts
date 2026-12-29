@@ -375,6 +375,15 @@ test('rows can be found, marked and updated', async ({ page }) => {
   await call(page, 'close');
 });
 
+test('a source index with the numbers of the rows selects the same rows as any other one', async ({ page }) => {
+  const own = await call(page, 'walkNumbers', 0);
+  await call(page, 'close');
+  const others = await call(page, 'walkNumbers', 1000);
+  await call(page, 'close');
+  expect(own).toEqual(others);
+  expect(new Set(own.map((step) => JSON.stringify(step))).size).toBeGreaterThan(12);
+});
+
 test('marks show selected rows and jumps in every zoom', async ({ page }) => {
   await call(page, 'open', { count: 100 });
   await call(page, 'run', 'selectRows', { sourceIndices: [99] });

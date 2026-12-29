@@ -4,6 +4,7 @@ import { limitRows } from '../../client-data-view/core/linkAdapter.js';
 import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { combineRowMasks, isKnownFullRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
+import { hasOwnSource } from '../../plot-engine/core/rowNumbers.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { resolveRowId } from './sourceSelection.js';
 import {
@@ -275,12 +276,12 @@ function collectRows(
 export const limitToValues = (rows: RowMask, columns: Pick<XyColumns, 'x' | 'y'>, yKey: string): RowMask =>
   limitRows(rows, getValueRows(columns, [columns.x, columns.y[yKey]]));
 
-/** The rows that are also active. Without own source indices, they stay a mask. */
+/** The rows that are also active. They stay a mask when they are their own source. */
 export function* findVisibleRows(
   rows: RowMask, columns: Pick<SelectionColumns, 'activeMask' | 'sourceIndex' | 'x'>,
 ): RowWork<Rows> {
-  const { activeMask, sourceIndex, x: { length } } = columns;
-  if (sourceIndex !== undefined) return rowsToSourceIndices(rows, columns);
+  if (!hasOwnSource(columns)) return rowsToSourceIndices(rows, columns);
+  const { activeMask, x: { length } } = columns;
   const isFiltered = activeMask !== undefined && !isKnownFullRowMask(activeMask, length);
   const runner = length < MIN_KERNEL_ROWS || (isFiltered && activeMask.length < rows.length)
     ? null
@@ -305,10 +306,11 @@ export function mergeRows(left: Rows | undefined, right: Rows): Rows {
   return mergeXySelectionSourceIndices(listRows(left ?? new Uint32Array(0)), listRows(right));
 }
 
-/** Sorted source indices of the rows that are also active. */
+/** Sorted source indices of the rows that are also active, or the ones in the order of the rows. */
 export function rowsToSourceIndices(
   rows: RowMask,
   { activeMask, sourceIndex }: Pick<SelectionColumns, 'activeMask' | 'sourceIndex'>,
+  needsOrder = true,
 ): Uint32Array {
   const indices = rowMaskToIndices(
     activeMask === undefined ? rows : combineRowMasks(rows, activeMask, 'intersect'),
@@ -321,7 +323,7 @@ export function rowsToSourceIndices(
     if (index > 0 && source < indices[index - 1]!) isSorted = false;
     indices[index] = source;
   }
-  return isSorted ? indices : indices.sort();
+  return isSorted || !needsOrder ? indices : indices.sort();
 }
 
 function isWithin(value: number, range: { readonly max: number; readonly min: number }): boolean {

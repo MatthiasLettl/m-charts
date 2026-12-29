@@ -6,7 +6,11 @@ import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import { prepareMapBinding } from '../../packages/m-charts/src/m-map/engine/clientBinding.ts';
 import { createMapEngine } from '../../packages/m-charts/src/m-map/engine/createMapEngine.ts';
 import type { MapPlotOptions } from '../../packages/m-charts/src/m-map/engine/types.ts';
+import { createLineEngine } from '../../packages/m-charts/src/m-line/engine/createLineEngine.ts';
+import { countHeatmapAggregation } from '../../packages/m-charts/src/m-scatter/core/aggregation.ts';
+import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
 import { createFastScatterPlot } from '../../packages/m-charts/src/m-scatter/engine/index.ts';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
 // A selection that works in steps never ends with what was right before something else happened, whenever that is.
 
@@ -117,6 +121,81 @@ for (const [name, act] of Object.entries({
     const now = chart.select()!.selectedCount;
     if (!wasDone) assert.equal(found!.selectedCount, now, `${name} after ${turns} turns`);
   }
+}
+
+// A heat map selects the cells that it shows, and the look of the chart decides whether there are any.
+const plots = [{ id: 'a', label: 'A', yKey: 'y' }];
+const unit = { max: 1, min: 0 };
+
+/** `count` rows on a diagonal, of which every other one is hidden. */
+function createRows(count: number): FastScatterPointColumns {
+  const numbers = Float64Array.from({ length: count }, (_, row) => row % 997 / 997);
+  return { activeMask: new Uint32Array(Math.ceil(count / 32)).fill(0x5555_5555), ids: [], x: numbers, y: { other: numbers.map((value) => 1 - value), y: numbers } } as never;
+}
+
+function openHeatmap(columns: FastScatterPointColumns, visualizationMode: 'heatmap' | 'points', heatmapBinSizePx = 100) {
+  const shown = { columns, heatmapBinSizePx, visualizationMode };
+  const renderer = {
+    getAggregation: () => shown.visualizationMode === 'heatmap' ? runNow(countHeatmapAggregation(shown.columns, {
+      heatBinPx: shown.heatmapBinSizePx, mode: 'heatmap', subplots: [{ plotHeightPx: 100, plotId: 'a', plotWidthPx: 100, yKey: 'y', yRange: unit }], xRange: unit,
+    })) : null,
+    update: (changes: object) => { Object.assign(shown, changes); },
+  };
+  const plot = createFastScatterPlot(createElement() as HTMLElement, {
+    ...shown, rendererFactory: () => new Proxy(renderer, { get: (target, key) => (target as Record<PropertyKey, unknown>)[key] ?? (() => null) }) as never,
+    spec: { plots, xLabel: 'X' }, viewport: { x: unit, yByPlot: { a: unit } },
+  } as never);
+  const counts: number[] = [];
+  plot.on('selectionchange', ({ selectedCount }) => { counts.push(selectedCount); });
+  const bounds = { x: { max: 0.3, min: 0 }, y: { max: 0.3, min: 0 }, yKey: 'y' };
+  return {
+    counts, plot, select: () => plot.commands.selectRectangle({ bounds, plotId: 'a' }),
+    selectLater: (signal: AbortSignal) => plot.commands.selectRectangleAsync({ bounds, plotId: 'a', signal }),
+  };
+}
+
+for (const [name, open, act] of [
+  ['more rows', () => openHeatmap(createRows(16_384), 'heatmap', 10), ({ plot }) => { plot.update({ columns: createRows(17_000) }); }],
+  ['points', () => openHeatmap(createRows(5000), 'heatmap'), ({ plot }) => { plot.update({ visualizationMode: 'points' }); }],
+  ['cells', () => openHeatmap(createRows(5000), 'points'), ({ plot }) => { plot.update({ visualizationMode: 'heatmap' }); }],
+  ['smaller cells', () => openHeatmap(createRows(5000), 'heatmap'), ({ plot }) => { plot.update({ heatmapBinSizePx: 10 }); }],
+] satisfies readonly [string, () => ReturnType<typeof openHeatmap>, (chart: ReturnType<typeof openHeatmap>) => void][]) {
+  let retries = 0;
+  for (const turns of TURNS) {
+    const chart = open();
+    const before = chart.select()!.selectedCount;
+    chart.counts.length = 0;
+    const { found, wasDone } = await selectAnd(chart, () => { act(chart); }, turns);
+    const now = chart.select()!.selectedCount;
+    assert.notEqual(now, before, name);
+    if (!wasDone) retries += 1;
+    assert.equal(found!.selectedCount, wasDone ? before : now, `${name} after ${turns} turns`);
+  }
+  assert.ok(retries > 1, name);
+}
+
+// So do other lines, whose columns are in the event.
+{
+  const createSpec = (yKey: string) => ({ plots: [{ id: 'a', label: 'A', lines: [{ dash: 'solid', width: 1, yKey }], yKey }], xLabel: 'X' });
+  let retries = 0;
+  for (const turns of TURNS) {
+    const plot = createLineEngine(createElement() as HTMLElement, {
+      columns: createRows(5000), spec: createSpec('y'), viewport: { x: unit, yByPlot: { a: unit } },
+    } as never, { createRenderer: () => new Proxy({}, { get: () => () => null }) } as never);
+    const request = { bounds: { x: { max: 1, min: 0.5 }, y: { max: 0.3, min: 0 } }, plotId: 'a' } as never;
+    const chart = {
+      counts: [] as number[], plot, select: () => plot.commands.selectRectangle(request), selectLater: (signal: AbortSignal) => plot.commands.selectRectangleAsync({ ...request as object, signal } as never),
+    };
+    plot.on('selectionchange', ({ selectedCount }) => { chart.counts.push(selectedCount); });
+    const { found, wasDone } = await selectAnd(chart, () => { plot.update({ spec: createSpec('other') } as never); }, turns);
+    if (!wasDone) retries += 1;
+    const { filters, selectedCount } = found as unknown as { readonly filters: unknown; readonly selectedCount: number };
+    const now = chart.select() as unknown as { readonly filters: unknown; readonly selectedCount: number };
+    assert.ok(now.selectedCount > 0);
+    assert.deepEqual([selectedCount, JSON.stringify(filters).includes('other')], wasDone ? [0, false] : [now.selectedCount, true], `lines after ${turns} turns`);
+    plot.dispose();
+  }
+  assert.ok(retries > 1);
 }
 
 console.log('Selections in steps have what the chart shows at their end.');
