@@ -70,15 +70,19 @@ export async function openArchive(input: File | URL, kind: ArchiveKind, signal: 
     const encoding = meta.encoding ?? meta.tile_schema;
     const mapterhorn = typeof meta.attribution === 'string' && /\bmapterhorn\b/iu.test(meta.attribution);
     const terrarium = encoding === 'terrarium' || encoding === 'dem/terrarium';
+    // Both Mapterhorn products have the same credit. Their imagery is lossy
+    // WebP (VP8), whereas terrain preserves the height channels (VP8L).
+    // https://mapterhorn.com/data-access/
+    // https://developers.google.com/speed/webp/docs/riff_container
+    const webp = h.tileType === TileType.Webp ? new TextDecoder().decode(tile.slice(12, 16)) : undefined;
+    // An extractor may name just the channels. Never override an explicit encoding.
+    const channelsOnly = meta.encoding === undefined && (encoding === undefined || encoding === 'rgb' || encoding === 'rgba');
     if (kind === 'terrain') {
-      // The colour channels encode numbers. A lossy image corrupts them.
-      const lossless = h.tileType === TileType.Png ||
-        (h.tileType === TileType.Webp && new TextDecoder().decode(tile.slice(12, 16)) === 'VP8L');
-      // Some extractors label Mapterhorn's raw channels as RGB(A). That
-      // says nothing about the height encoding. Respect explicit DEM tags.
-      const channelsOnly = meta.encoding === undefined && (encoding === undefined || encoding === 'rgb' || encoding === 'rgba');
+      const lossless = h.tileType === TileType.Png || webp === 'VP8L';
       if (!lossless || !(terrarium || (channelsOnly && mapterhorn))) return null;
-    } else if (terrarium || mapterhorn || meta.encoding !== undefined || String(encoding).startsWith('dem/')) return null;
+    } else if (mapterhorn) {
+      if (!channelsOnly || webp !== 'VP8 ') return null;
+    } else if (terrarium || meta.encoding !== undefined || String(encoding).startsWith('dem/')) return null;
     const image = await createImageBitmap(new Blob([tile]));
     tileSize = image.width;
     const square = tileSize === image.height;

@@ -103,8 +103,14 @@ export const getMapTexts = createTexts({
   'Download demo files': 'Demo-Dateien herunterladen',
   'Download a full archive and open it under “{$source}”.': 'Lade ein vollständiges Archiv herunter und öffne es unter „{$source}“.',
   '{$size} MB': '{$size} MB',
-  'Open PMTiles by file or URL. Local files stay on your device.':
-    'Öffne PMTiles per Datei oder URL. Lokale Dateien bleiben auf deinem Gerät.',
+  'Local PMTiles files stay on your device. Only “Open” requests data from the provider.':
+    'Lokale PMTiles-Dateien bleiben auf deinem Gerät. Erst „Öffnen“ ruft Daten vom Anbieter ab.',
+  'Protomaps · Jason Tally': 'Protomaps · Jason Tally',
+  'Mapterhorn Imagery': 'Mapterhorn Imagery',
+  'Mapterhorn Terrain': 'Mapterhorn Terrain',
+  'Worldwide · external provider': 'Weltweit · externer Anbieter',
+  'Insert URL': 'URL einsetzen',
+  'Sources and licences for the suggested maps': 'Quellen und Lizenzen der Kartenvorschläge',
   'Open a basemap or aerial image from a file or URL.': 'Öffne eine Grundkarte oder ein Luftbild per Datei oder URL.',
   'Supported files and URLs': 'Unterstützte Dateien und URLs',
   'Use a direct PMTiles URL. The server sees the requested area and must allow range requests and cross-origin access (CORS).':

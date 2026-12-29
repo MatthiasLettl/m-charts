@@ -192,7 +192,8 @@
   overflow-wrap: anywhere;
 }
 
-.map-chart-shell .maplibregl-ctrl-attrib a[href="/zurich-sources.txt"] {
+.map-chart-shell .maplibregl-ctrl-attrib a[href="/zurich-sources.txt"],
+.map-chart-shell .maplibregl-ctrl-attrib a[href="/world-sources.txt"] {
   display: inline-block;
 }
 

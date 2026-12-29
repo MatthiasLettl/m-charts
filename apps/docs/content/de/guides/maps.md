@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 766e74760fa3
+source: c95973ad59db
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -50,6 +50,14 @@ Downloads unter **Demo-Dateien** aus. Lokale Dateien bleiben auf deinem Gerät.
 Geteilte Links enthalten die eingegebenen Adressen nicht. Der jeweilige Server
 sieht die angefragten Ausschnitte und muss
 [HTTP-Range-Anfragen und CORS](https://docs.protomaps.com/pmtiles/cloud-storage) unterstützen.
+
+Um eine Weltkarte auszuprobieren, wähle bei einer Ebene **URL** und dann
+**URL einsetzen**. Du kannst die Adresse bearbeiten. Erst **Öffnen** stellt
+eine Verbindung zum Anbieter her. [Jason Tally](https://tiles.jasontally.com/en/)
+hostet die Protomaps-Grundkarte als unabhängiger Anbieter.
+[Mapterhorn](https://mapterhorn.com/data-access/) liefert Luftbild und
+Höhenmodell. Die Links auf der Karte führen zu den Originalquellen und
+Lizenzen. Die Anbieter können die Archive ändern oder entfernen.
 
 Die App registriert das [PMTiles-Protokoll bei MapLibre](https://docs.protomaps.com/pmtiles/maplibre).
 Es liest eine URL mit HTTP-Range-Anfragen oder eine

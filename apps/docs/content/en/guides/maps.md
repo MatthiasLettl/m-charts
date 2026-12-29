@@ -66,6 +66,13 @@ the basemap, aerial imagery and elevation. Try this with the downloads under
 out of shared links. A remote host sees which parts of the archive you request
 and must support [HTTP range requests and CORS](https://docs.protomaps.com/pmtiles/cloud-storage).
 
+To try a worldwide archive, select **URL** for a layer, then **Insert URL**.
+You can edit the address. Only **Open** contacts the provider.
+[Jason Tally](https://tiles.jasontally.com/en/) independently hosts the
+Protomaps basemap. [Mapterhorn](https://mapterhorn.com/data-access/) provides
+imagery and terrain. Follow the links on the map for the original sources
+and their licences. The providers may update or remove these archives.
+
 The application registers the [PMTiles protocol with MapLibre](https://docs.protomaps.com/pmtiles/maplibre).
 It can read a URL with HTTP range requests or a
 [file selected in the browser](https://pmtiles.io/typedoc/classes/FileSource.html).

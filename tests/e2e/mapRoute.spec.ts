@@ -229,5 +229,7 @@ test.describe('on a phone', () => {
     await page.getByRole('button', { name: 'Zoom in' }).tap();
     await expect.poll(() => view(page)?.[2]).toBeGreaterThan(0.5);
     await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText('OpenStreetMap');
+    await page.getByRole('button', { name: 'Switch to 3D' }).tap();
+    await expect.poll(() => view(page)?.slice(2)).toEqual([3, 0, 50]);
   });
 });

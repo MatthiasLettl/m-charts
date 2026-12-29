@@ -261,6 +261,11 @@ ranges without credentials or a referrer. The host must return `206` and
 Expose `Content-Range` and a strong `ETag` so the demo can check offsets and
 detect a replacement. Prefer a versioned archive. The demo accepts HTTP
 when served over HTTP for local testing. No URL is read from the page link.
+The optional worldwide URLs in `archives.ts` only fill the form. When
+changing one, verify range access and the visible credits, check the
+[provider notices](../apps/demo/public/world-sources.txt) and update them.
+Both [Mapterhorn archives](https://mapterhorn.com/data-access/) share the
+same attribution. Imagery uses lossy WebP and terrain uses lossless WebP.
 Test all three with `pnpm test:e2e:gpu tests/e2e/mapArchives.spec.ts`.
 
 ### Demo pipeline controls

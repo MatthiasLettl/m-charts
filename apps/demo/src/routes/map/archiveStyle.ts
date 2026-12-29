@@ -2,21 +2,39 @@ import { addProtocol, MercatorCoordinate, type Map as MapLibreMap, type StyleSpe
 import { PMTiles, Protocol, SharedPromiseCache } from 'pmtiles';
 import type { MapTexts } from '../../intl/texts/map.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
-import type { Archive } from './archives.ts';
+import { WORLD_URLS, type Archive } from './archives.ts';
 import { ZURICH } from './zurich.ts';
 import { addTerrain } from './basemaps.ts';
 
-const sourceLink = (name: string) => `<a href="/zurich-sources.txt" target="_blank" rel="noreferrer">${name}</a>`;
+// AttributionControl renders HTML. Only trusted, fixed credits may be links.
+const sourceLink = (name: string, href = '/zurich-sources.txt') => `<a href="${href}" target="_blank" rel="noreferrer">${name}</a>`;
+const osm = sourceLink('© OpenStreetMap contributors', 'https://www.openstreetmap.org/copyright');
+const mapterhorn = 'https://mapterhorn.com/attribution/';
+const world = '/world-sources.txt';
+
+function address(archive: Archive) {
+  const url = archive.custom?.url;
+  return url && url.origin + url.pathname;
+}
+
 function attribution(archive: Archive, t: MapTexts, imageryCreditsSwisstopo: boolean) {
+  switch (address(archive)) {
+    case WORLD_URLS.map: return `${sourceLink('Protomaps · Jason Tally', world)} ${osm}`;
+    case WORLD_URLS.aerial:
+      return `${sourceLink('Mapterhorn Imagery', mapterhorn)} · ${sourceLink('Copernicus · ©swisstopo · NASA', world)}`;
+    case WORLD_URLS.terrain: {
+      const credit = imageryCreditsSwisstopo ? 'COP-DEM' : '©swisstopo · COP-DEM';
+      return `${sourceLink('Mapterhorn Terrain', mapterhorn)} · ${sourceLink(credit, world)}`;
+    }
+  }
   switch (archive.sample) {
-    case 'map': return `${sourceLink('Protomaps')} <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OpenStreetMap contributors</a>`;
+    case 'map': return `${sourceLink('Protomaps')} ${osm}`;
     case 'aerial': return sourceLink('VersaTiles · ©swisstopo · Planet');
     case 'terrain': return sourceLink(imageryCreditsSwisstopo
       ? 'Mapterhorn · Kanton Zürich · COP-DEM'
       : 'Mapterhorn · ©swisstopo · Kt. Zürich · COP-DEM');
   }
   const credit = archive.custom?.credit;
-  // AttributionControl renders HTML. Only trusted, fixed credits may be links.
   if (!credit || credit.length > 70) return archive.custom?.url ? t('Remote archive') : t('Local file');
   return credit.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
@@ -142,10 +160,11 @@ export function resetRemoteIndexes(...archives: (Archive | undefined)[]) {
 /** Discard the active style's file references on switch or unmount. */
 export function showArchive(map: MapLibreMap, base: Archive, terrain: Archive | undefined, mode: ThemeMode, t: MapTexts, diff: boolean) {
   const protocol = new Protocol();
+  const imageryCreditsSwisstopo = base.sample === 'aerial' || address(base) === WORLD_URLS.aerial;
   const source = (archive: Archive) => {
     const data = archive.custom ? archive.custom.pmtiles : new PMTiles(new URL(ZURICH[archive.sample].path, window.location.origin).href);
     protocol.add(data);
-    return { attribution: attribution(archive, t, base.sample === 'aerial'), url: `pmtiles://${data.source.getKey()}` };
+    return { attribution: attribution(archive, t, imageryCreditsSwisstopo), url: `pmtiles://${data.source.getKey()}` };
   };
   const style: StyleSpecification = {
     version: 8, projection: { type: 'mercator' },

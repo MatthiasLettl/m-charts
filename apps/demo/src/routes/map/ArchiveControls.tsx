@@ -1,14 +1,15 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Download, FileCheck, FolderOpen, Link2, X } from 'lucide-react';
+import { Download, Earth, FileCheck, FolderOpen, Link2, X } from 'lucide-react';
 
 import { Button } from '../../components/ui/button.tsx';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getMapTexts } from '../../intl/texts/map.ts';
 import { Choice } from '../RouteControls.tsx';
-import { ArchiveError, type Archive, type Archives } from './archives.ts';
+import { ArchiveError, WORLD_URLS, type Archive, type Archives } from './archives.ts';
 import { ZURICH, type ArchiveKind } from './zurich.ts';
 
 const NAMES = { map: 'Basemap', aerial: 'Aerial imagery', terrain: 'Elevation' } as const;
+const PROVIDERS = { map: 'Protomaps · Jason Tally', aerial: 'Mapterhorn Imagery', terrain: 'Mapterhorn Terrain' } as const;
 const FORMATS = {
   map: 'Protomaps v4 · MVT',
   aerial: 'PNG, JPEG or WebP',
@@ -114,7 +115,7 @@ function ArchiveChoice({ kind, archive, onFile }: {
       </div>
       {editing ? (
         <form
-          className="flex min-w-0 gap-1.5" noValidate
+          className="grid min-w-0 gap-1.5" noValidate
           onKeyDown={(event) => {
             if (event.key === 'Escape') { cancel(); setEditing(false); urlButton.current?.focus(); }
           }}
@@ -130,13 +131,34 @@ function ArchiveChoice({ kind, archive, onFile }: {
             void choose(url);
           }}
         >
-          <input
-            aria-label={t('URL for {$layer}', { layer: label })} aria-describedby={error ? id : undefined} aria-invalid={!!error}
-            autoComplete="off" autoFocus autoCapitalize="none" ref={address} spellCheck={false} type="url" required
-            className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-[0.8125rem] text-foreground placeholder:text-muted-foreground pointer-coarse:h-10 pointer-coarse:text-base"
-            data-testid={`url-${kind}`} defaultValue={selected?.url?.href} onChange={cancel} placeholder={t('https://…/map.pmtiles')}
-          />
-          <Button className="h-9 pointer-coarse:h-10" disabled={state === 'reading'} size="sm" type="submit">{t('Open')}</Button>
+          <div className="flex min-w-0 gap-1.5">
+            <input
+              aria-label={t('URL for {$layer}', { layer: label })} aria-describedby={error ? id : undefined} aria-invalid={!!error}
+              autoComplete="off" autoFocus autoCapitalize="none" ref={address} spellCheck={false} type="url" required
+              className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-[0.8125rem] text-foreground placeholder:text-muted-foreground pointer-coarse:h-10 pointer-coarse:text-base"
+              data-testid={`url-${kind}`} defaultValue={selected?.url?.href} onChange={cancel} placeholder={t('https://…/map.pmtiles')}
+            />
+            <Button className="h-9 pointer-coarse:h-10" disabled={state === 'reading'} size="sm" type="submit">{t('Open')}</Button>
+          </div>
+          <Button
+            type="button" variant="ghost" size="sm"
+            className="h-auto min-w-0 gap-2 bg-muted/60 px-2 py-1.5 text-left text-xs whitespace-normal"
+            onClick={() => {
+              cancel();
+              const field = address.current!;
+              field.value = WORLD_URLS[kind];
+              field.focus();
+              field.setSelectionRange(0, 0);
+              field.scrollLeft = 0;
+            }}
+          >
+            <Earth aria-hidden />
+            <span className="mr-auto grid gap-0.5">
+              <span className="text-foreground">{t(PROVIDERS[kind])}</span>
+              <span className="font-normal">{t('Worldwide · external provider')}</span>
+            </span>
+            <span className="shrink-0 text-foreground">{t('Insert URL')}</span>
+          </Button>
         </form>
       ) : null}
       <div className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
@@ -198,7 +220,7 @@ export function ArchiveControls({ aerial, files, local, onAerial, onFile }: {
     <>
       {local ? (
         <>
-          <p className="compact-note">{t('Open PMTiles by file or URL. Local files stay on your device.')}</p>
+          <p className="compact-note">{t('Local PMTiles files stay on your device. Only “Open” requests data from the provider.')}</p>
           {KINDS.map((kind) => (
             <ArchiveChoice archive={files[kind]} key={kind} kind={kind} onFile={(file) => onFile(kind, file)} />
           ))}
@@ -214,6 +236,9 @@ export function ArchiveControls({ aerial, files, local, onAerial, onFile }: {
               })}
             </div>
           </details>
+          <a className="text-xs text-muted-foreground hover:text-foreground" href="/world-sources.txt" rel="noreferrer" target="_blank">
+            {t('Sources and licences for the suggested maps')}
+          </a>
         </>
       ) : (
         <p className="compact-note text-pretty">{t('This site hosts the PMTiles archives for Zurich. The map loads only the data needed for the current view.')}</p>

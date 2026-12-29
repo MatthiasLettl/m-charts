@@ -49,8 +49,10 @@ const URL_DELAY_MS = 250;
 const MOVE_MS = 400;
 const FLIGHT_MS = 1200;
 const tiltMap = (plot: MapPlotInstance) => {
-  const { viewport } = plot.commands.getStateSnapshot();
-  plot.commands.setViewport({ ...viewport, pitch: 50 }, 'rotate', 'commit', { durationMs: MOVE_MS });
+  const { projection, viewport } = plot.commands.getStateSnapshot();
+  // From the world overview the tilted camera would see past the Mercator poles.
+  const zoom = projection === 'mercator' ? Math.max(3, viewport.zoom) : viewport.zoom;
+  plot.commands.setViewport({ ...viewport, zoom, pitch: 50 }, 'rotate', 'commit', { durationMs: MOVE_MS });
 };
 /** Zurich from the north, with the Alps behind it. */
 const APPROACH_VIEW: MapViewport = { bearing: 168, center: { x: 8.6, y: 47.3 }, pitch: 76, zoom: 10 };
@@ -123,9 +125,14 @@ function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Re
   return { isLarge: isLargeSize(rows), isStream: isStreamed(params), rows };
 }
 
+/** A whole-planet archive can use the online map's initial view and wrap at the date line. */
+function coversWorld({ bounds: [west, south, east, north], minZoom }: Coverage) {
+  return minZoom === 0 && west === -180 && east === 180 && south <= -85 && north >= 85;
+}
+
 /** The whole world, as large as the page allows. */
 function getHome(host: HTMLElement, projection: MapProjection, area?: Coverage): MapViewport {
-  if (area) return archiveView(host, area);
+  if (area && !coversWorld(area)) return archiveView(host, area);
   const { height, width } = host.getBoundingClientRect();
   return projection === 'globe'
     ? { center: { x: 15, y: 35 }, zoom: Math.max(0, Math.log2(Math.min(height, width) * 0.86 * Math.PI / 512)) }
@@ -430,26 +437,31 @@ function Flights({ beforeApproach, files, localView, onFile }: {
     }
     const region = latest.current.area;
     const previous = previousMap.current;
-    const bounds = region && [...region.bounds, region.minZoom, region.maxZoom].join();
+    // Imagery can have less detail than the basemap for the same area.
+    // Keep the current view and clamp the zoom to the new limit.
+    const bounds = region && [...region.bounds, region.minZoom].join();
     const switched = previous?.map === map && (previous.source !== source || previous.bounds !== bounds);
     previousMap.current = { map, source, bounds, base: archiveStyle ? base : undefined, ground, retry };
-    if (switched || (!online && previous?.map !== map)) {
+    const resetBounds = switched || (!online && previous?.map !== map);
+    if (resetBounds) {
       showStyle(map, { name: 'none', projection, terrain: false, themeMode });
       map.setMaxBounds(null);
       map.setMinZoom(null);
       map.setMaxZoom(null);
       // A distant horizon would show a large empty area past the edge of a regional file.
       map.setMaxPitch(region ? 55 : 85);
-      if (region) {
+      if (region && !coversWorld(region)) {
         map.setMaxBounds(region.bounds);
         map.setMinZoom(region.minZoom);
-        map.setMaxZoom(Math.min(22, Math.max(region.minZoom, region.maxZoom + 3)));
       }
-      if (switched) {
-        const home = getHome(plot.hostElement, projection, region);
-        zoomRef.current = track(plot, home, home, setIsZoomed);
-        plot.commands.setViewport(home, 'programmatic');
-      }
+    }
+    if (region && (resetBounds || previous?.base?.maxZoom !== region.maxZoom)) {
+      map.setMaxZoom(Math.min(22, Math.max(region.minZoom, region.maxZoom + 3)));
+    }
+    if (switched) {
+      const home = getHome(plot.hostElement, projection, region);
+      zoomRef.current = track(plot, home, home, setIsZoomed);
+      plot.commands.setViewport(home, 'programmatic');
     }
     if (switched || !online) setIsMapMissing(false);
     if (online) {

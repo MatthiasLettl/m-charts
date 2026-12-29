@@ -6,6 +6,15 @@ import { ZURICH, ZURICH_BOUNDS, ZURICH_MIN_ZOOM, type ArchiveKind } from './zuri
 export type MapSource = 'online' | 'zurich' | 'local';
 export type Bounds = [west: number, south: number, east: number, north: number];
 
+// Suggested addresses only. The visitor still has to open each one.
+// https://tiles.jasontally.com/en/
+// https://mapterhorn.com/data-access/
+export const WORLD_URLS = {
+  map: 'https://tiles.jasontally.com/basemap.pmtiles',
+  aerial: 'https://download.mapterhorn.com/imagery/planet.pmtiles',
+  terrain: 'https://download.mapterhorn.com/planet.pmtiles',
+} as const;
+
 export interface Coverage {
   readonly bounds: Bounds;
   readonly minZoom: number;

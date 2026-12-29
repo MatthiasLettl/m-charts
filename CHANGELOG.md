@@ -12,8 +12,9 @@ should remain unchanged.
 - Vector maps in the demo and the explorer no longer stay blank when the
   browser cannot fetch MapLibre's worker as a separate `.mjs` file.
 - In the map demo, **Your sources** opens PMTiles from local files and direct
-  URLs. **Terrain** adds elevation colors and shading to street maps. Switch
-  between 2D and 3D next to the compass.
+  URLs, with optional worldwide examples for each layer. **Terrain** adds
+  elevation colors and shading to street maps. Switch between 2D and 3D
+  next to the compass.
 
 ## 1.7.0
 

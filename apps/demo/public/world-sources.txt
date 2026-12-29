@@ -1,0 +1,87 @@
+World maps | suggested PMTiles URLs in the m-charts demo
+========================================================
+
+These are optional, third-party archives. Inserting a URL fills the field.
+Opening it requests byte ranges directly from the operator, who can see
+your IP address and the requested area. The demo does not host these
+archives, send your local files or include your URLs in shared links.
+Availability, coverage and versions can change. If an archive changes,
+open its URL again. For a reproducible map use a version you control.
+
+The notes below cover the suggestions checked on 29 December 2026.
+The links to the providers list the current sources and their terms.
+Local files and other URLs may have different licences.
+
+Basemap | Protomaps, hosted independently by Jason Tally
+--------------------------------------------------------
+https://tiles.jasontally.com/en/
+https://tiles.jasontally.com/basemap.pmtiles
+
+© OpenStreetMap contributors. The Protomaps Basemap is a Produced Work
+from OpenStreetMap under the Open Database License (ODbL) 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+https://docs.protomaps.com/basemaps/downloads
+
+Other sources include Natural Earth (public domain) and OpenStreetMap
+land and water polygons from osmdata.openstreetmap.de (ODbL, osmcoastline
+by Jochen Topf and contributors). The demo uses its own style and does
+not display the optional WorldCover landcover layer or the default icons.
+https://github.com/protomaps/basemaps/blob/main/LICENSE_DATA.md
+https://www.naturalearthdata.com/about/terms-of-use/
+
+Imagery and elevation | Mapterhorn
+-----------------------------------
+Mapterhorn combines open datasets and adds no licence of its own. Sources
+vary with location and zoom. Follow the terms for the original data. The
+live catalogue lists the producers, source links and individual licences.
+https://mapterhorn.com/attribution/
+https://mapterhorn.com/faq/
+https://mapterhorn.com/data-access/
+
+Mapterhorn Imagery | true-colour WebP
+https://download.mapterhorn.com/imagery/planet.pmtiles
+https://download.mapterhorn.com/imagery/attribution.json
+
+Contains modified Copernicus Sentinel data 2025
+Mapterhorn combines and adjusts the colour bands of Sentinel-2 mosaics.
+https://dataspace.copernicus.eu/news/2023-11-28-quarterly-cloudless-sentinel-2-mosaics-available-data-collections-and-copernicus
+https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice
+
+NASA Earth Observatory, Blue Marble: Next Generation, public domain.
+https://science.nasa.gov/earth/earth-observatory/blue-marble-next-generation/
+
+©swisstopo. Federal Office of Topography swisstopo, SWISSIMAGE, Open
+Government Data. Image detail varies by region.
+https://www.swisstopo.admin.ch/de/orthobilder-swissimage-10-cm
+https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices
+
+Mapterhorn Terrain | Terrarium heights in lossless WebP
+https://download.mapterhorn.com/planet.pmtiles
+https://download.mapterhorn.com/attribution.json
+
+The regional elevation models include swissALTI3D (©swisstopo). The
+original producers and licences for each region are linked above. MapLibre
+uses the heights for 3D terrain, elevation colours and shaded relief.
+https://www.swisstopo.admin.ch/en/height-model-swissalti3d
+
+Copernicus GLO-30 | listed in both Mapterhorn catalogues
+--------------------------------------------------------
+Mapterhorn accessed the data through OpenTopography and AWS Open Data.
+Full, free and open Copernicus WorldDEM-30 licence. Pass on the obligations
+of Article 6 when sharing the data or adaptations. No endorsement is implied.
+https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM
+https://github.com/mapterhorn/mapterhorn/blob/main/source-catalog/glo30/LICENSE.pdf
+
+produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus
+Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European
+Union and ESA; all rights reserved.
+The organisations in charge of the Copernicus programme by law or by
+delegation do not incur any liability for any use of the Copernicus WorldDEM-30.
+
+Display in the demo
+-------------------
+MapLibre GL JS renders the maps with the demo's own styles (MIT), Geist by
+The Geist Project Authors (SIL Open Font License 1.1) and system fallback.
+No external style, sprite or glyph service. See /licenses.md for bundled
+software and fonts and /zurich-sources.txt for the separate demo files.

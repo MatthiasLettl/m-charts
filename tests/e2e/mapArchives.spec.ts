@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test, type Page, type Response } from '@playwright/test';
 
+import { WORLD_URLS } from '../../apps/demo/src/routes/map/archives.ts';
 import type { createBasemapMap } from '../../apps/demo/src/routes/map/basemaps.ts';
 import { ZURICH, type ArchiveKind } from '../../apps/demo/src/routes/map/zurich.ts';
 import { mapWithLeaf, serveArchives } from './archiveServer.ts';
@@ -234,6 +235,74 @@ function withMetadata(data: Buffer, metadata: object) {
 
 const example = (kind: ArchiveKind) => readFile(`apps/demo/public${ZURICH[kind].path}`);
 
+test('world suggestions only fill the address and keep the view across different maximum zooms', async ({ page }) => {
+  // Serve small real tiles at the suggested addresses. Never contact a provider in CI.
+  const shared = { attribution: '<a href="https://mapterhorn.com/attribution">© Mapterhorn</a>' };
+  const data = {
+    map: await example('map'),
+    aerial: withMetadata(await example('aerial'), shared),
+    terrain: withMetadata(await example('terrain'), shared),
+  };
+  data.map[101] = 15; // Protomaps goes to z15, imagery to z13.
+  const requests = new Set<string>();
+  await page.route(/^https:\/\//u, async (route) => {
+    const url = route.request().url();
+    requests.add(url);
+    const kind = files.find((key) => WORLD_URLS[key] === url);
+    const range = /^bytes=(\d+)-(\d+)$/u.exec(route.request().headers().range ?? '');
+    if (!kind || !range) return route.abort();
+    const bytes = data[kind];
+    const start = Number(range[1]);
+    const end = Math.min(Number(range[2]), bytes.length - 1);
+    await route.fulfill({
+      status: 206, body: bytes.subarray(start, end + 1),
+      headers: { 'Access-Control-Allow-Origin': '*', 'Content-Range': `bytes ${start}-${end}/${bytes.length}` },
+    });
+  });
+  await page.goto('/m-map?source=local&renderer=webgl2');
+  await expect(page.getByTestId('map-route-host')).toHaveAttribute('data-render-state', 'ready', { timeout: 40_000 });
+  const state = await observeMap(page);
+  const providers = { map: 'Protomaps · Jason Tally', aerial: 'Mapterhorn Imagery', terrain: 'Mapterhorn Terrain' };
+  const labels = { map: 'Basemap', aerial: 'Aerial imagery', terrain: 'Elevation' };
+  const layer = (kind: ArchiveKind) => page.getByRole('group', { name: labels[kind], exact: true });
+  for (const kind of files) {
+    const row = layer(kind);
+    await row.getByRole('button', { name: `Enter URL for ${labels[kind]}` }).click();
+    await row.getByRole('button', { name: new RegExp(providers[kind], 'u') }).click();
+    await expect(row.getByRole('textbox')).toHaveValue(WORLD_URLS[kind]);
+    await expect(row.getByRole('textbox')).toBeFocused();
+  }
+  expect(requests.size).toBe(0);
+  const open = async (kind: ArchiveKind) => {
+    await layer(kind).getByRole('button', { name: 'Open' }).click();
+    await expect(layer(kind).getByRole('textbox')).toHaveCount(0);
+    await expect(credits(page)).toContainText(providers[kind]);
+    await expect.poll(() => state.evaluate(({ map }) => map?.loaded())).toBe(true);
+  };
+  await open('map');
+  await expect(credits(page).getByRole('link', { name: /OpenStreetMap/u })).toHaveAttribute('href', 'https://www.openstreetmap.org/copyright');
+  expect([...requests]).toEqual([WORLD_URLS.map]);
+  const zoom = () => state.evaluate(({ map }) => map!.getZoom());
+  const start = await zoom();
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect.poll(zoom).toBeCloseTo(start + 1);
+  await open('aerial');
+  expect(await zoom()).toBeCloseTo(start + 1);
+  expect(await state.evaluate(({ map }) => map!.getMaxZoom())).toBe(16);
+  await expect(credits(page)).not.toContainText('OpenStreetMap');
+  await expect(credits(page).getByRole('link', { name: /Copernicus/u })).toHaveAttribute('href', '/world-sources.txt');
+  await layer('terrain').getByRole('button', { name: 'Open' }).click();
+  await page.getByRole('checkbox', { name: /Terrain/u }).check();
+  await expect(credits(page).getByRole('link', { name: 'Mapterhorn Terrain' })).toHaveAttribute('href', 'https://mapterhorn.com/attribution/');
+  await page.getByTestId('archive-basemap').getByRole('button', { name: 'Protomaps' }).click();
+  await expect(credits(page)).toContainText('Jason Tally');
+  await expect(credits(page)).not.toContainText('Imagery');
+  expect(await zoom()).toBeCloseTo(start + 1);
+  expect(await state.evaluate(({ map }) => map!.getMaxZoom())).toBe(18);
+  expect(requests).toEqual(new Set(Object.values(WORLD_URLS)));
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('opens remote archives on demand and mixes them with files without sharing the address or view', async ({ page }) => {
   const server = await serveArchives();
   try {
@@ -428,6 +497,18 @@ test.describe('local files on a phone', () => {
     await set('aerial', withMetadata(terrain, { tile_schema: 'terrarium' }));
     await expect(page.getByRole('alert')).toContainText('PNG, JPEG oder WebP');
     await expect(page.getByRole('button', { name: 'Datei entfernen für Luftbild' })).toHaveCount(0);
+    // Both Mapterhorn planet archives credit the same provider without an encoding tag.
+    const shared = { attribution: '© Mapterhorn' };
+    await set('aerial', withMetadata(terrain, shared));
+    await expect(page.getByRole('alert')).toContainText('PNG, JPEG oder WebP');
+    await set('aerial', withMetadata(aerial, { ...shared, tile_schema: 'dem/mapbox' }));
+    await expect(page.getByRole('alert')).toContainText('PNG, JPEG oder WebP');
+    await set('aerial', withMetadata(aerial, shared));
+    await expect(page.getByRole('button', { name: 'Datei entfernen für Luftbild' })).toBeVisible();
+    await set('terrain', withMetadata(aerial, shared));
+    await expect(page.getByRole('alert')).toContainText('Terrarium');
+    await set('terrain', withMetadata(terrain, shared));
+    await expect(page.getByRole('alert')).toHaveCount(0);
     const url = 'https://example.invalid/tile';
     await set('aerial', withMetadata(aerial, { attribution: `<img src="${url}"/>My images`, tiles: [url] }));
     await expect(credits(page)).toContainText('My images');
