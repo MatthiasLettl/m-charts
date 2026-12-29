@@ -129,7 +129,7 @@ export function FormulaPanel({ chart, onMove, rows, view }: {
     <section className="control-section" data-testid="formula-panel">
       <div className="flex items-center justify-between gap-2">
         <h2>{t('Formulas')}</h2>
-        <Button className="h-7 text-xs" onClick={close} size="sm" variant="ghost">{t('Remove all')}</Button>
+        <Button className="-my-1.5 h-7 text-xs" onClick={close} size="sm" variant="ghost">{t('Remove all')}</Button>
       </div>
       <p className="m-0 text-xs text-muted-foreground tabular-nums" data-testid="formula-rows" role="status">
         {t('{$shown :number} of {$count :number} rows', { count: rows, shown: activeRowCount })}
