@@ -1,5 +1,5 @@
 //! Reads the bytes of a CSV file: finds the cells of a few thousand rows, then reads one column after the other.
-//! `csvPart.ts` lays out the memory, reads the cells that are unusual, and explains the rules.
+//! `csvBytes.ts` lays out the memory, reads the cells that are unusual, and explains the rules.
 #![no_std]
 
 mod cells;
@@ -8,7 +8,7 @@ mod numbers;
 
 use core::ptr::addr_of_mut;
 
-/// Where everything is, set by `configure`, and what the last call found.
+/// Where everything is, which `csvBytes.ts` writes here, and what the last call found.
 #[repr(C)]
 pub struct State {
     input: *const u8,

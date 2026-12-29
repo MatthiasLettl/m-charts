@@ -29,7 +29,7 @@ enum Date {
     DayFirst,
 }
 
-/// The numbers of the readings in `readTableFile.ts`.
+/// The numbers of the readings in `READINGS` of `readings.ts`, in the same order.
 fn reading(index: u32) -> Option<Reading> {
     Some(match index {
         0 => Reading::Date(Date::Dashes),
@@ -296,7 +296,7 @@ fn days_in_month(year: u32, month: u32) -> u32 {
     }
 }
 
-/// Dates and times, as the patterns in `readTableFile.ts` describe them.
+/// Dates and times, as the patterns in `readings.ts` describe them.
 fn read_date(bytes: &[u8], format: Date) -> Option<Cell> {
     let mut text = Text { bytes, at: 0 };
     let mark = match format {

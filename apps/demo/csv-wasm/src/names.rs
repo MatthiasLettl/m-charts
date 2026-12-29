@@ -1,6 +1,6 @@
 use crate::{ESCAPED, state};
 
-/// More than a plot can name. `readTableFile.ts` has the exact limit.
+/// More than a plot can name. `tableParts.ts` has the exact limit.
 const MAX_NAMES: usize = 24_000;
 const SLOTS: usize = 1 << 15;
 
