@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 
-import { DEFAULT_MAP_RAY_LENGTH_METERS } from '../../packages/m-charts/src/m-map/core/spec.ts';
-import { latToRowUnits, movePosition, WORLD_UNITS } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { DEFAULT_MAP_RAY_LENGTH_METERS, resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import { latToRowUnits, movePosition, WORLD_UNITS, wrapLongitude } from '../../packages/m-charts/src/m-map/core/mercator.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { BLOCK_ROWS } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
+import { MapScene } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { createStrokeEnds, findRayEnds } from '../../packages/m-charts/src/m-map/core/strokeTrace.ts';
 import type { MapColumns, MapRayLayer } from '../../packages/m-charts/src/m-map/core/types.ts';
+import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCache.ts';
 
 let state = 9;
 const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
@@ -44,8 +46,8 @@ const isMarked = (mask: Uint32Array | null, row: number) => mask === null || (ma
         continue;
       }
       drawn += 1;
-      const turns = (x - expected.x) / 360;
-      const distance = Math.hypot((turns - Math.round(turns)) * 360 * Math.cos(y * Math.PI / 180), y - expected.y);
+      // Also on the same side of the world, as the area of a map depends on it.
+      const distance = Math.hypot((x - (Math.abs(expected.x) > 540 ? wrapLongitude(expected.x) : expected.x)) * Math.cos(y * Math.PI / 180), y - expected.y);
       if (!(distance < 2e-8 && Math.abs(x) <= 540 && Math.abs(y) <= 90)) assert.fail(`${text}: row ${row} ends at ${x}, ${y} instead of ${expected.x}, ${expected.y}`);
     }
     assert.equal(drawn > count / 2, ray.length !== 0, text);
@@ -97,4 +99,21 @@ for (const length of [40, 3000, 50_000, 50_001]) {
   }
   // Curves get more room.
   assert.ok(ends.isCurved === true || wide < exact * 1.3, `${length} m: ${wide / exact}`);
+}
+
+// Changing between two lengths needs no new ends, and trying many of them keeps few in memory.
+{
+  const bound = { ids: [], x: columns.x.subarray(0, 5_000), y: { angle: columns.y.angle.subarray(0, 5_000), lat: columns.y.lat.subarray(0, 5_000) } } as MapColumns;
+  boundColumns.add(bound as never);
+  const createSpec = (length: number) => resolveMapSpec({ layers: [{ ...layer, length }] });
+  const scene = new MapScene({ columns: bound, spec: createSpec(10) }, { projection: 'mercator', viewport: { center: { x: 0, y: 0 }, zoom: 3 } });
+  const show = (length: number) => {
+    scene.update({ spec: createSpec(length) });
+    return scene.getLayers()[0]!.ends;
+  };
+  const [first, second] = [show(10), show(20)];
+  assert.notEqual(first, second);
+  assert.deepEqual([show(10) === first, show(20) === second, show(10) === first], [true, true, true]);
+  for (const length of [30, 40, 50]) show(length);
+  assert.notEqual(show(10), first);
 }

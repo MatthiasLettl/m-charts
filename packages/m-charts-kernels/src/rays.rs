@@ -5,6 +5,8 @@ use core::f64::consts::PI;
 /// As in `mercator.ts`.
 const EARTH_RADIUS_METERS: f64 = 6_371_008.8;
 const DEGREES: f64 = PI / 180.0;
+/// What a quarter of a turn lacks as a 64-bit float, in radians.
+const QUARTER_ERROR: f64 = 6.123_233_995_736_766e-17;
 
 /// `square` times the sum of one over each of these numbers: over the first one, over the next one times `square`, and so on.
 macro_rules! series {
@@ -47,7 +49,11 @@ fn turn(degrees: v128) -> (v128, v128) {
     let quarters = f64x2_nearest(f64x2_div(degrees, f64x2_splat(90.0)));
     // Without a rounding error, as both numbers are close to each other.
     let rest = f64x2_sub(degrees, f64x2_mul(quarters, f64x2_splat(90.0)));
-    let angle = f64x2_mul(rest, f64x2_splat(DEGREES));
+    // Half a turn is a bit less than pi in JavaScript as well, which decides whether a ray over a pole ends east or west of it.
+    let angle = f64x2_sub(
+        f64x2_mul(rest, f64x2_splat(DEGREES)),
+        f64x2_mul(quarters, f64x2_splat(QUARTER_ERROR)),
+    );
     let square = f64x2_mul(angle, angle);
     let (sine, cosine) = (sine(angle, square), cosine(square));
     let turns = f64x2_floor(f64x2_mul(quarters, f64x2_splat(0.25)));

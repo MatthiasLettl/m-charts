@@ -700,19 +700,19 @@ export class MapScene {
   }
 
   private getEnds(layer: Parameters<typeof createStrokeEnds>[0], { count, x }: MapPositions): StrokeEnds {
-    const { columns } = this.options;
+    const { columns, spec } = this.options;
     if (!boundColumns.has(columns as unknown as XyColumns)) return createStrokeEnds(layer, columns);
-    // A client view changes the filter often, but never the positions.
+    // A client view changes the filter often, but never the positions. A layer needs up to two of them, see `getPlainLayer`.
+    const maxKnown = spec.layers.length * 2;
     const keys = layer.type === 'segment' ? [layer.endXKey, layer.endYKey] : [layer.angleKey, layer.lengthKey];
     const key = JSON.stringify(layer.type === 'segment' ? keys : [...keys, layer.length]);
     // A transformation replaces a column.
     const sources = keys.map((name) => (name === undefined ? undefined : columns.y[name]));
     const known = this.endsByPositions.get(x) ?? [];
     const entry = known.find((other) => other.key === key && other.count === count && other.sources.every((source, index) => source === sources[index]));
-    if (entry !== undefined) return entry.ends;
-    const ends = createStrokeEnds(layer, columns);
-    this.endsByPositions.set(x, [...known.filter((other) => other.key !== key), { count, ends, key, sources }]);
-    return ends;
+    const next = entry ?? { count, ends: createStrokeEnds(layer, columns), key, sources };
+    this.endsByPositions.set(x, [next, ...known.filter((other) => other.key !== key)].slice(0, maxKnown));
+    return next.ends;
   }
 
   /** Only the rows with an end, since a table with few of them would otherwise use up the room of a frame. */
