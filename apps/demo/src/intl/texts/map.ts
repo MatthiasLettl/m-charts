@@ -58,8 +58,10 @@ export const getMapTexts = createTexts({
   'Compact columns: place, height and flight in twelve bytes.': 'Kompakte Spalten: Ort, Höhe und Flug in zwölf Bytes.',
   'Map': 'Karte',
   'Map source': 'Kartenquelle',
-  'Online': 'Online',
-  'Local': 'Lokal',
+  'Map service': 'Kartendienst',
+  'Demo files': 'Demo-Dateien',
+  'Your files': 'Eigene Dateien',
+  'World maps from external providers.': 'Weltkarten von externen Anbietern.',
   'Local file': 'Lokale Datei',
   'Protomaps': 'Protomaps',
   'Aerial imagery': 'Luftbild',
@@ -74,8 +76,8 @@ export const getMapTexts = createTexts({
   'Choose imagery with PNG, JPEG or WebP tiles.': 'Wähle ein Luftbild mit Kacheln im Format PNG, JPEG oder WebP.',
   'Choose Terrarium heights in PNG or lossless WebP tiles.': 'Wähle Terrarium-Höhendaten als PNG oder verlustfreies WebP.',
   'Cannot read this file. Choose a valid PMTiles v3 archive.': 'Datei nicht lesbar. Wähle ein gültiges PMTiles-Archiv der Version 3.',
-  'Download example files': 'Beispieldateien herunterladen',
-  'Download entire archives to open them under Local.': 'Lade ganze Archive herunter und öffne sie unter „Lokal“.',
+  'Download demo files': 'Demo-Dateien herunterladen',
+  'Download a full archive and open it under “{$source}”.': 'Lade ein vollständiges Archiv herunter und öffne es unter „{$source}“.',
   '{$size} MB': '{$size} MB',
   'The browser opens your .pmtiles files without uploading them. Elevation is optional.':
     'Der Browser öffnet deine .pmtiles-Dateien ohne Upload. Das Höhenmodell ist optional.',
@@ -86,9 +88,9 @@ export const getMapTexts = createTexts({
     'PMTiles v3, unkomprimiert oder mit gzip. Bei Protomaps v4 brauchen die Ebenen roads, places und water jeweils ein Feld namens kind.',
   'Raster tiles must be 256 or 512 px square. Elevation files must specify Terrarium or credit Mapterhorn.':
     'Rasterkacheln müssen quadratisch sein, mit 256 oder 512 px je Seite. Höhendaten müssen Terrarium als Format oder Mapterhorn als Quelle angeben.',
-  'From Zurich Airport to the lake. This site serves only the PMTiles data needed for the current view.':
-    'Vom Flughafen Zürich bis zum See. Diese Seite liefert nur die PMTiles-Daten für den aktuellen Ausschnitt.',
-  'Sources and licences for the examples': 'Quellen und Lizenzen der Beispiele',
+  'This site hosts the PMTiles archives for Zurich. The map loads only the data needed for the current view.':
+    'Die PMTiles-Dateien für Zürich liegen auf dieser Website. Die Karte lädt nur die Daten für den sichtbaren Ausschnitt.',
+  'Sources and licences for the demo files': 'Quellen und Lizenzen der Demo-Dateien',
   'The map and elevation files cover different areas.': 'Karte und Höhenmodell decken unterschiedliche Gebiete ab.',
   'Reset map view': 'Ansicht zurücksetzen',
   'Basemap': 'Grundkarte',

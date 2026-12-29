@@ -1075,11 +1075,13 @@ their sources, which the attribution control of MapLibre does. The demo uses
 which need no key. A tile service sees which area a visitor looks at, but
 gets none of your rows.
 
-**PMTiles.** In the [map demo](https://m-charts.matthiaslettl.com/m-map), **Online**
-starts with a world map. **Zurich** reads only the parts of the example archives
-needed for the current view. Try the street map, switch to aerial imagery or
-turn on the terrain for the approach to Zurich Airport. Download an example
-and open it under **Local** to try the same map from a file.
+**PMTiles.** The [map demo](https://m-charts.matthiaslettl.com/m-map) starts with
+a world map from an external provider (**Map service**). Under **Map source**,
+choose **Demo files** to explore Zurich. The browser reads only the data
+needed for the current view from the archives on the demo site. Try the
+street map, switch to aerial imagery or turn on terrain for the approach
+to Zurich Airport. Download an archive and open it under **Your files** to
+see the same map from your device without uploading it.
 
 The application registers the [PMTiles protocol with MapLibre](https://docs.protomaps.com/pmtiles/maplibre).
 It can read a URL with HTTP range requests or a

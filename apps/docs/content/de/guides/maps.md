@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 6da0bb694c91
+source: 2fec0e30dfc1
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -35,11 +35,13 @@ ihre Quellen nennst. Das übernimmt die Quellenangabe von MapLibre. Die Demo nut
 Schlüssel. Ein solcher Dienst sieht, welche Gegend jemand betrachtet, bekommt aber keine deiner
 Zeilen.
 
-**PMTiles.** In der [Kartendemo](https://m-charts.matthiaslettl.com/m-map?lang=de) startet
-**Online** mit einer Weltkarte. **Zürich** liest aus den Beispieldateien nur die Teile,
-die der aktuelle Ausschnitt braucht. Probiere die Straßenkarte aus, wechsle zum Luftbild
-oder schalte für den Anflug auf den Flughafen Zürich das Gelände ein. Lade ein Beispiel
-herunter und öffne es unter **Lokal**, um dieselbe Karte aus einer Datei zu sehen.
+**PMTiles.** Die [Kartendemo](https://m-charts.matthiaslettl.com/m-map?lang=de) startet
+mit der Weltkarte eines externen Anbieters (**Kartendienst**). Wähle unter
+**Kartenquelle** die **Demo-Dateien**, um Zürich zu erkunden. Der Browser liest aus den
+Archiven der Demo-Website nur die Daten für den sichtbaren Ausschnitt. Probiere die
+Straßenkarte aus, wechsle zum Luftbild oder schalte für den Anflug auf den Flughafen
+Zürich das Gelände ein. Lade ein Archiv herunter und öffne es unter **Eigene Dateien**.
+So siehst du dieselbe Karte direkt von deinem Gerät, ohne die Datei hochzuladen.
 
 Die App registriert das [PMTiles-Protokoll bei MapLibre](https://docs.protomaps.com/pmtiles/maplibre).
 Es liest eine URL mit HTTP-Range-Anfragen oder eine

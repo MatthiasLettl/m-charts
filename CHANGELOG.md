@@ -7,7 +7,7 @@ should remain unchanged.
 ## Unreleased
 
 - The map demo can show Zurich streets, aerial imagery and 3D terrain from
-  PMTiles. Download the examples or open compatible files in the browser
+  PMTiles. Download the demo files or open compatible files in the browser
   without uploading them. The world map remains the default.
 
 ## 1.7.0

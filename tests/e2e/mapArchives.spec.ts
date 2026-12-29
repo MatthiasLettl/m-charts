@@ -7,7 +7,7 @@ import { ZURICH, type ArchiveKind } from '../../apps/demo/src/routes/map/zurich.
 import { answerMapTiles } from './basemapTiles.ts';
 
 const renderers = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1' ? ['webgl2', 'webgpu'] : ['webgl2'];
-const source = (page: Page, name: string) => page.getByTestId('map-source').getByRole('button', { name }).click();
+const source = (page: Page, name: string) => page.getByTestId('map-source').getByRole('button', { name, exact: true }).click();
 const credits = (page: Page) => page.locator('.maplibregl-ctrl-attrib');
 const files: ArchiveKind[] = ['map', 'aerial', 'terrain'];
 const privateName = 'my local file.pmtiles';
@@ -83,6 +83,7 @@ for (const renderer of renderers) {
     await page.goto(`/m-map?renderer=${renderer}`);
     const host = page.getByTestId('map-route-host');
     await expect(host).toHaveAttribute('data-renderer', `${renderer}-map`, { timeout: 40_000 });
+    await expect(page.getByRole('heading', { name: 'Map source' })).toBeVisible();
     await expect(credits(page)).toContainText('VersaTiles');
     expect(online.length).toBeGreaterThan(0);
     expect(ranges).toEqual([]);
@@ -97,7 +98,7 @@ for (const renderer of renderers) {
     const city = () => view.evaluate(({ map }) => map?.getLayer('cities') && map.queryRenderedFeatures({ layers: ['cities'] })
       .some((feature) => feature.properties.name === 'Zürich'));
     const elevation = () => view.evaluate(({ map }) => map?.queryTerrainElevation([8.55, 47.46]) ?? 0);
-    await source(page, 'Zurich');
+    await source(page, 'Demo files');
     await expect.poll(city).toBe(true);
     await expect(credits(page)).toContainText('OpenStreetMap');
     await expect.poll(() => view.evaluate(({ map }) => map?.areTilesLoaded())).toBe(true);
@@ -123,7 +124,8 @@ for (const renderer of renderers) {
     checkRanges(ranges, ['aerial', 'terrain']);
     expect(requests.every((url) => new URL(url).origin === origin && url.endsWith('.pmtiles'))).toBe(true);
 
-    await page.getByText('Download example files').click();
+    await page.getByText('Download demo files').click();
+    await expect(page.getByText('open it under “Your files”')).toBeVisible();
     const downloads = new Map<ArchiveKind, Buffer>();
     for (const kind of files) {
       const downloading = page.waitForEvent('download');
@@ -137,7 +139,7 @@ for (const renderer of renderers) {
       downloads.set(kind, bytes);
     }
 
-    await source(page, 'Local');
+    await source(page, 'Your files');
     requests.length = 0;
     const positions = page.getByRole('checkbox', { name: 'Positions' });
     await expect(positions).not.toBeChecked();
@@ -169,7 +171,7 @@ for (const renderer of renderers) {
     expect(requests).toEqual([]);
     // Keep an explicit layer edit after the approach.
     await page.getByRole('checkbox', { name: 'Headings' }).check();
-    await source(page, 'Online');
+    await source(page, 'Map service');
     await expect(page.getByRole('checkbox', { name: 'Headings' })).toBeChecked();
     await expect(page.locator('.interaction-guide')).toContainText('Frankfurt');
     await expect(credits(page)).toContainText('VersaTiles © OpenStreetMap');
@@ -213,6 +215,9 @@ test.describe('local files on a phone', () => {
     });
     await page.goto('/m-map?source=local&lang=de&theme=dark&renderer=webgl2');
     await expect(page.getByTestId('map-route-host')).toHaveAttribute('data-render-state', 'ready', { timeout: 40_000 });
+    await expect(page.getByRole('heading', { name: 'Kartenquelle' })).toBeVisible();
+    const sources = page.getByRole('group', { name: 'Kartenquelle' }).getByRole('button');
+    await expect(sources).toHaveText(['Kartendienst', 'Demo-Dateien', 'Eigene Dateien']);
     const vector = await example('map');
     const aerial = await example('aerial');
     const terrain = await example('terrain');
@@ -256,6 +261,7 @@ test.describe('local files on a phone', () => {
     for (const width of [320, 390, 800]) {
       await page.setViewportSize({ width, height: 844 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+      expect(await sources.evaluateAll((buttons) => buttons.every((button) => button.scrollWidth <= button.clientWidth))).toBe(true);
       const legend = (await page.getByTestId('map-legend').boundingBox())!;
       expect((await credits(page).boundingBox())!.y).toBeGreaterThanOrEqual(legend.y + legend.height);
     }
@@ -281,11 +287,11 @@ test('remembers the display before the approach when changing flight datasets', 
   await expect.poll(() => new URL(page.url()).searchParams.get('map')).toContain(',177,51');
   await dataset.getByRole('button', { name: 'Streaming' }).click();
   await expect(positions).toBeDisabled();
-  await source(page, 'Local');
+  await source(page, 'Your files');
   await expect(positions).toBeChecked();
   await dataset.getByRole('button', { name: 'One day of flights' }).click();
   await expect(positions).toBeEnabled();
-  await source(page, 'Zurich');
+  await source(page, 'Demo files');
   await expect(positions).not.toBeChecked();
   await expect(page.getByTestId('map-heights').getByRole('button', { name: 'Ground' })).toHaveAttribute('aria-pressed', 'true');
 });
@@ -301,7 +307,7 @@ test('a later approach cannot change the display of an earlier history entry', a
   await page.goBack();
   await expect(dataset.getByRole('button', { name: 'Streaming' })).toHaveAttribute('aria-pressed', 'true');
   await dataset.getByRole('button', { name: 'One day of flights' }).click();
-  await source(page, 'Local');
+  await source(page, 'Your files');
   await expect(heights.getByRole('button', { name: 'Ground' })).toHaveAttribute('aria-pressed', 'true');
 });
 

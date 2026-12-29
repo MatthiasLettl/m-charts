@@ -94,9 +94,9 @@ export function Downloads() {
   const t = useTexts(getMapTexts);
   return (
     <details className="control-disclosure border-t border-border pt-1.5">
-      <summary>{t('Download example files')}</summary>
+      <summary>{t('Download demo files')}</summary>
       <div className="grid gap-1">
-        <p className="compact-note">{t('Download entire archives to open them under Local.')}</p>
+        <p className="compact-note text-pretty">{t('Download a full archive and open it under “{$source}”.', { source: t('Your files') })}</p>
         {KINDS.map((kind) => (
           <a
             className="flex min-h-7 items-center gap-2 text-[0.8125rem] text-foreground no-underline hover:underline pointer-coarse:min-h-10"
@@ -140,7 +140,9 @@ export function ArchiveControls({ aerial, files, local, onAerial, onFile }: {
             </div>
           </details>
         </>
-      ) : <p className="compact-note">{t('From Zurich Airport to the lake. This site serves only the PMTiles data needed for the current view.')}</p>}
+      ) : (
+        <p className="compact-note text-pretty">{t('This site hosts the PMTiles archives for Zurich. The map loads only the data needed for the current view.')}</p>
+      )}
       {files.map && files.aerial ? (
         <Choice
           label={t('Basemap')} onChange={(value) => onAerial(value === 'aerial')}
@@ -157,7 +159,7 @@ export function ExampleSources() {
   const t = useTexts(getMapTexts);
   return (
     <a className="text-xs text-muted-foreground hover:text-foreground" href="/zurich-sources.txt" rel="noreferrer" target="_blank">
-      {t('Sources and licences for the examples')}
+      {t('Sources and licences for the demo files')}
     </a>
   );
 }

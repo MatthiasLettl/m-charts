@@ -610,14 +610,16 @@ function Flights({ beforeApproach, files, localView, onFile }: {
           </section>
           <aside className="control-panel">
             <section className="control-section">
-              <h2>{t('Map')}</h2>
+              <h2>{t('Map source')}</h2>
               <Choice
+                className="auto-cols-auto *:px-0.5 *:text-xs"
                 label={t('Map source')} onChange={(value) => changeSource(value as MapSource)}
-                options={[[ 'online', t('Online') ], ['zurich', t('Zurich')], ['local', t('Local')]]}
+                options={[['online', t('Map service')], ['zurich', t('Demo files')], ['local', t('Your files')]]}
                 testId="map-source" value={source}
               />
               {online ? (
                 <>
+                  <p className="compact-note">{t('World maps from external providers.')}</p>
                   <Choice
                     label={t('Basemap')}
                     onChange={(value) => changeLook({ basemap: value as MapLook['basemap'] })}
