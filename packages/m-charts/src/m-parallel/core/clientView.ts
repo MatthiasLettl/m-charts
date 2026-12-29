@@ -97,7 +97,7 @@ export function evaluateParallelClientView(
   const overlay = <T>(all: Readonly<Record<string, T>> | undefined, pick: (axis: ProjectedAxis) => T) =>
     ({ ...all, ...Object.fromEntries([...axes].map(([key, axis]) => [key, pick(axis)])) });
   const { axisOrder, webglSegmentBuffers, webgpuPackedData } = source;
-  const coordinates = isSame ? isMoved ? { ...previous.coordinates, axisOrder, webglSegmentBuffers, webgpuPackedData } : previous.coordinates : axes.size === 0 ? source : {
+  const coordinates = isSame ? isMoved ? { ...previous.coordinates, axisOrder, ...(axes.size === 0 && { webglSegmentBuffers, webgpuPackedData }) } : previous.coordinates : axes.size === 0 ? source : {
     ...source, axisMetadataByAxis: overlay(source.axisMetadataByAxis, ({ metadata }) => metadata), domainsByAxis: overlay(source.domainsByAxis, ({ domain }) => domain),
     rawValuesByAxis: overlay(source.rawValuesByAxis, ({ values }) => values),
     normalizedValuesDerivedFromRaw: true, normalizedValuesByAxis: {}, webgpuPackedData: undefined, webglSegmentBuffers: undefined,

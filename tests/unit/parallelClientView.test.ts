@@ -87,3 +87,17 @@ assert.notEqual(scaled.buffers.rawValuesByAxis.other, colored.buffers.rawValuesB
 // Without styles, the ones of the source come back.
 assert.equal(change({ styles: [] }).buffers.styleBuffers, undefined);
 check(change({ styles: styles('#30f040') }), 3);
+
+// Axes in another order bring their own prepared lines, which only fit the values of the source.
+{
+  const prepared = { webglSegmentBuffers: {}, webgpuPackedData: {} } as unknown as Pick<typeof source, 'webglSegmentBuffers' | 'webgpuPackedData'>;
+  for (const isCalculated of [false, true]) {
+    const own = createParallelClientDataView({ buffers: source, state: { transformations: isCalculated ? transformations(2) : [] } });
+    const ownBinding = { fieldByAxis: isCalculated ? { other: 'scaled' } : {}, view: own };
+    evaluateParallelClientView(ownBinding, { ...source, ...prepared });
+    const moved = { ...source, ...prepared, axisOrder: [...source.axisOrder].reverse() };
+    const { buffers } = evaluateParallelClientView(ownBinding, moved);
+    assert.deepEqual(buffers.axisOrder, moved.axisOrder);
+    for (const key of ['webglSegmentBuffers', 'webgpuPackedData'] as const) assert.equal(buffers[key], isCalculated ? undefined : prepared[key], `${key}, ${isCalculated}`);
+  }
+}
