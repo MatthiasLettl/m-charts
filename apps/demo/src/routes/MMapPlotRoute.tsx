@@ -48,6 +48,10 @@ const MAX_EXPORT_ROWS = 5000;
 const URL_DELAY_MS = 250;
 const MOVE_MS = 400;
 const FLIGHT_MS = 1200;
+const tiltMap = (plot: MapPlotInstance) => {
+  const { viewport } = plot.commands.getStateSnapshot();
+  plot.commands.setViewport({ ...viewport, pitch: 50 }, 'rotate', 'commit', { durationMs: MOVE_MS });
+};
 /** Zurich from the north, with the Alps behind it. */
 const APPROACH_VIEW: MapViewport = { bearing: 168, center: { x: 8.6, y: 47.3 }, pitch: 76, zoom: 10 };
 
@@ -203,6 +207,7 @@ function Flights({ beforeApproach, files, localView, onFile }: {
   const [share, setShare] = useState<number | null>(null);
   const columns = data?.columns ?? null;
   const [mounted, setMounted] = useState<Mounted | null>(null);
+  const [archiveStyle, setArchiveStyle] = useState<typeof import('./map/archiveStyle.ts')>();
   const [gpu, setGpu] = useState<DemoGpu | null>(null);
   const [state, setState] = useState<{ message?: string; status: string }>({ status: 'loading' });
   const [look, setLook] = useState(() => {
@@ -241,6 +246,7 @@ function Flights({ beforeApproach, files, localView, onFile }: {
   const terrain = online ? look.terrain : !!ground;
   const layers = isLarge ? LARGE_LAYERS : look.layers;
   const hasBasemap = basemap !== 'none';
+  const canShowTerrain = hasBasemap && !isStream && (online || !!overlap);
   // Pictures from above are dark in both themes.
   const mapMode = basemap === 'satellite' ? 'dark' : themeMode;
   const spec = useMemo(() => createSpec({ basemap, heights, layers }, mapMode, isLarge), [basemap, heights, isLarge, layers, mapMode]);
@@ -404,6 +410,17 @@ function Flights({ beforeApproach, files, localView, onFile }: {
     }));
     return () => overlays?.dispose();
   }, [plot, t]);
+  // Load on demand, then swap protocols synchronously. A gap between
+  // releasing a style and attaching its replacement loses tiles mid-tilt.
+  useEffect(() => {
+    if (!base || archiveStyle) return;
+    let active = true;
+    void import('./map/archiveStyle.ts').then(
+      (module) => { if (active) setArchiveStyle(module); },
+      () => { if (active) setIsMapMissing(true); },
+    );
+    return () => { active = false; };
+  }, [archiveStyle, base, retry]);
   useEffect(() => {
     if (mounted === null) return;
     const { map, plot } = mounted;
@@ -415,7 +432,7 @@ function Flights({ beforeApproach, files, localView, onFile }: {
     const previous = previousMap.current;
     const bounds = region && [...region.bounds, region.minZoom, region.maxZoom].join();
     const switched = previous?.map === map && (previous.source !== source || previous.bounds !== bounds);
-    previousMap.current = { map, source, bounds, base, ground, retry };
+    previousMap.current = { map, source, bounds, base: archiveStyle ? base : undefined, ground, retry };
     if (switched || (!online && previous?.map !== map)) {
       showStyle(map, { name: 'none', projection, terrain: false, themeMode });
       map.setMaxBounds(null);
@@ -439,21 +456,27 @@ function Flights({ beforeApproach, files, localView, onFile }: {
       showStyle(map, { name: basemap, projection, terrain, themeMode });
       return;
     }
-    if (!base) return;
+    if (!base || !archiveStyle) return;
     // Keep tiles when toggling terrain or the theme. Replacing a source
     // under an active DEM needs a new style to rebind the terrain and its credit.
     const diff = !switched && previous?.base === base && previous.retry === retry
       && (!ground || !previous.ground || previous.ground === ground) && map.isStyleLoaded() === true;
-    let active = true;
-    let release: (() => void) | undefined;
-    void import('./map/archiveStyle.ts').then(({ showArchive }) => {
-      if (!active) return;
-      release = showArchive(map, base, ground, themeMode, t, diff);
+    try {
+      const release = archiveStyle.showArchive(map, base, ground, themeMode, t, diff);
       // Constrain an initial tilt from the URL without interrupting later flights.
-      if (previous?.map !== map && (map.getPitch() || map.getBearing())) map.jumpTo({});
-    }).catch(() => { if (active) setIsMapMissing(true); });
-    return () => { active = false; release?.(); };
-  }, [base, basemap, ground, mounted, online, projection, retry, source, t, terrain, themeMode]);
+      if ((!previous?.base || previous.map !== map) && (map.getPitch() || map.getBearing())) map.jumpTo({});
+      return release;
+    } catch { setIsMapMissing(true); }
+  }, [archiveStyle, base, basemap, ground, mounted, online, projection, retry, source, t, terrain, themeMode]);
+  // An elevation file can narrow the available region. Tilt only after
+  // MapLibre and the plot have moved to that region.
+  const tiltOnTerrain = useRef(false);
+  useEffect(() => {
+    if (terrain && plot && tiltOnTerrain.current) {
+      tiltOnTerrain.current = false;
+      tiltMap(plot);
+    }
+  }, [terrain, plot]);
   useEffect(() => {
     const binding = plot?.use(createDefaultMapBindings({ asyncSelection: true, preset: gestures, suppressContextMenu: true }));
     return () => binding?.dispose();
@@ -481,6 +504,11 @@ function Flights({ beforeApproach, files, localView, onFile }: {
     writeView(null);
     writeLook(nextLook);
     setLook(nextLook);
+  };
+  const changeTerrain = (enabled: boolean, tilt: boolean) => {
+    tiltOnTerrain.current = enabled && tilt;
+    // Data on the ground would be below the mountains.
+    changeLook({ terrain: enabled, ...(enabled && { heights: 'real' }) });
   };
   const changeProjection = (next: MapProjection) => {
     changeLook({ projection: next });
@@ -596,12 +624,17 @@ function Flights({ beforeApproach, files, localView, onFile }: {
                 {plot === null ? null : (
                   <MapOverlays
                     flights={flights} getColumns={getColumns} gestures={gestures} hasAltitudes={!hasOwnColors && (layers.includes('paths') || layers.includes('positions'))}
-                    onGestures={(next: MapGesturePreset) => changeLook({ gestures: next })} plot={plot}
+                    onGestures={(next: MapGesturePreset) => changeLook({ gestures: next })}
+                    on3D={canShowTerrain ? () => {
+                      if (terrain) tiltMap(plot);
+                      else changeTerrain(true, true);
+                    } : undefined}
+                    plot={plot}
                   />
                 )}
                 {state.status === 'loading' && state.message === undefined ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: rows })}{share === null ? null : ` · ${t.number(share, { maximumFractionDigits: 0, style: 'percent' })}`}</div> : null}
                 {source === 'local' && !base && state.status === 'ready' ? (
-                  <div className="histogram-fast-render-status" role="status">{t('Choose a local basemap or aerial image to see it behind the flights.')}</div>
+                  <div className="histogram-fast-render-status" role="status">{t('Open a basemap or aerial image from a file or URL.')}</div>
                 ) : null}
                 {online && isMapMissing && state.status !== 'error' ? <div className="histogram-fast-render-status" role="status">{t('The map did not load. The data shows without it.')}</div> : null}
                 {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message === undefined ? t('The map could not start.') : t.known(state.message)}</div> : null}
@@ -614,7 +647,7 @@ function Flights({ beforeApproach, files, localView, onFile }: {
               <Choice
                 className="auto-cols-auto *:px-0.5 *:text-xs"
                 label={t('Map source')} onChange={(value) => changeSource(value as MapSource)}
-                options={[['online', t('Map service')], ['zurich', t('Demo files')], ['local', t('Your files')]]}
+                options={[['online', t('Map service')], ['zurich', t('Demo files')], ['local', t('Your sources')]]}
                 testId="map-source" value={source}
               />
               {online ? (
@@ -645,18 +678,25 @@ function Flights({ beforeApproach, files, localView, onFile }: {
               )}
               {!online && isMapMissing ? (
                 <div className="grid gap-1.5" role="alert">
-                  <p className="m-0 text-xs leading-snug text-red-700 dark:text-red-300">{t('Some map data could not be read.')}</p>
+                  <p className="m-0 text-xs leading-snug text-red-700 dark:text-red-300">
+                    {t('Some map data could not be read.')}
+                    {base?.custom?.url || ground?.custom?.url ? ` ${t('If the archive has changed, open its URL again.')}` : null}
+                  </p>
                   <button className="secondary-link" onClick={() => setRetry((count) => count + 1)} type="button">{t('Try again')}</button>
                 </div>
               ) : null}
               {online || archives.terrain ? (
-                <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground pointer-coarse:min-h-9">
+                <label className="flex items-center gap-2 text-[0.8125rem] text-foreground has-disabled:text-muted-foreground pointer-coarse:min-h-10">
                   <input
-                    checked={terrain && hasBasemap} disabled={!hasBasemap || isStream || (!online && !overlap)} type="checkbox"
-                    // Data on the ground would be below the mountains.
-                    onChange={({ target }) => changeLook({ terrain: target.checked, ...(target.checked && { heights: 'real' }) })}
+                    checked={terrain && hasBasemap} disabled={!canShowTerrain} type="checkbox"
+                    onChange={({ target }) => changeTerrain(target.checked, basemap === 'satellite' && !plot?.commands.getStateSnapshot().viewport.pitch)}
                   />
-                  {t('Terrain with mountains in 3D')}
+                  <span className="grid gap-0.5">
+                    <span className="font-medium">{t('Terrain')}</span>
+                    <span className="text-xs text-muted-foreground">
+                      {t(basemap === 'satellite' ? 'Fit imagery to the terrain in 3D' : 'Elevation colors and shaded relief')}
+                    </span>
+                  </span>
                 </label>
               ) : null}
               {base && archives.terrain && !overlap ? (

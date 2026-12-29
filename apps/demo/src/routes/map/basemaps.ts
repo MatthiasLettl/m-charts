@@ -62,12 +62,21 @@ export function addTerrain(style: StyleSpecification, themeMode: ThemeMode, heig
   const terrain = { exaggeration: 1, source: 'ground' };
   // Pictures already show light and shadow.
   if (sources.pictures !== undefined) return { ...style, sources, terrain };
-  // Below the names of places, so that they stay readable.
-  const firstLabel = style.layers.findIndex(({ type }) => type === 'symbol');
-  const at = firstLabel < 0 ? style.layers.length : firstLabel;
+  // Keep the lake, streets and labels above the terrain. Heights in metres.
+  // https://maplibre.org/maplibre-style-spec/layers/#color-relief
+  const foreground = style.layers.findIndex(({ id, type }) => id === 'water' || type === 'line' || type === 'symbol');
+  const at = foreground < 0 ? style.layers.length : foreground;
   return {
     ...style,
     layers: [...style.layers.slice(0, at), {
+      id: 'elevation-colors', type: 'color-relief', source: 'relief',
+      paint: {
+        'color-relief-color': ['interpolate', ['linear'], ['elevation'],
+          0, 'transparent', 20, '#73b596', 400, '#99c682', 650, '#ebd494',
+          1100, '#d7a671', 2000, '#a68572', 3000, '#d3cdca', 4000, '#ffffff'],
+        'color-relief-opacity': themeMode === 'dark' ? 0.26 : 0.62,
+      },
+    }, {
       id: 'relief',
       paint: {
         'hillshade-exaggeration': 0.35,
@@ -79,7 +88,7 @@ export function addTerrain(style: StyleSpecification, themeMode: ThemeMode, heig
     sky: themeMode === 'dark'
       ? { 'fog-color': '#18181b', 'horizon-color': '#27272a', 'sky-color': '#09090b' }
       : { 'fog-color': '#f4f4f5', 'horizon-color': '#ffffff', 'sky-color': '#cbdcf0' },
-    // MapLibre asks for one source for each use.
+    // The 3D surface needs its own source. The two relief layers can share.
     sources: { ...sources, relief: heights },
     terrain,
   };

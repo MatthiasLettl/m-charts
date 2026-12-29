@@ -24,13 +24,14 @@ const HINTS = {
 } as const;
 
 /** The library draws data, drag boxes, distances and pins. The rest belongs to the application. */
-export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGestures, plot }: {
+export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGestures, on3D, plot }: {
   flights: readonly Flight[];
   getColumns: () => MapColumns | undefined;
   gestures: MapGesturePreset;
   /** Whether a layer shows the colors of the legend. */
   hasAltitudes: boolean;
   onGestures: (gestures: MapGesturePreset) => void;
+  on3D?: () => void;
   plot: MapPlotInstance;
 }) {
   const t = useTexts(getMapTexts);
@@ -55,7 +56,12 @@ export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGes
     // Like a wheel, so that undo knows the step.
     commands.setViewport({ ...viewport, zoom: viewport.zoom + zoomDelta }, 'wheel', 'commit', { durationMs: ZOOM_MS });
   };
+  const flatten = (north: boolean) => {
+    const { viewport } = commands.getStateSnapshot();
+    commands.setViewport({ ...viewport, pitch: 0, bearing: north ? 0 : viewport.bearing }, 'rotate', 'commit', { durationMs: ZOOM_MS });
+  };
   const columns = getColumns();
+  const tilted = turn.pitch > 0;
   const flight = hover === null ? undefined : flights[columns?.series?.[hover.sourcePointIndex] ?? -1];
   return (
     <>
@@ -76,15 +82,23 @@ export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGes
           <Button aria-label={t('Zoom out')} onClick={() => move(-1)} size="icon" variant="ghost"><Minus aria-hidden="true" /></Button>
           <Button
             aria-label={t('Turn north to the top')} disabled={turn.bearing === 0 && turn.pitch === 0} size="icon" variant="ghost"
-            onClick={() => commands.setViewport({ ...commands.getStateSnapshot().viewport, bearing: 0, pitch: 0 }, 'rotate', 'commit', { durationMs: ZOOM_MS })}
+            onClick={() => flatten(true)}
           >
             <Navigation aria-hidden="true" style={{ transform: `rotate(${-turn.bearing - 45}deg)` }} />
           </Button>
+          {tilted || on3D ? (
+            <Button
+              aria-label={t(tilted ? 'Switch to 2D' : 'Switch to 3D')} className="text-xs font-semibold"
+              onClick={tilted ? () => flatten(false) : on3D} size="icon" variant="ghost"
+            >
+              {t(tilted ? '2D' : '3D')}
+            </Button>
+          ) : null}
         </div>
       </div>
       {!hasAltitudes ? null : (
         <div className={`${PANEL} pointer-events-none absolute bottom-11 left-2 z-3 max-[389px]:bottom-16 px-2.5 py-1.5 text-[0.6875rem]`} data-testid="map-legend">
-          <p className="m-0 mb-1 font-medium">{t('Altitude')}</p>
+          <p className="m-0 mb-1 font-medium">{t('Flight altitude')}</p>
           <div className="h-1.5 w-32 rounded-full" style={{ background: `linear-gradient(90deg, ${ALTITUDE_COLORS.map((color) => `rgb(${color.join(' ')})`).join(', ')})` }} />
           <p className="m-0 mt-0.5 flex justify-between text-muted-foreground tabular-nums"><span>0 km</span><span>{MAX_ALTITUDE_METERS / 1000} km</span></p>
         </div>

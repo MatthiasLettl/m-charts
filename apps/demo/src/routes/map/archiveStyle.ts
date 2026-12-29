@@ -15,9 +15,9 @@ function attribution(archive: Archive, t: MapTexts, imageryCreditsSwisstopo: boo
       ? 'Mapterhorn · Kanton Zürich · COP-DEM'
       : 'Mapterhorn · ©swisstopo · Kt. Zürich · COP-DEM');
   }
-  const credit = archive.local?.credit;
+  const credit = archive.custom?.credit;
   // AttributionControl renders HTML. Only trusted, fixed credits may be links.
-  if (!credit || credit.length > 70) return t('Local file');
+  if (!credit || credit.length > 70) return archive.custom?.url ? t('Remote archive') : t('Local file');
   return credit.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 }
 
@@ -135,7 +135,7 @@ addProtocol('pmtiles', (request, controller) => {
 export function showArchive(map: MapLibreMap, base: Archive, terrain: Archive | undefined, mode: ThemeMode, t: MapTexts, diff: boolean) {
   const protocol = new Protocol();
   const source = (archive: Archive) => {
-    const data = archive.local ? archive.local.pmtiles : new PMTiles(new URL(ZURICH[archive.sample].path, window.location.origin).href);
+    const data = archive.custom ? archive.custom.pmtiles : new PMTiles(new URL(ZURICH[archive.sample].path, window.location.origin).href);
     protocol.add(data);
     return { attribution: attribution(archive, t, base.sample === 'aerial'), url: `pmtiles://${data.source.getKey()}` };
   };

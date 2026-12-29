@@ -13,11 +13,19 @@ export interface Coverage {
 }
 
 export type Archive = Coverage & { readonly tileSize: number; readonly vector: boolean } & (
-  | { readonly sample: ArchiveKind; readonly local?: undefined }
-  | { readonly sample?: ArchiveKind; readonly local: { readonly name: string; readonly pmtiles: PMTiles; readonly credit: string } }
+  | { readonly sample: ArchiveKind; readonly custom?: undefined }
+  | { readonly sample?: ArchiveKind; readonly custom: { readonly name: string; readonly url?: URL; readonly pmtiles: PMTiles; readonly credit: string } }
 );
 
 export type Archives = Partial<Record<ArchiveKind, Archive>>;
+
+export class ArchiveError extends Error {
+  readonly reason: 'range' | 'network' | 'unavailable' | 'changed' | 'document';
+  constructor(reason: ArchiveError['reason']) {
+    super(reason);
+    this.reason = reason;
+  }
+}
 
 const sample = (kind: ArchiveKind): Archive => ({
   bounds: ZURICH_BOUNDS, minZoom: ZURICH_MIN_ZOOM, maxZoom: ZURICH[kind].maxZoom,

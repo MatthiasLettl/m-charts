@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 2fec0e30dfc1
+source: 766e74760fa3
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -38,16 +38,24 @@ Zeilen.
 **PMTiles.** Die [Kartendemo](https://m-charts.matthiaslettl.com/m-map?lang=de) startet
 mit der Weltkarte eines externen Anbieters (**Kartendienst**). Wähle unter
 **Kartenquelle** die **Demo-Dateien**, um Zürich zu erkunden. Der Browser liest aus den
-Archiven der Demo-Website nur die Daten für den sichtbaren Ausschnitt. Probiere die
-Straßenkarte aus, wechsle zum Luftbild oder schalte für den Anflug auf den Flughafen
-Zürich das Gelände ein. Lade ein Archiv herunter und öffne es unter **Eigene Dateien**.
-So siehst du dieselbe Karte direkt von deinem Gerät, ohne die Datei hochzuladen.
+Archiven der Demo-Website nur die Daten für den sichtbaren Ausschnitt. **Gelände**
+zeigt auf Straßenkarten Höhenfarben und Schummerung. **3D** am Kompass neigt die
+Karte und schaltet das Gelände ein. Das Luftbild folgt dem Gelände und behält
+seine Farben. Mit **2D** wechselst du zurück zur Draufsicht.
+
+Unter **Eigene Quellen** öffnest du eine PMTiles-Datei vom Gerät oder gibst
+ihre direkte HTTPS-Adresse ein und wählst **Öffnen**. Für Grundkarte, Luftbild
+und Höhenmodell kannst du Dateien und URLs kombinieren. Probiere das mit den
+Downloads unter **Demo-Dateien** aus. Lokale Dateien bleiben auf deinem Gerät.
+Geteilte Links enthalten die eingegebenen Adressen nicht. Der jeweilige Server
+sieht die angefragten Ausschnitte und muss
+[HTTP-Range-Anfragen und CORS](https://docs.protomaps.com/pmtiles/cloud-storage) unterstützen.
 
 Die App registriert das [PMTiles-Protokoll bei MapLibre](https://docs.protomaps.com/pmtiles/maplibre).
 Es liest eine URL mit HTTP-Range-Anfragen oder eine
 [im Browser ausgewählte Datei](https://pmtiles.io/typedoc/classes/FileSource.html).
-Die Demo behält lokale Dateien im Tab und bringt Stil und Schriften mit.
-Beide Varianten kommen ohne Kartendienst aus und verwenden dasselbe `createMapLibreBasemap`.
+Die Demo bringt Stil und Schriften mit. Beide PMTiles-Varianten kommen ohne
+Kartendienst aus und verwenden dasselbe `createMapLibreBasemap`.
 
 ## Daten
 
