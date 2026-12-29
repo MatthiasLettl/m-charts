@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 
+import { createClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { listRows } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
 import { LineScene } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
@@ -11,6 +13,7 @@ import { buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation }
 import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts/src/m-scatter-webgpu/core/aggregation.ts';
 import { filterOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
+import { findVisibleRows } from '../../packages/m-charts/src/xy-plot/core/selection.ts';
 
 // An application can pass a mask that ends early or has bits past the last row. It means the same as a tidy one.
 const range = { max: 100, min: 0 };
@@ -107,6 +110,18 @@ for (const [name, show] of Object.entries(charts)) {
     }
   }
 }
+
+// The mask of a client view knows how many rows it has. It can have as many as a chart with fewer rows and still lack one of them.
+const view = createClientDataView({ dataset: { fields: { row: { kind: 'numeric', values: Uint8Array.of(0, 1, 2, 3, 4) } }, rowCount: 5 } });
+view.addFilter({ id: 'later', predicate: { field: 'row', op: 'gte', value: 1 } });
+const { activeMask: reused } = view.evaluate();
+for (const [name, show] of Object.entries(charts)) {
+  const columns = createColumns(4);
+  selected = new Uint32Array(0);
+  assert.deepEqual(show(columns, reused), show(columns, Uint32Array.of(0b1110)), `${name}: the mask of a view with more rows`);
+}
+const scatter = { ...createColumns(4), activeMask: reused };
+assert.deepEqual([...listRows(runNow(findVisibleRows(Uint32Array.of(0b1111), scatter)))], [1, 2, 3]);
 
 // `map` passes the index as a second argument.
 assert.deepEqual([Uint32Array.of(1), Uint32Array.of(2)].map(rowMaskToIndices), [Uint32Array.of(0), Uint32Array.of(1)]);

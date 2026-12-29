@@ -116,9 +116,9 @@ export function getRowMaskCount(mask: RowMask): number {
   return count;
 }
 
-/** Whether this mask is known to mark all rows. Does not look at other masks. */
+/** Whether this mask is known to mark all rows. Does not look at other masks. One that was made for other rows can have as many marks and still lack a row. */
 export function isKnownFullRowMask(mask: RowMask, rowCount: number): boolean {
-  return counts.get(mask) === rowCount;
+  return counts.get(mask) === rowCount && mask.length === rowMaskLength(rowCount) && (rowCount === 0 || mask[mask.length - 1] === lastWordBits(rowCount));
 }
 
 /** Remembers the count of a mask that no longer changes, for whoever knows it already. */
