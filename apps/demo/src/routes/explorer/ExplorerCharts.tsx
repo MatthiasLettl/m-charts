@@ -504,7 +504,7 @@ function Histogram({ column, columns, controls, group, id, onChange, size }: {
       </div>
       {group === null ? null : (
         // The plot keeps more room free around its bars than the short labels here need.
-        <div className="-mt-1.5 -mb-3.5 -ml-10 flex min-h-0 flex-1">
+        <div className="-mt-0.5 -mb-3.5 -ml-10 flex min-h-0 flex-1">
           <PlotHost
             colors={null}
             columnsKey={column.key}
