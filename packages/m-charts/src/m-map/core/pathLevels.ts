@@ -109,9 +109,11 @@ class LevelRows {
     }
   }
 
-  addAll({ rows, x, y }: Rows): void {
+  /** `isStart` when no way leads from the row before to the first of these ones. */
+  addAll({ rows, x, y }: Rows, isStart = false): void {
     this.reserve(rows.length);
     this.rows.set(rows, this.count);
+    if (isStart && rows.length > 0) this.rows[this.count]! |= STROKE_START;
     this.x.set(x, this.count);
     this.y.set(y, this.count);
     this.count += rows.length;
@@ -540,7 +542,7 @@ export class CullJob extends LevelJob {
       for (let from = runs[index]!; from < end; from += PART_ROWS) {
         const to = Math.min(end, from + PART_ROWS);
         if (source === null) path.trace(part, from, to, shift, last);
-        else part.addAll({ rows: source.rows.subarray(from, to), x: source.x.subarray(from, to), y: source.y.subarray(from, to) });
+        else part.addAll({ rows: source.rows.subarray(from, to), x: source.x.subarray(from, to), y: source.y.subarray(from, to) }, from === runs[index]);
         places += to - from;
         if (places < PART_ROWS) continue;
         const { rows, x, y } = part.read();

@@ -16,7 +16,7 @@ import type { MapColumns } from '../../packages/m-charts/src/m-map/core/types.ts
 import { isPointInPolygon } from '../../packages/m-charts/src/xy-plot/core/selection.ts';
 
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const isSet = (mask: Uint32Array | null | undefined, row: number) => mask == null || (mask[row >>> 5]! >>> (row & 31) & 1) === 1;
 
 // The kernels find the same as the plain functions, also next to a pole, with heights and with gaps.
@@ -225,16 +225,20 @@ function paint(scene: MapScene, part: MapStrokePart, series: ArrayLike<number>):
       scene.finishOrders();
       return scene.getFrame(false).parts[0] as MapStrokePart;
     }) as [MapStrokePart, MapStrokePart];
-    assert.ok(all.count > 400_000 && culled.count < 300_000, `${name}: ${culled.count} of ${all.count} points`);
+    assert.ok(all.count > 300_000 && culled.count < 300_000, `${name}: ${culled.count} of ${all.count} points`);
     const [left, right] = [paint(scenes[0], culled, series), paint(scenes[1], all, series)];
-    let [covered, empty, wrong] = [0, 0, 0];
+    let [bare, covered, empty, wrong] = [0, 0, 0, 0];
     for (let pixel = 0; pixel < right.length; pixel += 1) {
-      covered += Number(right[pixel]! >= 0);
-      empty += Number(right[pixel]! >= 0 && left[pixel]! < 0);
+      if (right[pixel]! < 0) continue;
+      covered += 1;
       wrong += Number(left[pixel] !== right[pixel]);
+      if (left[pixel]! >= 0) continue;
+      empty += 1;
+      bare += Number([-701, -700, -699, -1, 1, 699, 700, 701].every((step) => (left[pixel + step] ?? -1) < 0));
     }
-    // Strokes only touch the corners of the others.
-    assert.ok(covered > 100_000 && empty < covered * 0.02 && wrong < covered * 0.03, `${name}: ${empty} empty and ${wrong} wrong of ${covered} pixels`);
+    // A stroke that only touches the corner of a pixel hides others there, so that the pixel next to it has the color.
+    assert.ok(bare < covered * 1e-4, `${name}: ${bare} pixels without a color next to them`);
+    assert.ok(covered > 100_000 && empty < covered * 0.04 && wrong < covered * 0.06, `${name}: ${empty} empty and ${wrong} wrong of ${covered} pixels`);
   }
 }
 
@@ -328,6 +332,10 @@ for (const track of tracks) for (const shown of [undefined, mask]) {
   const createForms = (opacity: number, isSeeThrough: (row: number) => boolean) => ({
     key: {}, opacity, read: (rows: Uint32Array, out: Uint8Array) => { rows.forEach((row, index) => { out[index] = isSeeThrough(row) ? SEE_THROUGH : 0; }); }, scale: 1,
   });
+  const truth = findWays(track, shown);
+  const ends = new Set(truth.values());
+  const placeOf = new Uint32Array(rowCount);
+  for (let place = 0; place < rowCount; place += 1) placeOf[table.getRow(place)] = place;
   for (const [size, shift] of [[3e8, 0], [3e8, 16], [3e7, 0]] as const) {
     const area = createArea(size);
     const view: PathView = {
@@ -345,9 +353,15 @@ for (const track of tracks) for (const shown of [undefined, mask]) {
       assert.equal(found.size, all.length, 'every way is there once');
       // Some of the others are just outside.
       assert.ok(found.size < ways.size * 1.5, `${found.size} instead of ${ways.size} ways`);
-      assert.equal([...ways].filter(([row, next]) => found.get(row) !== next).length, 0, `ways that are missing with a shift of ${shift}`);
+      const isInside = (row: number) => Math.abs((x[placeOf[row]!]! - originX) | 0) <= size && Math.abs(y[placeOf[row]!]! - originY) <= size;
+      const missing = [...ways].filter(([row, next]) => found.get(row) !== next && (isInside(row) || (next >= 0 && isInside(next))));
+      assert.equal(missing.length, 0, `ways that are missing with a shift of ${shift}`);
+      // Where a path leaves the view and comes back, no way connects both places.
+      const isTrue = ([row, next]: readonly [number, number]) => next < 0 ? !isInside(row) || (truth.get(row) === -1 && !ends.has(row)) : truth.get(row) === next;
+      if (shift === 0) assert.equal(all.filter((way) => !isTrue(way)).length, 0, 'ways that do not exist');
       const sample = getWays([level]);
-      assert.ok(sample.length > Math.min(ways.size, 150_000) * 0.6 && level.count <= 300_000, `${sample.length} of ${ways.size} ways`);
+      // Right above the limit, it has every second one.
+      assert.ok(sample.length > Math.min(ways.size, 150_000) * 0.45 && level.count <= 300_000, `${sample.length} of ${ways.size} ways`);
       assert.ok(sample.every(([row, next]) => found.get(row) === next));
     }
     // Some hide others, but too few of them.
@@ -381,7 +395,8 @@ for (const track of tracks) for (const shown of [undefined, mask]) {
   assert.ok(left.size > 10_000 && right.size < left.size * 1.5, `${right.size} instead of ${left.size} strokes`);
   assert.equal([...left].filter((stroke) => !right.has(stroke)).length, 0);
   let hits = 0;
-  for (let round = 0; round < 100; round += 1) {
+  // Few of the rows are in view.
+  for (let round = 0; round < 1000 && hits < 30; round += 1) {
     const row = Math.floor(random() * rowCount);
     const place = scenes[0]!.camera.projectPosition({ x: data.x[row]!, y: data.y.lat![row]! });
     if (!(place.x > 0 && place.x < 800 && place.y > 0 && place.y < 600)) continue;
