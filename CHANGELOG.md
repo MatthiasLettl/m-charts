@@ -4,11 +4,21 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.7.0
 
-- Line and area charts can show multiple Y axes on either side of a subplot.
-  Assign lines or series with `yAxisId`. Box and lasso selections still count
-  each row once and can also report the rows per axis. The single-axis API is unchanged.
+Line and area charts can show [several Y axes](https://m-charts.matthiaslettl.com/docs/guides/lines/#several-y-axes)
+in one subplot, so you can plot power in kW and wind speed in m/s together.
+Existing single-axis charts and saved views work without changes.
+
+- Declare `yAxes` and assign lines or series with `yAxisId`. Each axis has its own
+  scale, ticks and title. You can place several axes on either side.
+- Pan and zoom the scales together. The primary range stays in `viewport.yByPlot`.
+  Set additional ranges in `viewport.yByAxis`. Hover values include the axis ID.
+- Box and lasso selections pick points across all axes. Each row appears once in
+  `selectionchange.sourceIndices` and can appear under several axes in `sourceIndicesByYAxis`.
+- Fixed a missing fill in dense area charts after panning far to the left.
+- When WebGL2 runs on the CPU, scatter and bubble charts now draw large images
+  in smaller steps to keep dragging responsive.
 
 ## 1.6.0
 

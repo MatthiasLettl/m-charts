@@ -2607,10 +2607,9 @@ test('m-parallel WebGPU loads 10M rows without a tab crash', async ({
     expect(initialDiagnostics?.coordinateQuantizationBits).toBe(16);
     expect(initialDiagnostics?.refinedCoordinatePrecisionBits).toBe(32);
     expect(initialDiagnostics?.densityVisible).toBe(true);
-    expect(initialDiagnostics?.hoverSearchRecordCount).toBe(
-      initialDiagnostics?.representativeRecordCount,
-    );
-    expect(initialDiagnostics!.hoverSearchRecordCount).toBeLessThan(pointCount);
+    // Hover searches every row, even when the representative limit is far smaller.
+    expect(initialDiagnostics!.representativeRecordCount).toBeLessThan(pointCount);
+    expect(initialDiagnostics?.hoverSearchRecordCount).toBe(pointCount);
     expect(initialDiagnostics!.uploadBytes).toBeGreaterThanOrEqual(
       pointCount * 10,
     );
@@ -2718,36 +2717,28 @@ test('m-parallel WebGPU loads 10M rows without a tab crash', async ({
       .poll(
         () =>
           page.evaluate(() => {
-            const diagnostics = (
+            return (
               window as typeof window & {
                 __parallelFastPrototypeTestHooks?: {
                   getWebgpuDiagnostics: () => {
                     densityVisible: boolean;
                     hoverSearchRecordCount: number;
                     lastAggregationPairCount: number;
-                    refinedRecordCount: number;
-                    refinementQualifiedRecordCount: number;
                     refinementStride: number;
                     representativeRecordCount: number;
                   } | null;
                 };
               }
             ).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics() ?? null;
-            return diagnostics === null
-              ? null
-              : {
-                  ...diagnostics,
-                  stableRepresentatives:
-                    diagnostics.hoverSearchRecordCount === diagnostics.representativeRecordCount,
-                };
           }),
         { timeout: 15_000 },
       )
       .toMatchObject({
         densityVisible: true,
-        stableRepresentatives: true,
+        hoverSearchRecordCount: pointCount,
         lastAggregationPairCount: 1,
         refinementStride: 1,
+        representativeRecordCount: initialDiagnostics!.representativeRecordCount,
       });
     expect(performance.now() - detailRefinementStartedAt).toBeLessThan(15_000);
     const detailDiagnostics = await page.evaluate(() => {
@@ -2905,9 +2896,8 @@ test('m-parallel WebGPU loads 10M rows without a tab crash', async ({
         }
       ).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics() ?? null;
     });
-    expect(resetDiagnostics?.hoverSearchRecordCount).toBe(
-      resetDiagnostics?.representativeRecordCount,
-    );
+    expect(resetDiagnostics?.hoverSearchRecordCount).toBe(pointCount);
+    expect(resetDiagnostics?.representativeRecordCount).toBe(initialDiagnostics!.representativeRecordCount);
     expect(resetDiagnostics!.lastAggregationMs).toBeLessThan(5_000);
     expect(gpuErrors, gpuErrors.join('\n')).toEqual([]);
   }
