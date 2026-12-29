@@ -555,16 +555,16 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       const current = optionsState.columns;
       // Only the columns of a client view keep their values. Applications can
       // refill the same arrays and pass them in a new object. Lines only
-      // connect the rows that a filter shows.
+      // connect the rows of a series that a filter shows.
       if (optionsState.spec !== spec || (current !== columns && !(
         boundColumns.has(columns as XyColumns) && boundColumns.has(current as XyColumns) &&
         current.x === columns.x && Object.keys(columns.y).every((key) => current.y[key] === columns.y[key]) &&
         getValueRows(current, [current.x, ...Object.values(current.y)]) === getValueRows(columns, [columns.x, ...Object.values(columns.y)]) &&
-        (current.activeMask === columns.activeMask || spec.layers.every(({ type }) => type !== 'line'))
+        ((current.activeMask === columns.activeMask && current.series === columns.series) || spec.layers.every(({ type }) => type !== 'line'))
       ))) continue;
       const visibleRows = await runInSlices(findVisibleRows(rows, current as XyColumns), isCurrent);
-      if (visibleRows === null) return null;
-      if (optionsState.columns !== current) continue;
+      if (visibleRows === null || !isCurrent()) return null;
+      if (optionsState.columns !== current || optionsState.spec !== spec) continue;
       return commitSelection({
         durationMs: performance.now() - startedAt, filter, kind: request.kind ?? 'replace', mode: 'asynchronous',
         rows: visibleRows, shapeRows: rows, tool,

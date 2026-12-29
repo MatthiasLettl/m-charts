@@ -1183,7 +1183,7 @@ export function createXyEngine<
       const shapeRows = found.map((rows, index) => limitToValues(rows, current, yKeys[index]!))
         .reduce((rows, next) => combineRowMasks(rows, next, 'union'));
       const visibleRows = await runInSlices(findVisibleRows(shapeRows, current), isCurrent);
-      if (visibleRows === null) return null;
+      if (visibleRows === null || !isCurrent()) return null;
       if (optionsState.columns !== current) continue;
       const computeMs = performance.now() - startedAt;
       return commitSelection({
