@@ -12,8 +12,8 @@ const ROWS = 300_000;
 const TRACKS = 60;
 const STROKE_WORDS = 6;
 
-let state = 5;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+let state = 101;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
 // Tracks that begin one after the other, with a gap here and there.
 const source = {

@@ -131,7 +131,7 @@ export class PathParts {
   /** The row at the other end of the stroke that starts at a row, or -1. */
   findNext(row: number, part?: PathLevels): number {
     for (const { connectsGaps, mask, table } of part === undefined ? this.parts : [part]) {
-      const next = row < table.rows.end ? table.findNext(row, mask, connectsGaps) : -1;
+      const next = row < table.rows.end ? table.findNext(row, mask, connectsGaps, part === undefined) : -1;
       if (next >= 0) return next;
     }
     return -1;

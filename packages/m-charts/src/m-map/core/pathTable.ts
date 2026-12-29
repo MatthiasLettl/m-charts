@@ -140,13 +140,20 @@ export class PathTable {
     return low < end && order[low] === row ? low : -1;
   }
 
-  /** The row at the other end of the stroke that starts at a row, or -1. A row that a filter hides belongs to the path without this filter. */
-  findNext(row: number, mask: RowMask | undefined, connectsGaps: boolean): number {
-    const place = this.findPlace(row);
-    if (place < 0) return -1;
-    const own = this.isActive(place, mask) ? mask : undefined;
-    for (let next = place + 1; next < this.rowCount && !this.isStart(next); next += 1) {
-      if (this.isActive(next, own)) return this.getRow(next);
+  /**
+   * The row at the other end of the stroke that starts at a row, or -1. A row that a filter hides belongs to the path
+   * without this filter. With `hasRowsBefore` that also goes for the ones before this part that do not lead to it.
+   */
+  findNext(row: number, mask: RowMask | undefined, connectsGaps: boolean, hasRowsBefore = false): number {
+    const { rows, starts } = this;
+    const path = this.getPath(row);
+    const found = this.findPlace(row);
+    // The last visible row of a path leads to this part.
+    const isBefore = hasRowsBefore && found < 0 && connectsGaps && row < rows.start && path + 1 < starts.length;
+    if (found < 0 && !isBefore) return -1;
+    const own = found >= 0 && this.isActive(found, mask) ? mask : undefined;
+    for (let next = isBefore ? starts[path]! : found + 1; next < starts[path + 1]!; next += 1) {
+      if (this.isActive(next, own) && this.getRow(next) > row) return this.getRow(next);
       if (!connectsGaps) return -1;
     }
     return -1;
