@@ -39,24 +39,22 @@ export class StrokeProjection {
   }
 
   private visitTrace(x: number, y: number, from: number, to: number, visit: () => boolean): boolean {
-    const { camera, trace } = this;
+    const { camera, clip, trace } = this;
     const startX = ((x - camera.originX) | 0) + this.copy * WORLD_UNITS;
     const startY = y - camera.originY;
     const pieces = trace.count - 1;
-    for (let index = 0; index < pieces; index += 1) {
-      const isVisible = this.project(
-        startX + trace.x[index]!, startY + trace.y[index]!, from + (to - from) * index / pieces,
-        startX + trace.x[index + 1]!, startY + trace.y[index + 1]!, from + (to - from) * (index + 1) / pieces,
-      );
-      if (isVisible && visit()) return true;
+    for (let index = 0; index <= pieces; index += 1) {
+      // Each piece starts where the one before ends.
+      clip.copyWithin(0, 4);
+      camera.toClip(startX + trace.x[index]!, startY + trace.y[index]!, from + (to - from) * index / pieces, clip, 4);
+      if (index > 0 && this.projectPiece() && visit()) return true;
     }
     return false;
   }
 
-  private project(ax: number, ay: number, altitudeA: number, bx: number, by: number, altitudeB: number): boolean {
+  /** Between the two places of `clip`. */
+  private projectPiece(): boolean {
     const { camera, clip } = this;
-    camera.toClip(ax, ay, altitudeA, clip, 0);
-    camera.toClip(bx, by, altitudeB, clip, 4);
     let start = 0;
     let end = 1;
     for (const [from, to] of [[clip[2]! - camera.near, clip[6]! - camera.near], [clip[3]!, clip[7]!]] as const) {
