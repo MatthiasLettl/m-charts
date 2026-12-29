@@ -28,13 +28,15 @@ export class RemoteArchive {
   readonly url: URL;
   readonly opening: AbortSignal;
   size?: number;
+  // Keep the opened version even when a retry rebuilds the directory cache.
+  private etag?: string;
 
   constructor(url: URL, opening: AbortSignal) {
     this.url = url;
     this.opening = opening;
   }
 
-  async getBytes(offset: number, length: number, signal?: AbortSignal, etag?: string): Promise<RangeResponse> {
+  async getBytes(offset: number, length: number, signal?: AbortSignal): Promise<RangeResponse> {
     // A corrupt directory entry must not turn a single tile request into a planet download.
     if (!Number.isSafeInteger(offset + length) || offset < 0 || length < 1 || length > 16 * 1024 * 1024) throw new Error('archive');
     const end = offset + length - 1;
@@ -42,12 +44,13 @@ export class RemoteArchive {
     const request = AbortSignal.any([this.opening, ...(signal ? [signal] : []), stop.signal, AbortSignal.timeout(30_000)]);
     try {
       const response = await fetch(this.url, {
-        credentials: 'omit', headers: { Range: `bytes=${offset}-${end}` }, referrerPolicy: 'no-referrer', signal: request,
+        // Avoid mixing browser-cached ranges with a new version on reopen.
+        cache: 'no-store', credentials: 'omit', headers: { Range: `bytes=${offset}-${end}` },
+        referrerPolicy: 'no-referrer', signal: request,
       });
       const range = response.headers.get('Content-Range');
       const tag = response.headers.get('ETag');
       const version = tag && !tag.startsWith('W/') ? tag : undefined;
-      if (etag && version && etag !== version) throw new ArchiveError('changed');
       if (response.status === 416) throw new ArchiveError(offset ? 'changed' : 'range');
       if (!response.ok) throw new ArchiveError('unavailable');
       // TileJSON and download pages describe a file but cannot supply its bytes.
@@ -55,6 +58,8 @@ export class RemoteArchive {
         throw new ArchiveError('document');
       }
       if (response.status !== 206) throw new ArchiveError('range');
+      if (this.etag && version && this.etag !== version) throw new ArchiveError('changed');
+      this.etag ??= version;
       // The first request asks for 16 KiB even for smaller extracts.
       let expected = offset ? length : 0;
       if (range !== null) {

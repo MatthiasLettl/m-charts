@@ -1,5 +1,5 @@
 import { addProtocol, MercatorCoordinate, type Map as MapLibreMap, type StyleSpecification } from 'maplibre-gl';
-import { PMTiles, Protocol } from 'pmtiles';
+import { PMTiles, Protocol, SharedPromiseCache } from 'pmtiles';
 import type { MapTexts } from '../../intl/texts/map.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import type { Archive } from './archives.ts';
@@ -130,6 +130,14 @@ addProtocol('pmtiles', (request, controller) => {
   if (!active?.get(key)) throw new DOMException('Inactive archive', 'AbortError');
   return active.tile(request, controller);
 });
+
+/** Concurrent tiles share one directory read. A rejected promise also stays
+ * in this cache, so an explicit retry needs a fresh one for each remote source. */
+export function resetRemoteIndexes(...archives: (Archive | undefined)[]) {
+  for (const archive of archives) {
+    if (archive?.custom?.url) archive.custom.pmtiles.cache = new SharedPromiseCache();
+  }
+}
 
 /** Discard the active style's file references on switch or unmount. */
 export function showArchive(map: MapLibreMap, base: Archive, terrain: Archive | undefined, mode: ThemeMode, t: MapTexts, diff: boolean) {

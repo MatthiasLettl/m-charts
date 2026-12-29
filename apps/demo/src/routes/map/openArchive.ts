@@ -41,8 +41,8 @@ export async function openArchive(input: File | URL, kind: ArchiveKind, signal: 
   const key = `archive-${++serial}`;
   const pmtiles = new PMTiles({
     getKey: () => key,
-    async getBytes(offset, length, cancel, etag) {
-      const bytes = await source.getBytes(offset, length, cancel, etag);
+    async getBytes(offset, length, cancel) {
+      const bytes = await source.getBytes(offset, length, cancel);
       if (offset === 0) {
         const header = bytes.data.slice(0, 127);
         if (new TextDecoder().decode(header.slice(0, 8)) !== 'PMTiles\x03') throw new Error('archive');

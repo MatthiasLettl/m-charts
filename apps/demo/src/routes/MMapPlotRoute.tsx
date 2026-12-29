@@ -510,6 +510,10 @@ function Flights({ beforeApproach, files, localView, onFile }: {
     // Data on the ground would be below the mountains.
     changeLook({ terrain: enabled, ...(enabled && { heights: 'real' }) });
   };
+  const retryArchives = () => {
+    archiveStyle?.resetRemoteIndexes(base, ground);
+    setRetry((count) => count + 1);
+  };
   const changeProjection = (next: MapProjection) => {
     changeLook({ projection: next });
     if (plot === null) return;
@@ -682,7 +686,7 @@ function Flights({ beforeApproach, files, localView, onFile }: {
                     {t('Some map data could not be read.')}
                     {base?.custom?.url || ground?.custom?.url ? ` ${t('If the archive has changed, open its URL again.')}` : null}
                   </p>
-                  <button className="secondary-link" onClick={() => setRetry((count) => count + 1)} type="button">{t('Try again')}</button>
+                  <button className="secondary-link" onClick={retryArchives} type="button">{t('Try again')}</button>
                 </div>
               ) : null}
               {online || archives.terrain ? (

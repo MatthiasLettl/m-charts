@@ -22,7 +22,7 @@ const FORMAT_ERRORS = {
 const ERRORS = {
   address: 'Enter the direct HTTPS address of a PMTiles archive.',
   document: 'This URL returned a document. Enter a direct link to a PMTiles archive.',
-  archive: 'Cannot read this file. Choose a valid PMTiles v3 archive.',
+  archive: 'Cannot read this archive. Choose a valid PMTiles v3 archive.',
   network: 'Cannot reach the archive. Check the URL, connection and CORS settings on the server.',
   unavailable: 'The server could not provide this file. Check the URL and read permissions.',
   range: 'This server must support HTTP range requests (206) for PMTiles.',
@@ -40,6 +40,7 @@ function ArchiveChoice({ kind, archive, onFile }: {
   const address = useRef<HTMLInputElement>(null);
   const row = useRef<HTMLDivElement>(null);
   const urlButton = useRef<HTMLButtonElement>(null);
+  const fileButton = useRef<HTMLButtonElement>(null);
   const pending = useRef<AbortController | null>(null);
   const [editing, setEditing] = useState(false);
   const [state, setState] = useState<'idle' | 'reading' | 'format' | keyof typeof ERRORS>('idle');
@@ -99,7 +100,7 @@ function ArchiveChoice({ kind, archive, onFile }: {
         <span className="mr-auto text-[0.8125rem] font-medium">{label}</span>
         <Button
           aria-label={t('Choose file for {$layer}', { layer: label })} className="h-8 px-2 pointer-coarse:h-10"
-          onClick={() => input.current?.click()} size="sm" type="button" variant="outline"
+          onClick={() => input.current?.click()} ref={fileButton} size="sm" type="button" variant="outline"
         >
           <FolderOpen aria-hidden className="size-3.5" />{t('File')}
         </Button>
@@ -147,7 +148,12 @@ function ArchiveChoice({ kind, archive, onFile }: {
           <Button
             aria-label={t(selected.url ? 'Remove URL for {$layer}' : 'Remove file for {$layer}', { layer: label })}
             className="ml-auto size-7 pointer-coarse:size-10" size="icon" type="button" variant="ghost"
-            onClick={() => { cancel(); setEditing(false); onFile(undefined); }}
+            onClick={() => {
+              cancel();
+              setEditing(false);
+              onFile(undefined);
+              (selected.url ? urlButton : fileButton).current?.focus({ preventScroll: true });
+            }}
           >
             <X aria-hidden />
           </Button>

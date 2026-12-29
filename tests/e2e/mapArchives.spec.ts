@@ -4,7 +4,7 @@ import { expect, test, type Page, type Response } from '@playwright/test';
 
 import type { createBasemapMap } from '../../apps/demo/src/routes/map/basemaps.ts';
 import { ZURICH, type ArchiveKind } from '../../apps/demo/src/routes/map/zurich.ts';
-import { serveArchives } from './archiveServer.ts';
+import { mapWithLeaf, serveArchives } from './archiveServer.ts';
 import { answerMapTiles } from './basemapTiles.ts';
 
 const renderers = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1' ? ['webgl2', 'webgpu'] : ['webgl2'];
@@ -279,6 +279,7 @@ test('opens remote archives on demand and mixes them with files without sharing 
     expect(new URL(page.url()).searchParams.has('map')).toBe(false);
     expect(page.url()).not.toContain('for-this-tab');
     await page.getByRole('button', { name: 'Remove URL for Elevation' }).click();
+    await expect(page.getByRole('button', { name: 'Enter URL for Elevation' })).toBeFocused();
     await expect(credits(page)).not.toContainText('Mapterhorn');
     await page.getByRole('button', { name: 'Switch to 2D' }).click();
     await expect.poll(() => state.evaluate(({ map }) => map!.getPitch())).toBe(0);
@@ -289,6 +290,45 @@ test('opens remote archives on demand and mixes them with files without sharing 
     await expect(page.getByText('Open a basemap or aerial image', { exact: false })).toBeVisible();
     expect(server.requests).toHaveLength(count);
   } finally { server.close(); }
+});
+
+test('retries a remote directory after a temporary outage', async ({ page }) => {
+  const { data, start } = await mapWithLeaf();
+  let offline = true;
+  let version = '"original"';
+  let headers = 0;
+  let leafReads = 0;
+  await page.route('**/region.pmtiles', (route) => {
+    const [from, to] = route.request().headers().range.slice(6).split('-').map(Number);
+    if (from === 0) headers++;
+    if (from === start) leafReads++;
+    if (offline && from === start) return route.fulfill({ status: 503 });
+    return route.fulfill({
+      status: 206, headers: { 'Content-Range': `bytes ${from}-${to}/${data.length}`, ETag: version },
+      body: data.subarray(from, to + 1),
+    });
+  });
+  await page.goto('/m-map?source=local');
+  await expect(page.getByTestId('map-route-host')).toHaveAttribute('data-render-state', 'ready', { timeout: 40_000 });
+  const state = await observeMap(page);
+  await page.getByRole('button', { name: 'Enter URL for Basemap' }).click();
+  const field = page.getByTestId('url-map');
+  await field.fill(new URL('/region.pmtiles', page.url()).href);
+  await field.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Some map data could not be read.');
+  await expect.poll(() => state.evaluate(({ map }) => map?.areTilesLoaded())).toBe(true);
+  offline = false;
+  // A retry may recover the same archive, but cannot open a different one.
+  version = '"replacement"';
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(() => headers).toBe(2);
+  await expect(page.getByRole('alert')).toContainText('open its URL again');
+  version = '"original"';
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(() => state.evaluate(({ map }) => map?.queryRenderedFeatures({ layers: ['cities'] })
+    .some((feature) => feature.properties.name === 'Zürich'))).toBe(true);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(leafReads).toBe(2);
 });
 
 test('keeps a working map on a URL error and cancels superseded downloads', async ({ page }) => {
@@ -359,7 +399,7 @@ test.describe('local files on a phone', () => {
     await set('map', vector);
     await expect(credits(page)).toContainText('OpenStreetMap');
     await set('map', vector.subarray(0, 17000));
-    await expect(page.getByRole('alert')).toContainText('Datei nicht lesbar');
+    await expect(page.getByRole('alert')).toContainText('Archiv nicht lesbar');
     await set('map', withMetadata(vector, { vector_layers: [{ id: 'roads', fields: { class: 'String' } }] }));
     await expect(page.getByRole('alert')).toContainText('Protomaps-v4-Archiv');
     await expect(credits(page)).toContainText('OpenStreetMap');
@@ -372,6 +412,7 @@ test.describe('local files on a phone', () => {
     await set('map', outsideZurich(vector));
     await expect(page.getByTestId('map-approach')).toHaveCount(0);
     await page.getByRole('button', { name: 'Datei entfernen für Luftbild' }).click();
+    await expect(page.getByRole('button', { name: 'Datei wählen für Luftbild' })).toBeFocused();
     await set('map', vector);
     await set('terrain', aerial);
     await expect(page.getByRole('alert')).toContainText('Terrarium');
