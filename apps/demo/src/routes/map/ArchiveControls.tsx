@@ -83,12 +83,16 @@ function ArchiveChoice({ kind, archive, onFile }: {
   const label = t(NAMES[kind]);
   const selected = archive?.custom;
   const error = state === 'idle' || state === 'reading' ? null : t(state === 'format' ? FORMAT_ERRORS[kind] : ERRORS[state]);
-  // The keyboard can leave the submit button or feedback below the fold.
+  // Keep the address and suggestion above the keyboard. In addition to the
+  // app header, reserve the space the browser toolbar reclaims on focus.
   useEffect(() => {
-    if (editing || error) row.current?.scrollIntoView({ block: 'nearest' });
+    if (editing || error) {
+      const touch = editing && matchMedia('(pointer: coarse)').matches;
+      row.current?.scrollIntoView({ block: touch ? 'start' : 'nearest' });
+    }
   }, [editing, error]);
   return (
-    <div className="grid min-w-0 scroll-mb-3 gap-1.5 max-[860px]:scroll-mt-16" ref={row} role="group" aria-label={label}>
+    <div className="grid min-w-0 scroll-mb-3 gap-1.5 max-[860px]:scroll-mt-[calc(4rem+100dvh-100svh)]" ref={row} role="group" aria-label={label}>
       <input
         accept=".pmtiles" aria-label={label} data-testid={`local-${kind}`} hidden ref={input} type="file"
         onChange={({ currentTarget }) => {

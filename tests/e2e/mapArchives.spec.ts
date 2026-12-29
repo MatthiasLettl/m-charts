@@ -462,6 +462,13 @@ test.describe('local files on a phone', () => {
     await expect(page.getByRole('heading', { name: 'Kartenquelle' })).toBeVisible();
     const sources = page.getByRole('group', { name: 'Kartenquelle' }).getByRole('button');
     await expect(sources).toHaveText(['Kartendienst', 'Demo-Dateien', 'Eigene Quellen']);
+    // Leave the bottom half free for the on-screen keyboard and browser controls.
+    await page.getByRole('button', { name: 'URL eingeben für Höhenmodell' }).tap();
+    const suggestion = page.getByRole('button', { name: /Mapterhorn Terrain.*URL einsetzen/u });
+    await expect.poll(() => suggestion.evaluate((b) => b.getBoundingClientRect().bottom / innerHeight)).toBeLessThan(0.5);
+    await suggestion.tap();
+    await expect(page.getByTestId('url-terrain')).toHaveValue(WORLD_URLS.terrain);
+    await page.getByTestId('url-terrain').press('Escape');
     const vector = await example('map');
     const aerial = await example('aerial');
     const terrain = await example('terrain');
