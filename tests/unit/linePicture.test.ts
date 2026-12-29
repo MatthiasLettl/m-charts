@@ -540,6 +540,17 @@ for (const prepared of [false, true]) {
     zoom.getFrame(0, true);
     zoom.update({ viewport: viewport(6, 1.5) });
     assert.ok(zoom.getFrame(0, true).draws.some(({ kind }) => kind === 'line'), 'no line after jumping during a zoom');
+
+    // At a fixed scale a jump can also leave no visible strips. Simulate slow
+    // batches so that preparing one dense line takes several steps.
+    zoom.getFrame();
+    zoom.update({ viewport: viewport(2, 1.5), selectedSourceIndices: selectedSourceIndices.subarray(1) });
+    const now = performance.now;
+    let time = 1000;
+    try {
+      performance.now = () => time += 0.25;
+      assert.ok(zoom.getFrame(0, true).draws.some(({ kind }) => kind === 'line'), 'no line after jumping at a fixed scale');
+    } finally { performance.now = now; }
     zoom.dispose();
   }
 

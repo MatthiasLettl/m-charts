@@ -160,6 +160,11 @@ export class LinePicture {
     return this.findMissing(start, end) === null;
   }
 
+  /** Whether a strip can contribute a pixel to this viewport. */
+  overlaps(area: LineArea): boolean {
+    return this.strips.some(({ start, end }) => this.toPixel(start, area) < area.right && this.toPixel(end, area) > area.left);
+  }
+
   /** Width of all strips in data coordinates. */
   getWidth(): number {
     return this.strips.length === 0 ? 0 : (this.strips.at(-1)!.end - this.strips[0]!.start) / this.area.xScale;
@@ -167,7 +172,7 @@ export class LinePicture {
 
   /** Device pixel of the left edge of a column in an area. */
   toPixel(column: number, { left, xMin, xScale }: LineArea): number {
-    return left + (this.origin - xMin) * xScale + column * xScale / this.area.xScale;
+    return Math.round(left + (this.origin - xMin) * xScale + column * xScale / this.area.xScale);
   }
 
   /** Keep completed strips one view beyond the edges, or drop just the unfinished work outside the view. */

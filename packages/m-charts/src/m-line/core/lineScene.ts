@@ -40,6 +40,8 @@ export const DEFAULT_LINE_THEME: Required<LineTheme> = {
 const MAX_FRAME_POINTS = 4000;
 /** At least for the first frame of a picture without an older one. Missing lines would be worse than one long frame. */
 const FIRST_PICTURE_MS = 30;
+/** Give a disjoint jump time to draw a line, even with no pixels to reuse. */
+const JUMP_PICTURE_MS = 8;
 /** Time per part even when the selection search used up the frame. */
 const MIN_PICTURE_MS = 1;
 /** Prepared beside the view, as a share of its width, so that a pan finds it. */
@@ -819,17 +821,13 @@ export class LineScene {
       // strips were abandoned, we can start drawing the new view in this frame.
       if (limited) {
         for (const { pictures, run } of jobs) {
-          const { lastReady, next, shown } = pictures;
-          if (lastReady >= 0) continue;
+          if (pictures.lastReady >= 0) continue;
+          const { next, shown } = pictures;
           if (next) {
-            // A zoom keeps working on its original range only while that range is still visible.
-            const { xMin, xScale, left, right } = next.area;
-            const { x } = this.options.viewport;
-            if (xMin < x.max && x.min - xMin < (right - left) / xScale) continue;
+            // Finish a zoom only while its strips still reach the view.
+            if (next.overlaps(run.area!)) continue;
             next.release();
             pictures.next = null;
-            // After a jump even the first line can take several steps, as at startup.
-            if (part === 'lines') deadline = Math.max(deadline, startedAt + FIRST_PICTURE_MS);
           } else {
             shown!.trim(run.area!, true);
             if (shown!.isPreparing) continue;
@@ -846,7 +844,10 @@ export class LineScene {
       for (const { run, pictures } of jobs) {
         if (pending.has(run.plotId)) continue;
         const now = performance.now();
-        const end = !pictures.shown && !pictures.next && part === 'lines' ? Math.max(until, startedAt + FIRST_PICTURE_MS) : until;
+        // With no visible strips, let the base lines start even if the frame ran out of time.
+        const { shown, next } = pictures;
+        const first = part === 'lines' && !next && (!shown || (limited && !shown.overlaps(run.area!)));
+        const end = first ? Math.max(until, startedAt + (shown ? JUMP_PICTURE_MS : FIRST_PICTURE_MS)) : until;
         const share = (end - now) / Math.min(left, this.options.spec.plots.length);
         left--;
         const ready = this.preparePicture(part, run, pictures, run.area!, now + share, isMoving, limited);
@@ -952,8 +953,8 @@ export class LineScene {
     for (const picture of [shown, next, wide]) {
       if (picture === null) continue;
       for (const strip of picture.strips) {
-        const start = Math.round(picture.toPixel(strip.start, area));
-        const end = Math.round(picture.toPixel(strip.end, area));
+        const start = picture.toPixel(strip.start, area);
+        const end = picture.toPixel(strip.end, area);
         // A picture that is not ready only fills in where nothing better is there.
         if (strip.pointCount === 0 && !strip.isComplete) continue;
         const rest: typeof missing = [];
