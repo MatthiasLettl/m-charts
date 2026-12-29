@@ -144,7 +144,7 @@ export class LinePicture {
   }
 
   /** Prepares what an area shows with some room on both sides. Returns false when time is up. */
-  prepare(area: LineArea, roomPx: number, deadline: number): boolean {
+  prepare(area: LineArea, roomPx: number, deadline: number, yieldBetweenStrips = false): boolean {
     const [start, end] = this.getColumns(area, roomPx);
     // Do not keep the coverage grid of an abandoned pan or margin.
     this.trimStrips(start, end, true);
@@ -154,6 +154,8 @@ export class LinePicture {
       if (strip === null) return true;
       if (!strip.build(deadline)) return false;
       if (strip === this.replacement) this.replace(strip);
+      // A pan can uncover more columns every frame. Leave the next strip for a later turn.
+      if (yieldBetweenStrips && performance.now() >= deadline) return this.findMissing(start, end) === null;
     }
   }
 

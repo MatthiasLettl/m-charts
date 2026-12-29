@@ -463,15 +463,29 @@ for (const prepared of [false, true]) {
   scene.update({ viewport: viewport(0, 7) });
   settle(2 * count);
 
-  // Even when every viewport is already outdated as its picture finishes, later series get a turn.
-  scene.update({ selectedSourceIndices: new Uint32Array(0) });
+  // Fast panning keeps uncovering new columns. Each series and its highlight must get a turn.
+  scene.update({ viewport: viewport(8, 0.25) });
   scene.getFrame();
-  const before = [...scene['pictures'].values()].map((pictures) => ({ pictures, shown: pictures.shown }));
-  for (let frame = 0; frame < 120; frame++) {
-    scene.update({ viewport: viewport(0, 2 + frame / 24) });
+  const waiting = new Set(scene['pictures'].values());
+  const start = performance.now();
+  for (let frame = 1; frame <= 120; frame++) {
+    scene.update({ viewport: viewport(8 - frame * 0.06, 0.25) });
     scene.getFrame(0, true);
+    for (const pictures of waiting) if (pictures.lastReady >= start) waiting.delete(pictures);
   }
-  assert.ok(before.every(({ pictures, shown }) => pictures.shown !== shown));
+  assert.equal(waiting.size, 0);
+
+  // The same holds for a continuous zoom by gestures or commands.
+  for (const isMoving of [true, false]) {
+    scene.update({ selectedSourceIndices: new Uint32Array(0), viewport: viewport(0, 10) });
+    scene.getFrame();
+    const before = [...scene['pictures'].values()].map((pictures) => ({ pictures, shown: pictures.shown }));
+    for (let frame = 0; frame < 120; frame++) {
+      scene.update({ viewport: viewport(0, 2 + frame / 24) });
+      scene.getFrame(0, isMoving);
+    }
+    assert.ok(before.every(({ pictures, shown }) => pictures.shown !== shown));
+  }
   scene.dispose();
 }
 

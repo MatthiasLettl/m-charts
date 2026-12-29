@@ -358,7 +358,7 @@ export class LineScene {
   /** Pictures of subplots that are gone. */
   private releaseMissing(): void {
     if (!this.pictures.size) return;
-    const keys = new Set(this.getRuns().flatMap(({ id }) => [`lines:${id}`, `selection:${id}`]));
+    const keys = new Set(this.getRuns().flatMap(({ id, start, end }) => start === end ? [] : [`lines:${id}`, `selection:${id}`]));
     for (const key of this.pictures.keys()) if (!keys.has(key)) this.releasePicture(key);
   }
 
@@ -605,11 +605,18 @@ export class LineScene {
   private getRuns(): readonly LineRun[] {
     if (this.runs) return this.runs;
     const runs: LineRun[] = [];
-    this.getEntries().forEach(({ plotId, yAxisId }, index) => {
-      const last = runs.at(-1);
-      if (last && last.plotId === plotId && last.yAxisId === yAxisId) last.end = index + 1;
-      else runs.push({ start: index, end: index + 1, id: JSON.stringify([plotId, yAxisId, runs.length]), plotId, yAxisId });
-    });
+    const entries = this.getEntries();
+    let index = 0;
+    for (const { id: plotId, primaryYAxisId } of this.options.spec.plots) {
+      const inPlot = () => index < entries.length && entries[index]!.plotId === plotId;
+      // Even an empty subplot needs one run for its background.
+      do {
+        const start = index;
+        const yAxisId = inPlot() ? entries[index]!.yAxisId : primaryYAxisId;
+        while (inPlot() && entries[index]!.yAxisId === yAxisId) index++;
+        runs.push({ start, end: index, id: JSON.stringify([plotId, yAxisId, runs.length]), plotId, yAxisId });
+      } while (inPlot());
+    }
     return this.runs = runs;
   }
 
@@ -666,6 +673,7 @@ export class LineScene {
         otherAreas = [];
         views.push({ area, background: [mixBackground(red, 0), mixBackground(green, 1), mixBackground(blue, 2)], contents, id: plotId, otherAreas });
       } else otherAreas.push(area);
+      if (run.start === run.end) continue;
       let firstLine = points.count;
       for (const part of parts) {
         const baselinePx = getBaseline(area, this.options.areaBaseline ?? 0);
@@ -781,7 +789,7 @@ export class LineScene {
   private preparePictures(
     areas: ReturnType<LineScene['getAreas']>, parts: readonly LinePart[], startedAt: number, deadline: number, isMoving: boolean,
   ): void {
-    const jobs = areas.flatMap((run) => run.area === null ? [] :
+    const jobs = areas.flatMap((run) => run.area === null || run.start === run.end ? [] :
       parts.map((part) => ({ run, part, pictures: this.getPictures(part, run.id) })));
     const limited = areas.length > this.options.spec.plots.length && deadline !== Infinity;
     // Resume unfinished visible work first, then refresh the oldest scales. A partial strip
@@ -806,7 +814,7 @@ export class LineScene {
     }
   }
 
-  /** Brings the pictures of a subplot closer to what the view should show. Returns false when time is up. */
+  /** Returns false when a picture needs to keep its preparation slot for the next frame. */
   private preparePicture(part: LinePart, run: LineRun, pictures: LinePictures, area: LineArea, deadline: number, isMoving: boolean, limited: boolean): boolean {
     const key = `${part}:${run.id}`;
     // The next rows of a stream wait until the ones before are there.
@@ -824,7 +832,10 @@ export class LineScene {
         pictures.next?.release();
         pictures.next = null;
         shown.trim(area);
-        return shown.prepare(area, 0, deadline);
+        if (shown.prepare(area, 0, deadline, limited)) return true;
+        // Between strips the view still needs another frame, but the slot is free.
+        this.isIncomplete = true;
+        return !shown.isPreparing;
       }
       // Views that change faster than they can be prepared still have to show something new from time to time.
       if (pictures.next !== null && !isMoving && !pictures.isRestarted && (pictures.next.content !== content || !pictures.next.isExactFor(area))) {
@@ -843,7 +854,7 @@ export class LineScene {
       pictures.isLate = !isNew;
       this.showNext(pictures);
       // A moving viewport may already need another picture. Give the other scales a turn first.
-      if (limited && isMoving && !isNew && !next.isExactFor(area)) {
+      if (limited && !isNew && !next.isExactFor(area)) {
         this.isIncomplete = true;
         return true;
       }

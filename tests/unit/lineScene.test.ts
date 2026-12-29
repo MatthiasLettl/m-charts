@@ -117,6 +117,25 @@ function readLines({ draws }: LineFrame, kind: 'line' | 'mark' = 'line', viewpor
   assert.equal(scene.lookup({ pointerCssX: peakX + 1, pointerCssY: scissor.y + 30, source: 'shift-hover' })?.point.sourceIndex, 123_456);
 }
 
+// Hiding every line in one subplot leaves its background and the other subplot's scales intact.
+for (const length of [10, 10_000]) {
+  const x = Float64Array.from({ length }, (_, i) => 10 * i / length);
+  const scale = range(0, 10);
+  const scene = createScene({ x, y: { a: x, b: x.map((v) => 10 - v) } }, {
+    selectedSourceIndices: Uint32Array.from(x, (_, i) => i),
+    spec: { xLabel: 'X', plots: [
+      { id: 'empty', label: 'Empty', yKey: 'a', lines: [] },
+      { id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], lines: [{ yKey: 'a' }, { yKey: 'b', yAxisId: 'b' }] },
+    ] },
+    viewport: { x: scale, yByPlot: { empty: scale, p: scale }, yByAxis: { p: { b: scale } } },
+  });
+  const { draws, views } = scene.getFrame();
+  assert.deepEqual(views.map(({ id }) => id), ['empty', 'p']);
+  assert.equal(draws.filter(({ kind }) => kind === 'area').length, 2);
+  assert.ok(draws.filter(({ kind }) => kind === 'line').length >= 4);
+  scene.dispose();
+}
+
 // A gap stays open where many rows share a pixel column.
 {
   const count = 200_000;
