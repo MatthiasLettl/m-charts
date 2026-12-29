@@ -647,18 +647,9 @@ export function ensureSortedUniqueSelectionSourceIndices(
     return sourceIndices;
   }
 
-  const normalizedValues = Array.from(sourceIndices, (value, index) =>
-    normalizeSourceIndex(value, index),
-  );
-  normalizedValues.sort((left, right) => left - right);
-
-  const uniqueValues: number[] = [];
-
-  for (const value of normalizedValues) {
-    if (uniqueValues[uniqueValues.length - 1] !== value) {
-      uniqueValues.push(value);
-    }
-  }
-
-  return Uint32Array.from(uniqueValues);
+  const sorted = sourceIndices instanceof Uint32Array ? sourceIndices.slice() : Uint32Array.from(sourceIndices, normalizeSourceIndex);
+  if (!isSorted) sorted.sort();
+  let count = 1;
+  for (const value of sorted) if (value !== sorted[count - 1]) sorted[count++] = value;
+  return sorted.slice(0, count);
 }
