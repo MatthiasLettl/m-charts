@@ -23,6 +23,10 @@ export function namedYAxes(plot: XyAxesSubplot): readonly XyYAxis[] | undefined 
   return plot.yAxes;
 }
 
+export function findYAxis(axes: readonly XyYAxis[] | undefined, axisId: string | undefined): XyYAxis | undefined {
+  return axisId === undefined ? undefined : axes?.find(({ id }) => id === axisId);
+}
+
 export function extraYRange(viewport: XyViewport, plotId: string, axisId: string): XyRange | undefined {
   const ranges = viewport.yByAxis?.[plotId];
   return ranges && Object.hasOwn(ranges, axisId) ? ranges[axisId] : undefined;
@@ -47,7 +51,7 @@ export function createYRanges<P extends XyAxesSubplot>(
   const extra: [string, Record<string, XyRange>][] = [];
   const yByPlot = Object.fromEntries(plots.map((plot) => {
     const axes = plot.yAxes;
-    const primary = axes?.find((axis) => axis.id === plot.primaryYAxisId);
+    const primary = findYAxis(axes, plot.primaryYAxisId);
     if (axes && axes.length > 1) {
       extra.push([plot.id, Object.fromEntries(axes.filter((axis) => axis !== primary).map((axis) => [axis.id, range(plot, axis)]))]);
     }

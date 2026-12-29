@@ -72,16 +72,10 @@ export function panXyViewportFromDrag(
         plotRect.xCssPx + plotRect.widthCssPx,
       )
     : 0;
-  const deltaY =
-    panY && yRange !== undefined
-      ? calculatePanDelta(
-          yRange,
-          input.startPointerCssY,
-          input.currentPointerCssY,
-          plotRect.yCssPx + plotRect.heightCssPx,
-          plotRect.yCssPx,
-        )
-      : 0;
+  const deltaForY = (range: XyRange) => calculatePanDelta(
+    range, input.startPointerCssY, input.currentPointerCssY, plotRect.yCssPx + plotRect.heightCssPx, plotRect.yCssPx,
+  );
+  const deltaY = panY && yRange !== undefined ? deltaForY(yRange) : 0;
 
   if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) {
     return null;
@@ -96,9 +90,7 @@ export function panXyViewportFromDrag(
         ? shiftRange(input.startViewport.x, deltaX)
         : input.startViewport.x,
       ...moveYRanges(input.startViewport, plotRect.id, panY ? (range) =>
-        shiftRange(range, range === yRange ? deltaY : calculatePanDelta(
-          range, input.startPointerCssY, input.currentPointerCssY, plotRect.yCssPx + plotRect.heightCssPx, plotRect.yCssPx,
-        )) : undefined),
+        shiftRange(range, range === yRange ? deltaY : deltaForY(range)) : undefined),
     },
   };
 }

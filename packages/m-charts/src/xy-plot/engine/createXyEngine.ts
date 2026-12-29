@@ -1,6 +1,6 @@
 import { runInSlices, runNow } from '../../plot-engine/core/rowWork.js';
 import { appendAxisRows, AxisHits, axisHits, projectYShapes, type AxisRows, type XyAxisShape } from '../core/axisSelection.js';
-import { getSeries, getYRange, hasYRanges, matchesSeries, namedYAxes, type XyAxesSubplot } from '../core/yAxes.js';
+import { findYAxis, getSeries, getYRange, hasYRanges, matchesSeries, namedYAxes, type XyAxesSubplot } from '../core/yAxes.js';
 import { findXyDomainX } from '../core/transforms.js';
 import { boundColumns, resetColumnIndexes } from '../core/columnCache.js';
 import { findRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
@@ -557,12 +557,11 @@ export function createXyEngine<
       return optionsState.columns.xKey ?? null;
     },
     getPlotYKey(plotId) {
-      return optionsState.spec.plots.find((plot) => plot.id === plotId)?.yKey ?? null;
+      return findPlot(plotId)?.yKey ?? null;
     },
     getPlotYKeys(plotId, yAxisId) {
       if (yAxisId === undefined) return getSelectionKeys(plotId);
-      const plot = optionsState.spec.plots.find((plot) => plot.id === plotId);
-      return (plot && namedYAxes(plot)?.find(({ id }) => id === yAxisId)?.yKeys) ?? [];
+      return findYAxis(findPlot(plotId)?.yAxes, yAxisId)?.yKeys ?? [];
     },
     getNavigatorRect() {
       return getCurrentLayout().navigatorRect;
@@ -610,7 +609,7 @@ export function createXyEngine<
       if (disposed) {
         return;
       }
-      const plot: XyAxesSubplot | undefined = optionsState.spec.plots.find(({ id }) => id === event.target.plotId);
+      const plot = findPlot(event.target.plotId);
       if (plot?.yAxes) {
         const { range, target } = event;
         const own = range?.x && range.y && projectYShapes(plot, optionsState.viewport, { x: range.x, y: range.y, points: range.points });
@@ -1104,23 +1103,23 @@ export function createXyEngine<
     };
   }
 
+  function findPlot(plotId: string | null | undefined, plots: readonly XyAxesSubplot[] = optionsState.spec.plots) {
+    return plots.find(({ id }) => id === plotId);
+  }
+
   /** The columns whose values can lie inside a shape. */
   function getSelectionKeys(plotId: string, yKey?: string): readonly string[] {
-    const plot = optionsState.spec.plots.find(({ id }) => id === plotId);
+    const plot = findPlot(plotId);
     return plot === undefined ? yKey === undefined ? [] : [yKey] : chart.getYKeys(plot, yKey);
   }
 
-  function hasAxis(plot: XyAxesSubplot | undefined, axisId: string): boolean {
-    return plot?.yAxes?.some(({ id }) => id === axisId) ?? false;
-  }
-
   function getShapes({ shape, plotId, yAxisId, yKey, plotBounds }: ShapeSelection, drawn = optionsState.viewport): XyAxisShape[] {
-    const plot: XyAxesSubplot | undefined = optionsState.spec.plots.find(({ id }) => id === plotId);
+    const plot = findPlot(plotId);
     const bounds = 'points' in shape ? {
       ...plotBounds ?? getXySelectionPointBounds(shape.points) ?? { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } },
       points: shape.points,
     } : { x: normalizeXyRange(shape.x), y: normalizeXyRange(shape.y) };
-    if (yAxisId !== undefined && !hasAxis(plot, yAxisId)) {
+    if (yAxisId !== undefined && !findYAxis(plot?.yAxes, yAxisId)) {
       throw new TypeError(`Unknown Y axis "${yAxisId}" of subplot "${plotId}".`);
     }
     if (!plot?.yAxes) return [{ ...bounds, yKeys: getSelectionKeys(plotId, yKey) }];
@@ -1186,7 +1185,7 @@ export function createXyEngine<
     // Once the target disappears, its units have no meaning in the new spec.
     const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true &&
       (request.yAxisId === undefined || original === optionsState.spec ||
-        hasAxis(optionsState.spec.plots.find(({ id }) => id === plotId), request.yAxisId));
+        findYAxis(findPlot(plotId)?.yAxes, request.yAxisId) !== undefined);
     const startedAt = performance.now();
     const selectOnGpu: SelectRowsOnGpu = async (gpuRequest) =>
       renderer === null ? null : await gpuSelections.get(renderer)?.(gpuRequest) ?? null;
@@ -1199,10 +1198,7 @@ export function createXyEngine<
       const yKeys = getSelectionKeys(plotId, request.yKey);
       const isSameChart = () => {
         // The same columns can move to other scales while this search yields to the page.
-        if (optionsState.spec !== spec) {
-          const axes = (plots: readonly XyAxesSubplot[]) => plots.find(({ id }) => id === plotId)?.yAxes;
-          if (axes(spec.plots) !== axes(optionsState.spec.plots)) return false;
-        }
+        if (optionsState.spec !== spec && findPlot(plotId, spec.plots)?.yAxes !== findPlot(plotId)?.yAxes) return false;
         const now = getSelectionKeys(plotId, request.yKey);
         return chart.selectionMode?.(optionsState) === selectionMode && now.length === yKeys.length && now.every((key, index) => key === yKeys[index]);
       };
@@ -1433,10 +1429,7 @@ export function createXyEngine<
       return null;
     }
 
-    const plot =
-      optionsState.spec.plots.find((item) => item.id === activePlotId) ??
-      optionsState.spec.plots.find((item) => item.id === optionsState.focusedPlotId) ??
-      optionsState.spec.plots[0];
+    const plot = findPlot(activePlotId) ?? findPlot(optionsState.focusedPlotId) ?? optionsState.spec.plots[0];
     if (plot === undefined) {
       return null;
     }

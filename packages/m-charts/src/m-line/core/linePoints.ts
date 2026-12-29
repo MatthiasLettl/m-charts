@@ -418,7 +418,8 @@ export class LinePoints {
   private addSegment(nextX: number, nextY: number): void {
     this.hasSegment = true;
     const { area, color, styleWord } = this;
-    const left = area.left - CUT_MARGIN_PX;
+    // A cached strip starts at zero. Its X origin can be far to the right after a pan.
+    const left = -CUT_MARGIN_PX;
     const right = area.right + CUT_MARGIN_PX;
     const top = area.top - CUT_MARGIN_PX;
     const bottom = area.bottom + CUT_MARGIN_PX;

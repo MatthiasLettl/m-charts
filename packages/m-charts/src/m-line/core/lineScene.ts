@@ -820,10 +820,21 @@ export class LineScene {
       if (limited) {
         for (const { pictures, run } of jobs) {
           const { lastReady, next, shown } = pictures;
-          if (lastReady < 0 && !next && shown) {
-            shown.trim(run.area!, true);
-            if (!shown.isPreparing) pictures.lastReady = startedAt;
+          if (lastReady >= 0) continue;
+          if (next) {
+            // A zoom keeps working on its original range only while that range is still visible.
+            const { xMin, xScale, left, right } = next.area;
+            const { x } = this.options.viewport;
+            if (xMin < x.max && x.min - xMin < (right - left) / xScale) continue;
+            next.release();
+            pictures.next = null;
+            // After a jump even the first line can take several steps, as at startup.
+            if (part === 'lines') deadline = Math.max(deadline, startedAt + FIRST_PICTURE_MS);
+          } else {
+            shown!.trim(run.area!, true);
+            if (shown!.isPreparing) continue;
           }
+          pictures.lastReady = startedAt;
         }
         jobs.sort((a, b) => a.pictures.lastReady - b.pictures.lastReady);
       }
@@ -1434,6 +1445,7 @@ export class LineScene {
   }
 
   private resetSelection(): void {
+    this.selecting = false;
     this.selectedRows = this.options.selectedSourceIndices;
     this.searchedEntries = 0;
     this.selectedOccurrences = undefined;

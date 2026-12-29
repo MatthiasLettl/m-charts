@@ -1,6 +1,6 @@
 import { createXyEngine } from '../../xy-plot/engine/createXyEngine.js';
 import { extendWithRows } from '../../client-data-view/core/rowList.js';
-import { createYRanges, extraYRange, getYRange, hasYRanges } from '../../xy-plot/core/yAxes.js';
+import { createYRanges, extraYRange, findYAxis, getYRange, hasYRanges } from '../../xy-plot/core/yAxes.js';
 import type { XyChart, XyEngineBackend } from '../../xy-plot/engine/types.js';
 import type { XyHoverEvent } from '../../xy-plot/core/types.js';
 import type { LineRenderer, LineRendererOptions } from '../core/lineRenderer.js';
@@ -76,17 +76,17 @@ const lineChart: XyChart<LineXyOptions, LineRenderer> = {
     });
     const ranges = createYRanges(spec.plots, (plot, axis) => {
       const old = previous?.spec.plots.find(({ id }) => id === plot.id);
-      const primary = axis?.id === plot.primaryYAxisId;
-      const given = primary ? viewport.yByPlot[plot.id] : extraYRange(viewport, plot.id, axis!.id);
+      const read = (view: typeof viewport) => axis && axis.id !== plot.primaryYAxisId
+        ? extraYRange(view, plot.id, axis.id) : view.yByPlot[plot.id];
+      const given = read(viewport);
       const swapped = old?.primaryYAxisId !== undefined && plot.primaryYAxisId !== undefined && old.primaryYAxisId !== plot.primaryYAxisId;
       if (given && (!swapped || previous?.viewport !== viewport)) return given;
-      if (previous && old && axis && old.yAxes?.some(({ id }) => id === axis.id)) {
+      if (previous && axis && findYAxis(old?.yAxes, axis.id)) {
         const kept = getYRange(previous.viewport, plot.id, axis.id);
         if (kept) return kept;
       }
       const domain = changed && dataDomain === previous.dataDomain ? undefined : dataDomain;
-      return primary ? domain?.yByPlot[plot.id] ?? fallback().yByPlot[plot.id]! :
-        (domain && extraYRange(domain, plot.id, axis!.id)) ?? fallback().yByAxis![plot.id]![axis!.id]!;
+      return (domain && read(domain)) ?? read(fallback())!;
     });
     return { x: viewport.x, ...ranges };
   },

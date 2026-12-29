@@ -433,6 +433,17 @@ for (const prepared of [false, true]) {
     xLabel: 'X',
   });
   const columns = createColumns(count, 3500, (i) => 4 + 3 * Math.sin(i % count + i / 2000));
+  // The left edge of an area strip can be several views before the original picture.
+  const filled = { columns, navigatorCssPx: 0, spec: spec(12), visualizationMode: 'area' } as const;
+  const panned = new LineScene({ ...filled, viewport: viewport(8, 1) });
+  const fresh = new LineScene({ ...filled, viewport: viewport(1, 1) });
+  for (const own of [panned, fresh]) own.resize(widthPx, heightPx, widthPx);
+  panned.getFrame();
+  panned.update({ viewport: viewport(1, 1) });
+  panned.getFrame();
+  assertSamePixels(panned, fresh, 'area fills after panning left', { maxDifference: 1 });
+  for (const own of [panned, fresh]) own.dispose();
+
   const scene = new LineScene({ columns, navigatorCssPx: 0, spec: spec(1), viewport: viewport(0, 10) });
   scene.resize(800, 400, 800);
   scene.getFrame();
@@ -516,10 +527,24 @@ for (const prepared of [false, true]) {
   }
   jumping.dispose();
 
-  // Finding the ends of a middle slice spans several frames. New selections must
-  // leave time for the base lines and let every group display a fresh highlight.
   const rows = 20_000;
   const indices = Uint32Array.from({ length: count * rows }, (_, i) => i);
+  // Jump during a zoom. A pending picture for the old range cannot draw any of
+  // the new range and must not keep the only preparation slot.
+  const dense = createColumns(count, rows, (i) => 4.5 + 4 * Math.sin(i * 0.19));
+  for (const selectedSourceIndices of [new Uint32Array(0), indices]) {
+    const zoom = new LineScene({ columns: dense, navigatorCssPx: 0, selectedSourceIndices, spec: spec(12), viewport: viewport(0, 0.5) });
+    zoom.resize(1440, 900, 1440);
+    zoom.getFrame();
+    zoom.update({ viewport: viewport(1, 1.5) });
+    zoom.getFrame(0, true);
+    zoom.update({ viewport: viewport(6, 1.5) });
+    assert.ok(zoom.getFrame(0, true).draws.some(({ kind }) => kind === 'line'), 'no line after jumping during a zoom');
+    zoom.dispose();
+  }
+
+  // Finding the ends of a middle slice spans several frames. New selections must
+  // leave time for the base lines and let every group display a fresh highlight.
   const moving = new LineScene({
     columns: createColumns(count, rows, (i) => 4 + 3 * Math.sin(i % count + i / 2000)), navigatorCssPx: 0,
     spec: spec(6), selectedSourceIndices: indices, viewport: viewport(0, 1),
@@ -570,6 +595,12 @@ for (const prepared of [false, true]) {
   }
   moving.update({ selectedSourceIndices: indices.subarray(indices.length / 4, indices.length * 3 / 4) });
   moving.getFrame(0);
+  // A spec update invalidates an unfinished selection. Use the latest rows on the very next frame.
+  moving.update({ spec: spec(6) });
+  const latest = indices.subarray(indices.length / 2);
+  moving.update({ selectedSourceIndices: latest });
+  moving.getFrame(0);
+  assert.ok(moving['selectedRows'] === latest);
   moving.update({ selectedSourceIndices: new Uint32Array(0) });
   moving.getFrame(0);
   assert.equal([...moving['pictures'].keys()].some((key) => key.startsWith('selection:')), false);

@@ -2,7 +2,7 @@ import { calculateXyDomain, createPaddedXyDomainRange, observedRange, type XyDat
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
 import { SERIES_COLORS, SERIES_COLORS_DARK } from '../../xy-plot/core/seriesColors.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
-import { createYRanges, seriesRows, type XyAxesSubplot, type XyYAxis } from '../../xy-plot/core/yAxes.js';
+import { createYRanges, findYAxis, seriesRows, type XyAxesSubplot, type XyYAxis } from '../../xy-plot/core/yAxes.js';
 import type { XyPlotSpec, XyRange, XySeriesRule } from '../../xy-plot/core/types.js';
 import type { LineColor, LineColumns, LineDash, LinePlotSpec, LineSeriesSpec, LineSpec, LineStyle, LineSubplotSpec } from './types.js';
 
@@ -42,13 +42,13 @@ export function resolveLineSpec(spec: LinePlotSpec): ResolvedLinePlotSpec {
           throw new TypeError(`Line subplot "${plot.id}" has two lines with the ID "${repeated}".`);
         }
         const scales = resolveAxes(plot, lines, spec.series);
-        const primary = scales?.yAxes.find(({ id }) => id === scales.primaryYAxisId);
+        const primary = findYAxis(scales?.yAxes, scales?.primaryYAxisId);
         return { id: plot.id, label: plot.label, lines, yKey: primary?.yKeys[0] ?? yKey, ...scales };
       }),
     };
     for (const series of spec.series ?? []) {
       const yAxisId = series?.yAxisId;
-      if (yAxisId !== undefined && !resolved.plots.some((plot) => plot.yAxes?.some(({ id }) => id === yAxisId))) {
+      if (yAxisId !== undefined && !resolved.plots.some((plot) => findYAxis(plot.yAxes, yAxisId))) {
         throw new TypeError(`Unknown series Y axis "${yAxisId}".`);
       }
     }
@@ -139,8 +139,7 @@ export function createLineEntries(
       const own = hasSeries ? seriesSpecs?.[series] : undefined;
       const style = <K extends keyof LineStyle>(key: K) => own?.[key] ?? line[key];
       const seriesLabel = own?.label ?? `Series ${series}`;
-      const yAxisId = line.yAxisId ??
-        (own?.yAxisId !== undefined && yAxes?.some(({ id }) => id === own.yAxisId) ? own.yAxisId : primaryYAxisId);
+      const yAxisId = line.yAxisId ?? findYAxis(yAxes, own?.yAxisId)?.id ?? primaryYAxisId;
       return {
         color: style('color') ?? colors[(lineIndex * seriesCount + series) % Math.max(1, colors.length)] ??
           DEFAULT_LINE_COLORS[0]!,
