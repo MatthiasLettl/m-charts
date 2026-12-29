@@ -471,9 +471,15 @@ test.describe('local files on a phone', () => {
     await page.getByRole('button', { name: 'URL eingeben für Höhenmodell' }).tap();
     const suggestion = page.getByRole('button', { name: /Mapterhorn Terrain.*URL einsetzen/u });
     await expect.poll(() => suggestion.evaluate((b) => b.getBoundingClientRect().bottom / innerHeight)).toBeLessThan(0.5);
+    // The suggestion can still be tappable when the sticky header covers the field.
+    const field = page.getByTestId('url-terrain');
+    await field.evaluate((input) => window.scrollBy(0, input.getBoundingClientRect().top - 28));
     await suggestion.tap();
-    await expect(page.getByTestId('url-terrain')).toHaveValue(WORLD_URLS.terrain);
-    await page.getByTestId('url-terrain').press('Escape');
+    await expect(field).toHaveValue(WORLD_URLS.terrain);
+    await expect(field).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => field.evaluate((input) =>
+      input.getBoundingClientRect().top >= document.querySelector('header')!.getBoundingClientRect().bottom)).toBe(true);
+    await field.press('Escape');
     const vector = await example('map');
     const aerial = await example('aerial');
     const terrain = await example('terrain');

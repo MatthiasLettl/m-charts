@@ -151,9 +151,10 @@ function ArchiveChoice({ kind, archive, onFile }: {
               cancel();
               const field = address.current!;
               field.value = WORLD_URLS[kind];
-              field.focus();
+              field.focus({ preventScroll: true });
               field.setSelectionRange(0, 0);
               field.scrollLeft = 0;
+              row.current?.scrollIntoView({ block: 'nearest' });
             }}
           >
             <Earth aria-hidden />
