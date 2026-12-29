@@ -4,6 +4,12 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- The map demo can show Zurich streets, aerial imagery and 3D terrain from
+  PMTiles. Download the demo files or open compatible files in the browser
+  without uploading them. The world map remains the default.
+
 ## 1.7.0
 
 Line and area charts can show [several Y axes](https://m-charts.matthiaslettl.com/docs/guides/lines/#several-y-axes)

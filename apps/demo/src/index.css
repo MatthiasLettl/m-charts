@@ -188,6 +188,14 @@
 }
 
 /* MapLibre brings its styles without a layer, so these come without one as well. */
+.map-chart-shell .maplibregl-ctrl-attrib {
+  overflow-wrap: anywhere;
+}
+
+.map-chart-shell .maplibregl-ctrl-attrib a[href="/zurich-sources.txt"] {
+  display: inline-block;
+}
+
 [data-theme="dark"] .maplibregl-map .maplibregl-ctrl-attrib {
   background: rgb(17 17 19 / 0.75);
   color: var(--muted-foreground);

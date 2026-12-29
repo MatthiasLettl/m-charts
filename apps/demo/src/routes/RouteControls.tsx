@@ -1,5 +1,8 @@
+import { cn } from '../lib/utils.ts';
+
 /** A few options side by side. */
-export function Choice({ label, onChange, options, rows = 1, testId, value }: {
+export function Choice({ className, label, onChange, options, rows = 1, testId, value }: {
+  className?: string;
   label: string;
   onChange: (value: string) => void;
   options: readonly (readonly [value: string, label: string])[];
@@ -10,7 +13,7 @@ export function Choice({ label, onChange, options, rows = 1, testId, value }: {
 }) {
   return (
     <div
-      aria-label={label} className="segmented-control dataset-size-control" data-testid={testId} role="group"
+      aria-label={label} className={cn('segmented-control dataset-size-control', className)} data-testid={testId} role="group"
       style={rows === 1 ? undefined : { gridAutoFlow: 'row', gridTemplateColumns: `repeat(${Math.ceil(options.length / rows)}, 1fr)` }}
     >
       {options.map(([option, text]) => (

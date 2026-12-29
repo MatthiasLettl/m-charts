@@ -1,14 +1,14 @@
-import { Fragment, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
+import { Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { useTexts } from './intl/LanguageProvider.tsx';
 import { getCommonTexts } from './intl/texts/common.ts';
 import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
+import { DataPage } from './routes/DataPage.tsx';
 import { OverviewPage } from './routes/OverviewPage.tsx';
 import {
   ExplorerPage, LabPage, MHistogramPackageFixture, MHistogramPlotRoute, MLinePlotRoute, MMapPlotRoute, MParallelPackageFixture,
   MParallelPlotRoute, MScatterPackageFixture, MScatterPlotRoute, MTablePage, NotFoundPage,
 } from './routes/pages.tsx';
-import { AGGREGATION_BACKEND_PARAM } from './state/aggregationBackend.ts';
 
 // Start each newly opened page at the top. Back/Forward and same-page URL updates
 // (search params, hashes) keep the browser's scroll position.
@@ -62,13 +62,6 @@ function LegacyRendererRedirect({
   return <Navigate replace to={{ hash, pathname: to, search: `?${next.toString()}` }} />;
 }
 
-/** Starts a chart page anew when it shall show other rows, without loading the document again. */
-function DataPage({ children }: { children: ReactNode }) {
-  const params = new URLSearchParams(useLocation().search);
-  const key = ['points', 'table', 'tables', 'turbines', 'webgpuData', 'histMode', AGGREGATION_BACKEND_PARAM].map((name) => params.get(name)).join();
-  return <Fragment key={key}>{children}</Fragment>;
-}
-
 function LinkedRedirect() {
   const { hash, search } = useLocation();
   return <Navigate replace to={{ hash, pathname: '/explorer', search }} />;
@@ -87,7 +80,7 @@ export default function App() {
           <Route path="/m-scatter" element={<DataPage><MScatterPlotRoute /></DataPage>} />
           <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
           <Route path="/m-line" element={<DataPage><MLinePlotRoute /></DataPage>} />
-          <Route path="/m-map" element={<DataPage><MMapPlotRoute /></DataPage>} />
+          <Route path="/m-map" element={<MMapPlotRoute />} />
           <Route path="/m-parallel" element={<DataPage><MParallelPlotRoute /></DataPage>} />
           <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
           <Route path="/m-table" element={<DataPage><MTablePage /></DataPage>} />

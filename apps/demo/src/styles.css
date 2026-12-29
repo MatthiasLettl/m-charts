@@ -4238,6 +4238,17 @@ button.secondary-link:disabled {
   .histogram-fast-chart-shell {
     min-height: 38rem;
   }
+
+  /* Keep the source picker within reach below the map's touch surface. */
+  .map-chart-shell {
+    min-height: clamp(22rem, 62svh, 38rem);
+  }
+
+  .map-chart-shell .histogram-fast-render-status {
+    inset: auto 0.85rem 8.5rem;
+    width: fit-content;
+    margin-inline: auto;
+  }
 }
 
 @media (max-width: 860px) {

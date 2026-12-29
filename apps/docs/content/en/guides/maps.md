@@ -51,6 +51,20 @@ their sources, which the attribution control of MapLibre does. The demo uses
 which need no key. A tile service sees which area a visitor looks at, but
 gets none of your rows.
 
+**PMTiles.** The [map demo](https://m-charts.matthiaslettl.com/m-map) starts with
+a world map from an external provider (**Map service**). Under **Map source**,
+choose **Demo files** to explore Zurich. The browser reads only the data
+needed for the current view from the archives on the demo site. Try the
+street map, switch to aerial imagery or turn on terrain for the approach
+to Zurich Airport. Download an archive and open it under **Your files** to
+see the same map from your device without uploading it.
+
+The application registers the [PMTiles protocol with MapLibre](https://docs.protomaps.com/pmtiles/maplibre).
+It can read a URL with HTTP range requests or a
+[file selected in the browser](https://pmtiles.io/typedoc/classes/FileSource.html).
+The demo keeps local files in the tab and uses its own style and fonts.
+Neither mode needs a tile service. Both use the same `createMapLibreBasemap`.
+
 ## Data
 
 | Column | Meaning |

@@ -57,8 +57,8 @@ function addCredit(style: StyleSpecification): StyleSpecification {
   return { ...style, sources: Object.fromEntries(sources) as StyleSpecification['sources'] };
 }
 
-function addTerrain(style: StyleSpecification, themeMode: ThemeMode): StyleSpecification {
-  const sources: StyleSpecification['sources'] = { ...style.sources, ground: HEIGHTS };
+export function addTerrain(style: StyleSpecification, themeMode: ThemeMode, heights = HEIGHTS): StyleSpecification {
+  const sources: StyleSpecification['sources'] = { ...style.sources, ground: heights };
   const terrain = { exaggeration: 1, source: 'ground' };
   // Pictures already show light and shadow.
   if (sources.pictures !== undefined) return { ...style, sources, terrain };
@@ -80,14 +80,19 @@ function addTerrain(style: StyleSpecification, themeMode: ThemeMode): StyleSpeci
       ? { 'fog-color': '#18181b', 'horizon-color': '#27272a', 'sky-color': '#09090b' }
       : { 'fog-color': '#f4f4f5', 'horizon-color': '#ffffff', 'sky-color': '#cbdcf0' },
     // MapLibre asks for one source for each use.
-    sources: { ...sources, relief: HEIGHTS },
+    sources: { ...sources, relief: heights },
     terrain,
   };
 }
 
 /** Another provider, theme or projection on the same map. */
 export function showStyle(map: MapLibreMap, { name, projection, terrain, themeMode }: BasemapLook): void {
-  if (name === 'none') return;
+  if (name === 'none') {
+    // Drop the previous provider before moving the camera to a local file.
+    shownStyles.delete(map);
+    map.setStyle({ version: 8, sources: {}, layers: [] }, { diff: false });
+    return;
+  }
   projections.set(map, projection);
   const url = STYLES[name][themeMode];
   const key = `${name} ${url} ${terrain}`;

@@ -10,6 +10,13 @@
   },
   "headers": [
     {
+      "source": "/data/:name.pmtiles",
+      "headers": [
+        { "key": "Content-Type", "value": "application/vnd.pmtiles" },
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate, no-transform" }
+      ]
+    },
+    {
       "source": "/((?!docs/|docs$).*)",
       "headers": [
         { "key": "Cross-Origin-Embedder-Policy", "value": "require-corp" },

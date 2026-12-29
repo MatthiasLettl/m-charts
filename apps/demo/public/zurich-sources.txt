@@ -1,0 +1,81 @@
+Zürich | m-charts map examples
+==============================
+
+These PMTiles v3 files contain whole tiles intersecting 8.44°–8.655° E,
+47.28°–47.486° N. Tiles at the edge extend beyond the box. We selected
+the region and zoom levels, repacked the original tile bytes and added
+bounds, a starting view and these credits. The data retains its own terms.
+Keep the applicable notices and licence links with copies and adaptations.
+
+zurich-map.pmtiles | Protomaps vector tiles, zoom 11–13
+------------------------------------------------------
+© OpenStreetMap contributors. The Protomaps Basemap is a Produced Work
+from OpenStreetMap under the Open Database License (ODbL) 1.0.
+https://www.openstreetmap.org/copyright
+https://opendatacommons.org/licenses/odbl/1-0/
+https://docs.protomaps.com/basemaps/downloads
+https://build.protomaps.com/20260811.pmtiles (v4.15.1, 11 August 2026)
+
+This build uses land and water polygons from osmdata.openstreetmap.de
+(OSM, ODbL, osmcoastline by Jochen Topf and contributors) and Natural Earth
+(public domain). The low-zoom landcover layer is absent from this extract.
+https://github.com/protomaps/basemaps/blob/main/LICENSE_DATA.md
+https://www.naturalearthdata.com/about/terms-of-use/
+
+zurich-aerial.pmtiles | VersaTiles imagery, zoom 11–13
+-----------------------------------------------------
+©swisstopo. Federal Office of Topography swisstopo, SWISSIMAGE, Open
+Government Data. The VersaTiles satellite-raster mosaic uses orthophotos
+from zoom 11 in Switzerland. Only inland Swiss tiles are included here.
+For RapidEye imagery of lakes in SWISSIMAGE:
+Includes material © (2016-2018) Planet. All rights reserved.
+https://www.swisstopo.admin.ch/de/orthobilder-swissimage-10-cm
+https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices
+https://versatiles.org/sources/
+https://github.com/versatiles-org/orthophotos/blob/14abc804/src/regions/ch.ts
+https://github.com/versatiles-org/orthophotos/blob/14abc804/src/server/vpl.ts
+https://download.versatiles.org/satellite-raster/satellite-raster.versatiles
+
+zurich-terrain.pmtiles | Mapterhorn Terrarium heights, zoom 11–12
+----------------------------------------------------------------
+Mapterhorn combines height models and encodes them as lossless WebP.
+The Mapterhorn coverage index identifies the following sources for these
+tiles. Mapterhorn adds no licence of its own.
+https://mapterhorn.com/data-access/
+https://mapterhorn.com/attribution/
+https://mapterhorn.com/faq/
+https://download.mapterhorn.com/planet.pmtiles
+
+DTM Kanton Zürich, 2021–2022, Kanton Zürich, Amt für Raumentwicklung,
+Abteilung Geoinformation. CC0 1.0.
+https://data.stadt-zuerich.ch/dataset/ktzh_digitales_terrainmodell__dtm__2021_bis_2022__ogd_
+https://creativecommons.org/publicdomain/zero/1.0/
+
+©swisstopo. Federal Office of Topography swisstopo, swissALTI3D, Open
+Government Data.
+https://www.swisstopo.admin.ch/en/height-model-swissalti3d
+https://www.swisstopo.admin.ch/en/terms-of-use-free-geodata-and-geoservices
+
+COPERNICUS GLO-30, accessed by Mapterhorn via OpenTopography and AWS Open
+Data. Full, free and open Copernicus WorldDEM-30 licence. Redistribution,
+including of adaptations, is subject to its conditions, including Article 6.
+Pass these obligations on to subsequent users. No endorsement is implied.
+https://github.com/mapterhorn/mapterhorn/blob/main/source-catalog/glo30/LICENSE.pdf
+
+produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus
+Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European
+Union and ESA; all rights reserved.
+The organisations in charge of the Copernicus programme by law or by
+delegation do not incur any liability for any use of the Copernicus WorldDEM-30.
+
+Display in the demo
+-------------------
+m-charts draws the flights. MapLibre GL JS renders the backgrounds with
+styles written for this demo (MIT), using local text and geometric symbols.
+No external sprites or glyph service. Geist by The Geist Project Authors
+(SIL Open Font License 1.1) is bundled with the app, with system fallback.
+See /licenses.md in the deployed demo for Geist, Lucide, MapLibre GL JS,
+pmtiles and other bundled software. The build reads the imagery with the
+VersaTiles container reader (@versatiles/container, Unlicense).
+https://github.com/versatiles-org/node-versatiles-container
+Neither styles nor fonts are in the tiles.
