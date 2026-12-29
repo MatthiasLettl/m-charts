@@ -2,6 +2,7 @@ import type { MapGesturePreset, MapProjection, MapViewport } from '@matthiaslett
 
 import { writeUrl } from '../line/lineUrl.ts';
 import type { BasemapName } from './basemaps.ts';
+import type { MapSource } from './archives.ts';
 
 export const MAP_LAYERS = [
   ['paths', 'Paths'], ['positions', 'Positions'], ['headings', 'Headings'], ['routes', 'Direct routes'],
@@ -18,11 +19,12 @@ export interface MapLook {
   readonly opacity: number;
   readonly projection: MapProjection;
   readonly size: number;
+  readonly source: MapSource;
   readonly terrain: boolean;
 }
 
 export const DEFAULT_LOOK: MapLook = {
-  basemap: 'versatiles', gestures: 'charts', heights: 'ground', layers: ['paths'], opacity: 1, projection: 'mercator', size: 1, terrain: false,
+  basemap: 'versatiles', gestures: 'charts', heights: 'ground', layers: ['paths'], opacity: 1, projection: 'mercator', size: 1, source: 'online', terrain: false,
 };
 
 const pick = <Value extends string>(params: URLSearchParams, key: string, values: readonly Value[]): Value =>
@@ -40,10 +42,12 @@ export const readLook = (params: URLSearchParams): MapLook => ({
   opacity: readNumber(params, 'opacity', 0.05, 1),
   projection: pick(params, 'projection', ['mercator', 'globe']),
   size: readNumber(params, 'size', 0.25, 8),
+  source: pick(params, 'source', ['online', 'zurich', 'local']),
   terrain: params.get('terrain') === 'true',
 });
 
 export const writeLook = (look: MapLook) => writeUrl((params) => {
+  if (look.source === 'local') params.delete('map');
   for (const key of Object.keys(DEFAULT_LOOK) as (keyof MapLook)[]) {
     const value = String(look[key]);
     if (value === String(DEFAULT_LOOK[key])) params.delete(key);

@@ -7,7 +7,8 @@ How this repository works. What the library does and how to use it is described 
 
 In each fresh checkout or worktree, use the pnpm version pinned in
 `package.json`. Run these commands from the repository root. The setup script
-installs the locked dependencies and writes the two small samples in
+installs the locked dependencies and writes the samples, including the three
+[Zurich map archives](#map-archives), in
 `apps/demo/public/data`. Use `pnpm run setup` with the explicit `run` because
 `pnpm setup` configures pnpm itself.
 
@@ -101,7 +102,10 @@ The demo routes are:
     `?basemap=versatiles|satellite|openfreemap|none`, `?projection=globe`,
     `?terrain=true`, `?heights=ground|real|raised` and `?gestures=charts|maps` set the
     look, and `?map=` holds longitude, latitude, zoom, bearing and pitch. With
-    `basemap=none` the page asks no map service for anything.
+    `basemap=none` the page asks no map service for anything. The default source
+    is `online`. With `?source=zurich` or `?source=local` the map is flat and
+    stays within the archive bounds. Use `basemap=satellite` for aerial imagery.
+    Local file names, contents and view coordinates stay out of the address.
   - `/m-table` shows taxi rides and has histograms above the table
     that filter it with a left drag and select rows with a right drag. `?sort=`,
     `?columns=`, `?gestures=charts|tables`, `?rowColor=mark|background|text`,
@@ -163,11 +167,12 @@ loaded, stored or sent.
 - Row ids and table names are made when somebody asks for them, see `createLazyIndexedArray`.
 - `routes/pages.tsx` loads the code of a page and starts the workers before React renders. If
   React itself had to wait for the code, it would hold back the page for 300 ms.
-- Another size, table mode or stream starts the page anew inside the same document, see
-  `DataPage` in `App.tsx`.
+- Another size, table mode or stream starts the plot anew inside the same document,
+  see [DataPage](../apps/demo/src/routes/DataPage.tsx). The map page keeps local
+  files across these changes and releases them when the visitor leaves the route.
 
-`pnpm generate:data:local` writes the two samples that come from files, ready-made bars and the
-HTTP stream, to `apps/demo/public/data`. That folder is ignored by git.
+`pnpm generate:data:local` writes the ready-made bars, HTTP stream and map archives
+to `apps/demo/public/data`. That folder is ignored by git.
 `pnpm generate:data` writes files of records for tests, which make them on their own, and
 `pnpm generate:data:benchmark` the large ones for `pnpm benchmark:histogram:custom` and
 `pnpm benchmark:parallel:custom`.
@@ -180,6 +185,50 @@ batches. Query parameters cannot increase the function payload. See the
 [server-function streaming guide](server-function-streaming.md) for the
 protocol, cost boundary, local development, Vercel configuration, and
 post-deployment checks.
+
+### Map archives
+
+`pnpm --filter @m-charts/demo prepare:maps` prepares just the Zurich samples.
+Setup runs it for `public/data`. A demo build, including `pnpm build:vercel`,
+also runs the extractor for `dist/data`. Both reuse files that match the
+expected SHA-256 digests in `node_modules/.cache/m-charts`. A cold build needs
+outbound HTTPS with byte ranges to the three providers. It reads the indexes
+and selected tiles without downloading the planet files. To reuse verified
+downloads offline, put the three files with the names below in that cache.
+
+| PMTiles file | Zoom | Tiles | Bytes |
+| --- | --- | ---: | ---: |
+| `zurich-map.pmtiles` | 11–13 | 51 | 3,051,991 |
+| `zurich-aerial.pmtiles` | 11–13 | 51 | 2,926,442 |
+| `zurich-terrain.pmtiles` | 11–12 | 16 | 1,366,487 |
+
+The box from the airport to the lake fits the 3D approach. The files take
+7,344,920 bytes of the 20 MB demo budget. Serve them as static files with byte ranges.
+In the browser, check for `206 Partial Content` and `Content-Range` in the
+network panel. A full file download is a separate action. Requests and bytes
+count towards the site's [Hobby allowances](https://vercel.com/docs/plans/hobby)
+of 1 million CDN requests, 100 GB of data transfer and 10 GB of origin transfer
+per month. The [CLI upload limit](https://vercel.com/docs/limits) applies to
+source files. Vercel builds these archives after checkout.
+
+To update the data, see [prepare-maps.ts](../apps/demo/scripts/prepare-maps.ts).
+[Protomaps](https://docs.protomaps.com/basemaps/downloads) retains the last
+build of each patch. [VersaTiles](https://docs.versatiles.org/guides/download_tiles.html)
+and [Mapterhorn](https://mapterhorn.com/data-access/) can replace their files in
+place. A changed extract fails the build. Before updating hashes in the
+extractor and sizes in `zurich.ts`, check the imagery sources at each zoom and the
+[Mapterhorn coverage index](https://mapterhorn.com/attribution/) for every
+tile, including the edges. Review redistribution rights, update the visible
+credits and [notices](../apps/demo/public/zurich-sources.txt) and regenerate
+all three archives. Each carries the notices in its metadata.
+
+The demo loads the PMTiles protocol only on demand. A local file must be
+PMTiles v3 with uncompressed or gzip data. The style uses the
+[Protomaps v4 schema](https://docs.protomaps.com/basemaps/layers), including
+`kind` in `roads`, `places` and `water`. Raster tiles are square, 256 or 512 px.
+Images may be JPEG, PNG or WebP. Elevation uses lossless WebP or PNG with
+`encoding: terrarium`, `tile_schema: dem/terrarium` or Mapterhorn attribution.
+Test all three with `pnpm test:e2e:gpu tests/e2e/mapArchives.spec.ts`.
 
 ### Demo pipeline controls
 

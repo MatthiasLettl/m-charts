@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import {
@@ -27,10 +27,14 @@ import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { getMapTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
+import { DataPage } from './DataPage.tsx';
 import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
+import { ArchiveControls, Downloads, ExampleSources } from './map/ArchiveControls.tsx';
+import { archiveView, EXAMPLES, intersect, zurichApproach, type Archives, type Coverage, type MapSource } from './map/archives.ts';
 import { createBasemapMap, prepareBasemapMap, showStyle } from './map/basemaps.ts';
 import { MapOverlays } from './map/MapOverlays.tsx';
 import { DEFAULT_LOOK, MAP_LAYERS, readLook, readView, writeLook, writeView, type MapHeights, type MapLayerName, type MapLook } from './map/mapUrl.ts';
+import type { ArchiveKind } from './map/zurich.ts';
 import { Choice, Slider } from './RouteControls.tsx';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getMapTexts, type MapTexts } from '../intl/texts/map.ts';
@@ -115,7 +119,8 @@ function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Re
 }
 
 /** The whole world, as large as the page allows. */
-function getHome(host: HTMLElement, projection: MapProjection): MapViewport {
+function getHome(host: HTMLElement, projection: MapProjection, area?: Coverage): MapViewport {
+  if (area) return archiveView(host, area);
   const { height, width } = host.getBoundingClientRect();
   return projection === 'globe'
     ? { center: { x: 15, y: 35 }, zoom: Math.max(0, Math.log2(Math.min(height, width) * 0.86 * Math.PI / 512)) }
@@ -152,6 +157,21 @@ const formatPlace = ({ x, y }: { readonly x: number; readonly y: number }, t: Ma
   t(`{$latitude}° ${y < 0 ? 'S' : 'N'}, {$longitude}° ${x < 0 ? 'W' : 'E'}`, { latitude: t.fixed(Math.abs(y), 3), longitude: t.fixed(Math.abs(x), 3) });
 
 export function MMapPlotRoute() {
+  // Keep the files when the flights change. Release them when leaving the map.
+  const [files, setFiles] = useState<Archives>({});
+  const localView = useRef<MapViewport | null>(null);
+  return (
+    <DataPage>
+      <Flights files={files} localView={localView} onFile={(kind, value) => setFiles((current) => ({ ...current, [kind]: value }))} />
+    </DataPage>
+  );
+}
+
+function Flights({ files, localView, onFile }: {
+  files: Archives;
+  localView: RefObject<MapViewport | null>;
+  onFile: (kind: ArchiveKind, value: Archives[ArchiveKind]) => void;
+}) {
   const t = useTexts(getMapTexts);
   const [searchParams, setSearchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
@@ -179,6 +199,7 @@ export function MMapPlotRoute() {
     // A stream cannot show a layer later.
     return isStream && start.layers.length === 0 ? { ...start, layers: DEFAULT_LOOK.layers } : start;
   });
+  const previousMap = useRef<{ map: MapLibreMap; source: MapSource; bounds?: string; retry: number } | null>(null);
   const [markers, setMarkers] = useState<readonly MapMarker[]>([]);
   const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
@@ -188,12 +209,23 @@ export function MMapPlotRoute() {
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
   const [lastFrame] = useState(createLastFrame);
   const [isMapMissing, setIsMapMissing] = useState(false);
+  const [retry, setRetry] = useState(0);
   /** How many rows the visitor copied. */
   const [copied, setCopied] = useState<number | 'failed' | null>(null);
 
   // Streams and compact columns have no raised heights.
   const heights = (isStream || isLarge) && look.heights === 'raised' ? 'real' : look.heights;
-  const { basemap, gestures, projection, terrain } = look;
+  const { gestures, source } = look;
+  const online = source === 'online';
+  const archives = source === 'zurich' ? EXAMPLES : files;
+  const aerial = !!archives.aerial && (!archives.map || look.basemap === 'satellite');
+  const base = online ? undefined : aerial ? archives.aerial : archives.map;
+  const overlap = base && archives.terrain ? intersect(base.bounds, archives.terrain.bounds) : null;
+  const ground = !online && overlap && look.terrain && !isStream ? archives.terrain : undefined;
+  const area = base && ground && overlap ? { ...base, bounds: overlap, minZoom: Math.max(base.minZoom, ground.minZoom) } : base;
+  const projection = online ? look.projection : 'mercator';
+  const basemap = online ? look.basemap : aerial ? 'satellite' : 'versatiles';
+  const terrain = online ? look.terrain : !!ground;
   const layers = isLarge ? LARGE_LAYERS : look.layers;
   const hasBasemap = basemap !== 'none';
   // Pictures from above are dark in both themes.
@@ -201,8 +233,8 @@ export function MMapPlotRoute() {
   const spec = useMemo(() => createSpec({ basemap, heights, layers }, mapMode, isLarge), [basemap, heights, isLarge, layers, mapMode]);
   const theme = useMemo(() => getMapTheme(mapMode), [mapMode]);
   /** What the next plot starts with, for example after a change of the renderer. */
-  const latest = useRef({ look, markers, selected, spec, theme, themeMode });
-  useEffect(() => { latest.current = { look, markers, selected, spec, theme, themeMode }; });
+  const latest = useRef({ area, look, markers, projection, selected, spec, theme, themeMode });
+  useEffect(() => { latest.current = { area, look, markers, projection, selected, spec, theme, themeMode }; });
 
   useEffect(() => {
     if (hasBasemap) prepareBasemapMap();
@@ -242,24 +274,28 @@ export function MMapPlotRoute() {
     setIsMapMissing(false);
 
     async function createPlot(): Promise<MapPlotInstance> {
-      const { look: startLook, markers: startMarkers, selected: startRows, spec: startSpec, theme: startTheme, themeMode: startMode } = latest.current;
-      const home = getHome(host!, startLook.projection);
-      const viewport = readView(new URLSearchParams(window.location.search)) ?? home;
+      const { area: startArea, look: startLook, markers: startMarkers, projection: startProjection, selected: startRows, spec: startSpec, theme: startTheme, themeMode: startMode } = latest.current;
+      const home = getHome(host!, startProjection, startArea);
+      const viewport = (startLook.source === 'local' ? localView.current : readView(new URLSearchParams(window.location.search))) ?? home;
       if (hasBasemap) {
-        const created = await createBasemapMap(host!, { name: startLook.basemap, projection: startLook.projection, terrain: startLook.terrain, themeMode: startMode }, viewport, signal);
+        const created = await createBasemapMap(host!, { name: 'none', projection: startProjection, terrain: false, themeMode: startMode }, viewport, signal);
         map = created;
         // Without tiles the data still shows.
         map.on('error', ({ error }) => {
           // Sharp pictures do not exist everywhere, and the map then shows the ones above them.
-          if ((error as Error & { status?: number }).status !== 404) setIsMapMissing(true);
+          if (signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
+          if (latest.current.look.source !== 'online' || (error as Error & { status?: number }).status !== 404) setIsMapMissing(true);
         });
-        map.on('sourcedata', ({ tile }) => { if (tile?.hasData()) setIsMapMissing(false); });
+        // A working basemap must not mask a failed elevation archive.
+        map.on('sourcedata', ({ tile }) => {
+          if (latest.current.look.source === 'online' && tile?.hasData()) setIsMapMissing(false);
+        });
       }
       const options = {
         ...(map !== null && { basemap: createMapLibreBasemap(map) }),
         markers: startMarkers,
         opacityScale: startLook.opacity,
-        projection: startLook.projection,
+        projection: startProjection,
         renderer,
         selectedSourceIndices: listRows(startRows),
         signal,
@@ -283,14 +319,17 @@ export function MMapPlotRoute() {
         return;
       }
       plot = created;
-      const home = getHome(host, latest.current.look.projection);
-      const isHome = readView(new URLSearchParams(window.location.search)) === null;
+      const home = getHome(host, latest.current.projection, latest.current.area);
+      const isHome = (latest.current.look.source === 'local' ? localView.current : readView(new URLSearchParams(window.location.search))) === null;
       zoomRef.current = track(created, home, isHome ? home : created.commands.getStateSnapshot().viewport, setIsZoomed);
       created.on('viewportchange', (event) => {
         zoomRef.current?.change(event, event.viewport);
         if (event.phase !== 'commit') return;
         window.clearTimeout(urlTimer);
-        urlTimer = window.setTimeout(() => writeView(zoomRef.current?.get() === undefined ? null : event.viewport), URL_DELAY_MS);
+        const origin = latest.current.look.source;
+        const view = zoomRef.current?.get() === undefined ? null : event.viewport;
+        if (origin === 'local') localView.current = view;
+        else urlTimer = window.setTimeout(() => { if (latest.current.look.source === origin) writeView(view); }, URL_DELAY_MS);
       });
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', (event) => {
@@ -321,6 +360,7 @@ export function MMapPlotRoute() {
       creation.abort();
       window.clearTimeout(urlTimer);
       zoomRef.current = null;
+      previousMap.current = null;
       plot?.dispose();
       map?.remove();
       setMounted(null);
@@ -329,7 +369,7 @@ export function MMapPlotRoute() {
       setLoaded(0);
       setState({ status: 'loading' });
     };
-  }, [clientView, columns, hasBasemap, isLarge, isStream, lastFrame, renderer, rows]);
+  }, [clientView, columns, hasBasemap, isLarge, isStream, lastFrame, localView, renderer, rows]);
 
   const plot = mounted?.plot ?? null;
   // A stream keeps the spec it starts with.
@@ -348,9 +388,52 @@ export function MMapPlotRoute() {
   }, [plot, t]);
   useEffect(() => {
     if (mounted === null) return;
-    if (mounted.map === null) mounted.plot.update({ projection });
-    else showStyle(mounted.map, { name: basemap, projection, terrain, themeMode });
-  }, [basemap, mounted, projection, terrain, themeMode]);
+    const { map, plot } = mounted;
+    if (map === null) {
+      mounted.plot.update({ projection });
+      return;
+    }
+    const region = latest.current.area;
+    const previous = previousMap.current;
+    const bounds = region && [...region.bounds, region.minZoom, region.maxZoom].join();
+    const switched = previous?.map === map && (previous.source !== source || previous.bounds !== bounds);
+    previousMap.current = { map, source, bounds, retry };
+    if (switched || (!online && previous?.map !== map)) {
+      showStyle(map, { name: 'none', projection, terrain: false, themeMode });
+      map.setMaxBounds(null);
+      map.setMinZoom(null);
+      map.setMaxZoom(null);
+      // A distant horizon would show a large empty area past the edge of a regional file.
+      map.setMaxPitch(region ? 55 : 85);
+      if (region) {
+        map.setMaxBounds(region.bounds);
+        map.setMinZoom(region.minZoom);
+        map.setMaxZoom(Math.min(22, Math.max(region.minZoom, region.maxZoom + 3)));
+      }
+      if (switched) {
+        const home = getHome(plot.hostElement, projection, region);
+        zoomRef.current = track(plot, home, home, setIsZoomed);
+        plot.commands.setViewport(home, 'programmatic');
+      }
+    }
+    if (switched || !online) setIsMapMissing(false);
+    if (online) {
+      showStyle(map, { name: basemap, projection, terrain, themeMode });
+      return;
+    }
+    if (!base) return;
+    // Keep already visible tiles when toggling the terrain or the theme.
+    const diff = !switched && previous?.retry === retry && map.isStyleLoaded() === true;
+    let active = true;
+    let release: (() => void) | undefined;
+    void import('./map/archiveStyle.ts').then(({ showArchive }) => {
+      if (!active) return;
+      release = showArchive(map, base, ground, themeMode, t, diff);
+      // Constrain an initial tilt from the URL without interrupting later flights.
+      if (previous?.map !== map && (map.getPitch() || map.getBearing())) map.jumpTo({});
+    }).catch(() => { if (active) setIsMapMissing(true); });
+    return () => { active = false; release?.(); };
+  }, [base, basemap, ground, mounted, online, projection, retry, source, t, terrain, themeMode]);
   useEffect(() => {
     const binding = plot?.use(createDefaultMapBindings({ asyncSelection: true, preset: gestures, suppressContextMenu: true }));
     return () => binding?.dispose();
@@ -363,6 +446,13 @@ export function MMapPlotRoute() {
   }, [look]);
 
   const changeLook = (change: Partial<MapLook>) => setLook((current) => ({ ...current, ...change }));
+  const changeSource = (next: MapSource) => {
+    const nextLook: MapLook = { ...look, basemap: 'versatiles', projection: 'mercator', source: next, terrain: false };
+    localView.current = null;
+    writeView(null);
+    writeLook(nextLook);
+    setLook(nextLook);
+  };
   const changeProjection = (next: MapProjection) => {
     changeLook({ projection: next });
     if (plot === null) return;
@@ -378,7 +468,8 @@ export function MMapPlotRoute() {
     // Without a basemap, the next plot starts there.
     if (!hasBasemap) writeView(APPROACH_VIEW);
     // Like a step of the visitor, so that undo goes back to it.
-    plot?.commands.setViewport(APPROACH_VIEW, 'rectangle-zoom', 'commit', { durationMs: FLIGHT_MS });
+    const view = !online && plot ? zurichApproach(plot.hostElement) : APPROACH_VIEW;
+    plot?.commands.setViewport(view, 'rectangle-zoom', 'commit', { durationMs: FLIGHT_MS });
   };
   const showAll = () => {
     zoomRef.current?.reset();
@@ -458,7 +549,7 @@ export function MMapPlotRoute() {
         <div className="workspace-grid histogram-fast-workspace-grid">
           <section aria-label={t('Map panel')} className="parallel-main-panel">
             <div className="chart-region">
-              <div className="histogram-fast-chart-shell">
+              <div className="histogram-fast-chart-shell map-chart-shell">
                 <div
                   aria-label={t('Map of the flights of one day')}
                   className="histogram-fast-webgl-host"
@@ -478,12 +569,78 @@ export function MMapPlotRoute() {
                   />
                 )}
                 {state.status === 'loading' && state.message === undefined ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: rows })}{share === null ? null : ` · ${t.number(share, { maximumFractionDigits: 0, style: 'percent' })}`}</div> : null}
-                {isMapMissing && state.status !== 'error' ? <div className="histogram-fast-render-status" role="status">{t('The map did not load. The data shows without it.')}</div> : null}
+                {source === 'local' && !base && state.status === 'ready' ? (
+                  <div className="histogram-fast-render-status" role="status">{t('Choose a local basemap or aerial image to see it behind the flights.')}</div>
+                ) : null}
+                {online && isMapMissing && state.status !== 'error' ? <div className="histogram-fast-render-status" role="status">{t('The map did not load. The data shows without it.')}</div> : null}
                 {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message === undefined ? t('The map could not start.') : t.known(state.message)}</div> : null}
               </div>
             </div>
           </section>
           <aside className="control-panel">
+            <section className="control-section">
+              <h2>{t('Map')}</h2>
+              <Choice
+                label={t('Map source')} onChange={(value) => changeSource(value as MapSource)}
+                options={[[ 'online', t('Online') ], ['zurich', t('Zurich')], ['local', t('Local')]]}
+                testId="map-source" value={source}
+              />
+              {online ? (
+                <>
+                  <Choice
+                    label={t('Basemap')}
+                    onChange={(value) => changeLook({ basemap: value as MapLook['basemap'] })}
+                    options={[['versatiles', 'VersaTiles'], ['satellite', t('Satellite')], ['openfreemap', 'OpenFreeMap'], ['none', t('None')]]}
+                    rows={2} testId="map-basemap" value={basemap}
+                  />
+                  <Choice
+                    label={t('Projection')} onChange={(value) => changeProjection(value as MapProjection)}
+                    options={[['mercator', t('Flat')], ['globe', t('Globe')]]}
+                    testId="map-projection" value={projection}
+                  />
+                </>
+              ) : (
+                <ArchiveControls
+                  aerial={aerial} files={archives} local={source === 'local'}
+                  onAerial={(value) => changeLook({ basemap: value ? 'satellite' : 'versatiles' })}
+                  onFile={(kind, value) => {
+                    onFile(kind, value);
+                    if (kind === 'terrain' && !value) changeLook({ terrain: false });
+                    if (kind !== 'terrain') changeLook({ basemap: kind === 'aerial' && value ? 'satellite' : 'versatiles' });
+                  }}
+                />
+              )}
+              {!online && isMapMissing ? (
+                <div className="grid gap-1.5" role="alert">
+                  <p className="compact-note">{t('Some map data could not be read.')}</p>
+                  <button className="secondary-link" onClick={() => setRetry((count) => count + 1)} type="button">{t('Try again')}</button>
+                </div>
+              ) : null}
+              {online || archives.terrain ? (
+                <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground pointer-coarse:min-h-9">
+                  <input
+                    checked={terrain && hasBasemap} disabled={!hasBasemap || isStream || (!online && !overlap)} type="checkbox"
+                    // Data on the ground would be below the mountains.
+                    onChange={({ target }) => changeLook({ terrain: target.checked, ...(target.checked && { heights: 'real' }) })}
+                  />
+                  {t('Terrain with mountains in 3D')}
+                </label>
+              ) : null}
+              {base && archives.terrain && !overlap ? <p className="compact-note" role="alert">{t('The map and elevation files cover different areas.')}</p> : null}
+              <div className="route-viewport-controls">
+                {online || (archives.aerial?.sample && archives.terrain?.sample) ? (
+                  <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null || isStream} onClick={showApproach} type="button">
+                    {t('Show the approach to Zurich in 3D')}
+                  </button>
+                ) : null}
+                {online || base ? (
+                  <button className="secondary-link route-reset-button" data-testid="map-reset-viewport" disabled={plot === null || !isZoomed} onClick={showAll} type="button">
+                    {online ? t('Show the world') : t('Reset map view')}
+                  </button>
+                ) : null}
+              </div>
+              {source === 'zurich' ? <><Downloads /><ExampleSources /></> : null}
+            </section>
             <section className="control-section">
               <h2>{t('Dataset')}</h2>
               <Choice
@@ -511,40 +668,6 @@ export function MMapPlotRoute() {
             </section>
             {clientView === undefined ? null : <FormulaPanel chart="map" rows={rows} view={clientView.view} />}
             {clientView === undefined || !isLarge ? null : <LargeFilters chart="map" view={clientView.view} />}
-            <section className="control-section">
-              <h2>{t('Map')}</h2>
-              <Choice
-                label={t('Basemap')}
-                onChange={(value) => changeLook({ basemap: value as MapLook['basemap'] })}
-                options={[['versatiles', 'VersaTiles'], ['satellite', t('Satellite')], ['openfreemap', 'OpenFreeMap'], ['none', t('None')]]}
-                rows={2}
-                testId="map-basemap"
-                value={basemap}
-              />
-              <Choice
-                label={t('Projection')}
-                onChange={(value) => changeProjection(value as MapProjection)}
-                options={[['mercator', t('Flat')], ['globe', t('Globe')]]}
-                testId="map-projection"
-                value={projection}
-              />
-              <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground pointer-coarse:min-h-9">
-                <input
-                  checked={terrain && hasBasemap} disabled={!hasBasemap || isStream} type="checkbox"
-                  // Data on the ground would be below the mountains.
-                  onChange={({ target }) => changeLook({ terrain: target.checked, ...(target.checked && { heights: 'real' }) })}
-                />
-                {t('Terrain with mountains in 3D')}
-              </label>
-              <div className="route-viewport-controls">
-                <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null || isStream} onClick={showApproach} type="button">
-                  {t('Show the approach to Zurich in 3D')}
-                </button>
-                <button className="secondary-link route-reset-button" data-testid="map-reset-viewport" disabled={plot === null || !isZoomed} onClick={showAll} type="button">
-                  {t('Show the world')}
-                </button>
-              </div>
-            </section>
             <section className="control-section">
               <h2>{t('Display')}</h2>
               <fieldset className="m-0 grid grid-cols-2 gap-x-3 gap-y-1.5 border-0 p-0 text-[0.8125rem] text-muted-foreground">

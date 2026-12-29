@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import type { ServerResponse } from 'node:http';
 import { defineConfig, type Connect, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -11,8 +12,8 @@ export default defineConfig({
   // The licenses of MapLibre and others ask for their text next to the code.
   build: { copyPublicDir: process.env.VITE_BROWSER_FIXTURES !== '1', license: { fileName: 'licenses.md' } },
   // They load with the first Parquet file or map. Finding them only then would reload the page in development.
-  optimizeDeps: { include: ['hyparquet', 'hyparquet-compressors', 'maplibre-gl'] },
-  plugins: [isolationPlugin(), react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin(), staticPagesPlugin()],
+  optimizeDeps: { include: ['hyparquet', 'hyparquet-compressors', 'maplibre-gl', 'pmtiles'] },
+  plugins: [isolationPlugin(), react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin(), staticPagesPlugin(), mapLicensePlugin()],
   resolve: {
     alias: {
       '@matthiaslettl/m-charts/plots': new URL('../../packages/m-charts/src/plots/index.ts', import.meta.url).pathname,
@@ -48,6 +49,27 @@ function isolationPlugin(): Plugin {
     });
   };
   return { name: 'm-charts-isolation', configurePreviewServer: isolate, configureServer: isolate };
+}
+
+/** The npm package declares BSD-3-Clause but ships without its notice.
+ * https://github.com/protomaps/PMTiles/blob/3b10e67edb65c6b04549f74c0279cef8328d859c/LICENSE */
+function mapLicensePlugin(): Plugin {
+  return {
+    name: 'm-charts-map-license',
+    apply: 'build',
+    generateBundle: {
+      order: 'post',
+      async handler(_options, bundle) {
+        const licenses = bundle['licenses.md'];
+        if (licenses?.type !== 'asset' || typeof licenses.source !== 'string') throw new Error('Missing demo licences.');
+        if (!licenses.source.includes('Copyright 2021 Protomaps LLC')) {
+          const notice = await readFile(new URL('./pmtiles-LICENSE.txt', import.meta.url), 'utf8');
+          licenses.source = licenses.source.replace(/^(## pmtiles - .*?)$/mu, `$1\n\n${notice}`);
+        }
+        if (!licenses.source.includes('Copyright 2021 Protomaps LLC')) throw new Error('Missing PMTiles licence.');
+      },
+    },
+  };
 }
 
 function staticPagesPlugin(): Plugin {

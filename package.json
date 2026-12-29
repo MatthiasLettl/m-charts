@@ -55,7 +55,7 @@
     "test:docs": "playwright test --config playwright.docs.config.ts",
     "clean:data": "rm -f apps/demo/public/data/*",
     "generate:data": "tsx scripts/generate-data.ts",
-    "generate:data:local": "tsx scripts/generate-data.ts --samples",
+    "generate:data:local": "tsx scripts/generate-data.ts --samples && pnpm --filter @m-charts/demo prepare:maps",
     "generate:data:benchmark": "pnpm generate:data -- --kind scatter-fast && pnpm generate:data -- --kind mixed-tables --secondary-out apps/demo/public/data/mixed-table-fixture.secondary.json && pnpm generate:data -- --kind parallel",
     "benchmark:scatter:custom": "tsx scripts/benchmark-scatter-performance-gate.ts --target custom",
     "benchmark:scatter:webgpu": "tsx scripts/benchmark-scatter-webgpu-performance-gate.ts",
