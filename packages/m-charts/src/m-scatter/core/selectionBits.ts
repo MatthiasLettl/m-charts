@@ -112,10 +112,10 @@ export class SelectedRows {
   }
 
   *find(ids: Rows, columns: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {
-    const known = getKnownBits(ids, columns);
-    if (known !== null) return known;
-    const { x: { length: rowCount } } = columns;
     const sourceIndex = this.isKept && hasOwnSource(columns) ? undefined : columns.sourceIndex;
+    const { x, x: { length: rowCount } } = columns;
+    const known = sourceIndex === undefined ? getKnownBits(ids, { x }) : null;
+    if (known !== null) return known;
     let { lookup } = this;
     if (lookup?.ids !== ids || lookup.sourceIndex !== sourceIndex || lookup.rowCount !== rowCount) {
       lookup = { ids, rowCount, sourceIndex, work: createSelectionBitsInSteps(listRows(ids), rowCount, sourceIndex) };

@@ -3,25 +3,28 @@ import assert from 'node:assert/strict';
 import { getSelectedRowMask, RowList } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import { createLineEngine } from '../../packages/m-charts/src/m-line/engine/createLineEngine.ts';
-import { countHeatmapAggregation } from '../../packages/m-charts/src/m-scatter/core/aggregation.ts';
+import { countBubbleAggregation, countHeatmapAggregation } from '../../packages/m-charts/src/m-scatter/core/aggregation.ts';
 import { createSelectionBits, SelectedRows } from '../../packages/m-charts/src/m-scatter/core/selectionBits.ts';
 import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
 import { createFastScatterPlot } from '../../packages/m-charts/src/m-scatter/engine/index.ts';
-import { forgetRowNumbers, hasOwnSource, hasRowNumbers, setRowNumbers } from '../../packages/m-charts/src/plot-engine/core/rowNumbers.ts';
+import { findOwnSource, findRowNumbers, forgetRowNumbers, hasOwnSource, hasRowNumbers, setRowNumbers } from '../../packages/m-charts/src/plot-engine/core/rowNumbers.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 import { findVisibleRows } from '../../packages/m-charts/src/xy-plot/core/selection.ts';
 
 // A source index that only has the numbers of the rows is as good as none.
 
 const countUp = (length: number) => Uint32Array.from({ length }, (_, row) => row);
+const rest = async () => undefined;
 for (const length of [0, 1, 3, 4, 5, 16_384, 16_385, 40_003]) {
   const numbers = countUp(length);
   assert.equal(hasRowNumbers(numbers), true);
+  assert.equal(await findRowNumbers(numbers, rest), true);
   for (const row of [0, 1, length >> 1, length - 1]) {
     if (row < 0 || row >= length) continue;
     const other = numbers.slice();
     other[row]! += 1;
     assert.equal(hasRowNumbers(other), false, `${length} rows, row ${row}`);
+    assert.equal(await findRowNumbers(other, rest), false);
   }
 }
 {
@@ -38,6 +41,21 @@ for (const length of [0, 1, 3, 4, 5, 16_384, 16_385, 40_003]) {
   assert.equal(hasOwnSource({ sourceIndex, x }), false);
   setRowNumbers(sourceIndex);
   assert.equal(hasOwnSource({ sourceIndex, x }), true);
+}
+// A look in steps answers all later questions, but not when the array gets other numbers meanwhile.
+for (const isChanged of [false, true]) {
+  const sourceIndex = countUp(40_000);
+  let pauses = 0;
+  const answer = await findOwnSource(sourceIndex, async () => {
+    pauses += 1;
+    if (!isChanged || pauses !== 2) return;
+    sourceIndex.reverse();
+    forgetRowNumbers(sourceIndex);
+  });
+  assert.equal(answer, !isChanged);
+  if (!isChanged) sourceIndex.reverse();
+  else sourceIndex.sort();
+  assert.equal(hasOwnSource({ sourceIndex, x: sourceIndex }), true, 'only the first case has a kept answer');
 }
 
 const rect = { bottom: 600, height: 600, left: 0, right: 800, top: 0, width: 800, x: 0, y: 0 };
@@ -128,6 +146,26 @@ for (const kind of ['points', 'heatmap', 'line', 'lines'] as const) {
       assert.deepEqual(bitset.subarray(0, expected.bitset.length), expected.bitset);
     }
   }
+}
+
+// Counts without a chart read the numbers of every call, also for rows that a chart has found.
+for (const count of [300, 40_003]) {
+  const values = Float64Array.from({ length: count }, (_, row) => row / count);
+  const columns = { ids: [], sourceIndex: countUp(count), x: values, y: { y: values } };
+  const selected = runNow(findVisibleRows(createRowMask(countUp(count).filter((row) => row < count / 10), count), columns));
+  const subplots = [{ plotHeightPx: 100, plotId: 'a', plotWidthPx: 100, yKey: 'y', yRange: unit }];
+  const request = { heatBinPx: 10, selectedSourceIndices: selected, subplots, xRange: unit };
+  const countSelected = () => [
+    runNow(countHeatmapAggregation(columns, { ...request, mode: 'heatmap' })),
+    runNow(countBubbleAggregation(columns, { ...request, mode: 'bubble' } as never, 1e6)),
+  ].map(({ subplots: counted }) => JSON.stringify(counted));
+  const before = countSelected();
+  assert.deepEqual(countSelected(), before);
+  columns.sourceIndex.reverse();
+  const after = countSelected();
+  const [, ...fresh] = [columns.sourceIndex = columns.sourceIndex.slice(), ...countSelected()];
+  assert.deepEqual(after, fresh, `${count} rows`);
+  assert.notDeepEqual(after, before);
 }
 
 console.log('Rows that are their own source stay a mask.');

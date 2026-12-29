@@ -64,7 +64,7 @@ import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
-import { isCounting } from '../../plot-engine/core/rowNumbers.js';
+import { findOwnSource, findRowNumbers } from '../../plot-engine/core/rowNumbers.js';
 import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
@@ -3670,8 +3670,8 @@ async function resolveIndexedXMode(values: ArrayLike<number>): Promise<0 | 1 | 2
     return 2;
   }
   if (!(values instanceof Uint32Array)) return 0;
-  if (await hasRowNumbers(values)) return 1;
   const pause = createPauses();
+  if (await findRowNumbers(values, pause)) return 1;
   for (let index = 0; index < values.length; index += 1) {
     const offset = index % 24;
     const start = offset >= 2 && offset < 5 ? 2 : offset >= 14 && offset < 16 ? 14 : offset;
@@ -3681,24 +3681,14 @@ async function resolveIndexedXMode(values: ArrayLike<number>): Promise<0 | 1 | 2
   return 2;
 }
 
-/** Whether every value is the number of its row. */
-async function hasRowNumbers(values: Uint32Array): Promise<boolean> {
-  const pause = createPauses();
-  for (let start = 0; start < values.length; start += BUILD_YIELD_INTERVAL) {
-    if (!isCounting(values, start, Math.min(values.length, start + BUILD_YIELD_INTERVAL))) return false;
-    await pause();
-  }
-  return true;
-}
-
 async function createSourceMapping(columns: FastScatterPointColumns): Promise<{
   identity: boolean;
   inverse?: Uint32Array;
 }> {
   const source = columns.sourceIndex;
   if (source === undefined) return { identity: true };
-  if (await hasRowNumbers(source)) return { identity: true };
   const pause = createPauses();
+  if (await findOwnSource(source, pause)) return { identity: true };
   let maxSourceIndex = 0;
   for (let index = 0; index < source.length; index += 1) {
     maxSourceIndex = Math.max(maxSourceIndex, source[index] ?? 0);

@@ -2,9 +2,10 @@ type SourceColumns = { readonly sourceIndex?: Uint32Array; readonly x: { readonl
 
 const ROWS_AT_ONCE = 1 << 14;
 const answers = new WeakMap<Uint32Array, boolean>();
+const searches = new WeakMap<Uint32Array, object>();
 
 /** Whether every value is the number of its row. Four rows at a time without a branch. A comparison for every row takes more than twice as long. */
-export function isCounting(values: Uint32Array, from: number, to: number): boolean {
+function isCounting(values: Uint32Array, from: number, to: number): boolean {
   let difference = 0;
   let row = from;
   for (; row + 4 <= to; row += 4) {
@@ -32,6 +33,24 @@ export function hasOwnSource({ sourceIndex, x }: SourceColumns): boolean {
   return answer;
 }
 
+/** The same as `hasRowNumbers` in steps. */
+export async function findRowNumbers(values: Uint32Array, pause: () => Promise<void> | undefined): Promise<boolean> {
+  for (let row = 0; row < values.length; row += ROWS_AT_ONCE) {
+    if (!isCounting(values, row, Math.min(values.length, row + ROWS_AT_ONCE))) return false;
+    await pause();
+  }
+  return true;
+}
+
+/** Looks at a source index in steps, so that nobody else has to, unless an application fills the array again meanwhile. */
+export async function findOwnSource(sourceIndex: Uint32Array, pause: () => Promise<void> | undefined): Promise<boolean> {
+  const search = {};
+  searches.set(sourceIndex, search);
+  const answer = await findRowNumbers(sourceIndex, pause);
+  if (searches.get(sourceIndex) === search) answers.set(sourceIndex, answer);
+  return answer;
+}
+
 /** For the columns of a stream, which only takes such numbers. */
 export function setRowNumbers(sourceIndex: Uint32Array): void {
   answers.set(sourceIndex, true);
@@ -40,4 +59,5 @@ export function setRowNumbers(sourceIndex: Uint32Array): void {
 /** An application can fill the same array again. */
 export function forgetRowNumbers(sourceIndex: Uint32Array): void {
   answers.delete(sourceIndex);
+  searches.delete(sourceIndex);
 }
