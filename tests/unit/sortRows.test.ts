@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { ROWS_PER_STEP } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import { sortRows, sortRowsInSteps } from '../../packages/m-charts/src/plot-engine/core/sortRows.js';
 
@@ -10,6 +11,8 @@ const columns: Record<string, (length: number) => ArrayLike<number>> = {
   close: (length) => Float64Array.from({ length }, (_, index) => index % 5 === 0 ? 1e300 : 1.7e12 + Math.floor(random() * 50) / 1024),
   constant: (length) => new Float32Array(length).fill(7),
   extreme: (length) => Float64Array.from({ length }, () => [0, -0, 5e-324, -1e-300, 1.7e308, -1.7e308][Math.floor(random() * 6)]!),
+  // An array of another window is no instance of `Float32Array`.
+  foreign: (length) => (runInNewContext('Float32Array') as Float32ArrayConstructor).from({ length }, () => random() - 0.5),
   floats: (length) => Float32Array.from({ length }, () => random() - 0.5),
   oneFar: (length) => Float64Array.from({ length }, (_, index) => index === 5 ? 1e200 : random()),
   // Whole numbers that are their own keys, in one pass or in two, and some that are too far apart for that.

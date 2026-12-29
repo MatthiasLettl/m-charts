@@ -90,7 +90,7 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
 }
 
 const isWholeColumn = (values: ArrayLike<number>): boolean =>
-  ArrayBuffer.isView(values) && !(values instanceof Float32Array || values instanceof Float64Array);
+  typeOf(values) >= 0 && !(values instanceof Float32Array || values instanceof Float64Array);
 
 interface ValueRange {
   isSorted: boolean;
