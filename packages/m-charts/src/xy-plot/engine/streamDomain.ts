@@ -60,9 +60,10 @@ export class StreamDomain {
       const { axes, end, start } = waiting[0]!;
       this.axes = axes ?? this.axes;
       if (given === undefined) {
-        const { x, xKey, y } = storage.getColumns(end > rowCount || axes === undefined ? this.count : start, Math.min(end, rowCount));
-        // The encoding of a batch describes the range of all its rows.
-        this.source = sourceRanges.extend({ axisByColumn: end > rowCount ? mapAxes(axes, () => undefined) : axes, x, xKey, y });
+        // The encoding of a batch describes the range of all its rows. A batch without one still has the categories of the last one.
+        const isDescribed = axes !== undefined && end <= rowCount;
+        const { x, xKey, y } = storage.getColumns(isDescribed ? start : this.count, Math.min(end, rowCount));
+        this.source = sourceRanges.extend({ axisByColumn: isDescribed ? axes : mapAxes(this.axes, () => undefined), x, xKey, y });
       }
       this.count = Math.min(end, rowCount);
       if (end <= rowCount) waiting.shift();

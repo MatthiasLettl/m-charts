@@ -197,6 +197,24 @@ for (const parts of [[small], [small.slice(0, 1), small.slice(1)], small.map((va
   }
 }
 
+// A batch without an encoding has the categories of the one before it.
+for (const kind of ['boolean', 'categorical']) {
+  const categories = [0, 1, 2].map((encoded) => ({ encoded, label: `${encoded}`, value: `${encoded}` }));
+  const domain = { max: 2, min: 0 };
+  const axes = (_: readonly number[], index: number) => index > 0 ? undefined : { x: { categories, domain, kind }, y: { domain, kind: 'numeric' } } as Axes;
+  const sameY: Partial<ClientDataViewState> = { transformations: [{ factor: 1, id: 'y', input: 'y', offset: 0, op: 'affine', output: 'y' }] };
+  for (const parts of [[[0, 1, 2, 0, 1, 2]], [[0, 1, 2], [0, 1, 2]], [[0, 1, 2], [0], [1, 2]]]) {
+    for (const state of [undefined, {}, sameY]) {
+      const plot = await openPlain(parts, { axes, chart: 'scatter', state });
+      await plot.streaming.done;
+      const { x, yByPlot: { a: y } } = readBounds(plot);
+      assertRange(x, { max: 2.5, min: -0.5 }, `${kind}, ${parts.length} batches, X`);
+      assertRange(y, pad(0, 2), `${kind}, ${parts.length} batches, Y`);
+      plot.dispose();
+    }
+  }
+}
+
 // Rows that wait for another chart do not count, also when a batch describes its range.
 for (const axes of [undefined, () => undefined]) {
   let admitted = 1;
