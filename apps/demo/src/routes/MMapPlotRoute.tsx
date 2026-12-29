@@ -1,5 +1,5 @@
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigationType, useSearchParams } from 'react-router-dom';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 import {
   countRowMask, createDefaultMapBindings, createDefaultMapOverlays, createMapClientDataView, createMapLibreBasemap, createMapPlot, createMapStreamingPlot,
@@ -180,6 +180,11 @@ function Flights({ beforeApproach, files, localView, onFile }: {
 }) {
   const t = useTexts(getMapTexts);
   const [searchParams, setSearchParams] = useSearchParams();
+  const navigation = useNavigationType();
+  useEffect(() => {
+    // Back and Forward restore a different entry's display from its URL.
+    if (navigation === 'POP') beforeApproach.current = {};
+  }, [beforeApproach, navigation]);
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
   const largeSizes = useLargeSizes(!isStreamed(searchParams) && renderer !== 'webgl2', { limit: MAX_LARGE_ROWS, rowBytes: Math.max(...LARGE_ROW_BYTES) });
@@ -471,7 +476,7 @@ function Flights({ beforeApproach, files, localView, onFile }: {
     const nextLook: MapLook = {
       ...look, ...(!isStream && beforeApproach.current), basemap: 'versatiles', projection: 'mercator', source: next, terrain: false,
     };
-    beforeApproach.current = {};
+    if (!isStream) beforeApproach.current = {};
     localView.current = null;
     writeView(null);
     writeLook(nextLook);

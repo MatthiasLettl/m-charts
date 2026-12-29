@@ -282,12 +282,28 @@ test('remembers the display before the approach when changing flight datasets', 
   await expect.poll(() => new URL(page.url()).searchParams.get('map')).toContain(',177,51');
   await dataset.getByRole('button', { name: 'Streaming' }).click();
   await expect(positions).toBeDisabled();
+  await source(page, 'Local');
   await expect(positions).toBeChecked();
   await dataset.getByRole('button', { name: 'One day of flights' }).click();
   await expect(positions).toBeEnabled();
-  await source(page, 'Local');
+  await source(page, 'Zurich');
   await expect(positions).not.toBeChecked();
   await expect(page.getByTestId('map-heights').getByRole('button', { name: 'Ground' })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('a later approach cannot change the display of an earlier history entry', async ({ page }) => {
+  await page.goto('/m-map?renderer=webgl2&source=zurich&webgpuData=stream-local');
+  const dataset = page.getByTestId('map-dataset');
+  const heights = page.getByTestId('map-heights');
+  await dataset.getByRole('button', { name: 'One day of flights' }).click();
+  await heights.getByRole('button', { name: 'Real' }).click();
+  await page.getByTestId('map-approach').click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('map')).toContain(',177,51');
+  await page.goBack();
+  await expect(dataset.getByRole('button', { name: 'Streaming' })).toHaveAttribute('aria-pressed', 'true');
+  await dataset.getByRole('button', { name: 'One day of flights' }).click();
+  await source(page, 'Local');
+  await expect(heights.getByRole('button', { name: 'Ground' })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('keeps archive errors visible, retries and limits the view to the region', async ({ page }) => {
