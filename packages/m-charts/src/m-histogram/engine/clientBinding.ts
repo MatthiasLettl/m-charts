@@ -54,6 +54,7 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
       const update = plot.update.bind(plot);
       streamedRows.set(clientView, (added, changes) => {
         columns = added;
+        filterMask = getClientViewFilterMask(clientView.view);
         evaluation = evaluate();
         spec = projectSpec();
         // Selected bars go on in new rows.

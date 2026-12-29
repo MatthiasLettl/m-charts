@@ -1173,7 +1173,7 @@ export function createHistogramEngine(
     const getSampleIds = once(() => input.kind === 'append' && isAvailable && !pendingSelectionBins.length
       ? materializeSampleIds(selectedRows.getFirst(DEFAULT_SELECTION_SAMPLE_SIZE), columns)
       : input.result.sampleIds);
-    const event: HistogramSelectionEvent = {
+    const event: HistogramSelectionEvent = addRowMask({
       binDescriptors: mergedBinDescriptors,
       durationMs: input.durationMs,
       filters: selectionFilters,
@@ -1193,7 +1193,7 @@ export function createHistogramEngine(
       subplotId: resolveSelectionSubplotId(mergedBinDescriptors),
       tool: input.result.tool,
       viewport: state.viewport,
-    };
+    }, () => runNow(selectedRows.findMask()));
     state = {
       ...state,
       lastSelection: event,
