@@ -76,6 +76,24 @@ for (const [name, styles] of Object.entries(rules)) {
   }
 }
 
+// As long as a filter hides all rows that a rule colors, bars have no stacks, as without the rule.
+{
+  const columns: HistogramColumns = { ids: { length: rowCount } as string[], parameters, valuesByParameter };
+  const binding = { view: createHistogramClientDataView({ columns }) };
+  const provider = new AutoHistogramAggregationProvider();
+  binding.view.addStyle({ channels: { color: { op: 'constant', value: '#ff0000' } }, id: 'red', when: { field: 'bytes', op: 'gte', value: 200 } });
+  const count = (limit?: number) => {
+    if (limit !== undefined) binding.view.replaceState({ ...binding.view.exportState(), filters: [{ id: 'some', predicate: { field: 'bytes', op: 'lt', value: limit } }] });
+    const { columns: projected } = evaluateHistogramClientView(binding, columns);
+    const found = summarize(provider.build(projected, { plotSpec: spec }));
+    assert.deepEqual(found, summarize(buildHistogramAggregation({ ...projected }, { plotSpec: spec })));
+    return [projected.color === undefined, new Set(found.flat().flatMap(({ stack }) => stack.map(({ color }) => color))).size];
+  };
+  assert.deepEqual([count(), count(200), count(201), count(100)], [[false, 2], [true, 0], [false, 2], [true, 0]]);
+  binding.view.addStyle({ channels: { opacity: { op: 'constant', value: 0.5 } }, id: 'opacity' });
+  assert.deepEqual([count(), count(201)], [[false, 1], [false, 2]]);
+}
+
 // Other colors for the same rows need no new count.
 {
   const columns: HistogramColumns = { ids: { length: rowCount } as string[], parameters, valuesByParameter };

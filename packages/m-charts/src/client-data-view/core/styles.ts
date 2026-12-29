@@ -1,5 +1,5 @@
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
-import { createRowPainter, KERNEL_ROWS, type KernelRamp, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, KERNEL_ROWS, type CellPaint, type KernelRamp, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
 import { createSharedArray } from '../../plot-engine/core/rowKernelThreads.js';
 import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
 import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache, type ValueStyles } from './fieldAccess.js';
@@ -115,7 +115,7 @@ function writePaints(
 }
 
 /** The rows that a paint changes. */
-export function getPaintedRows(paint: RowPaint): RowKernel {
+export function getPaintedRows(paint: CellPaint | RowPaint): RowKernel {
   const limits = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
   return paint.op === 'ramp' ? { args: [paint.rows, { ...limits, op: 'range', values: paint.values }], op: 'and' }
     : paint.op === 'formula' ? { args: [paint.rows, { ...limits, number: paint.number, op: 'between' }], op: 'and' } : paint.rows;

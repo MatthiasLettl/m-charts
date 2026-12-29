@@ -1,10 +1,11 @@
 import { isSamePlace } from '../../client-data-view/core/renewedValues.js';
+import { getPaintedRows } from '../../client-data-view/core/styles.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 import { findStart, roundUp } from '../../plot-engine/core/numberSteps.js';
 import { getOnlyColumn, paintAll, replaceColumns } from '../../plot-engine/core/paintedColumns.js';
 import type { CellPaint, KernelNumbers, RowPaint, RowPainting } from '../../plot-engine/core/rowKernels.js';
-import { createRowPainter, encodeRows, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, createRowRunner, encodeRows, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 
 /**
  * The colors of a chart. Rules only have a few of them: one for a rule, for a
@@ -275,6 +276,17 @@ export function hasOtherColor(painting: RowPainting, rowCount: number, color: nu
     const colors = block.subarray(0, Math.min(block.length, rowCount - start));
     painter.paint(start, start + colors.length, colors, 0);
     if (colors.some((found) => found !== color)) return true;
+  }
+  return false;
+}
+
+/** Whether a rule changes one of the rows of `mask`, from the row `from` on. True where no kernel can tell. */
+export function paintsAnyRow({ fade, paints }: RowPainting, mask: Uint32Array, rowCount: number, from = 0): boolean {
+  const painted = { args: [...paints, ...fade?.paints ?? []].map(getPaintedRows), op: 'or' } as const;
+  const runner = createRowRunner({ args: [{ mask, op: 'mask' }, painted], op: 'and' });
+  if (runner === null) return true;
+  for (let start = from - from % 32; start < rowCount; start += ROWS_PER_ENCODING) {
+    if (runner.run(start, Math.min(rowCount, start + ROWS_PER_ENCODING)).markedCount > 0) return true;
   }
   return false;
 }
