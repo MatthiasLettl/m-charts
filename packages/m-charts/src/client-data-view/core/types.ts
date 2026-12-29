@@ -225,7 +225,10 @@ export interface ClientDataView {
   addStyle(style: ClientStyleRule): void;
   /** Adds a calculated field at the end of the list. Later steps can read it. */
   addTransformation(transformation: ClientDataTransformation): void;
-  /** Runs the current filters, calculations and styles and returns the result. */
+  /**
+   * Runs the current filters, calculations and styles and returns the result. On a cross-origin isolated page, results with a million
+   * rows and more can be in shared memory.
+   */
   evaluate(): ClientDataViewEvaluation;
   /** Reject a mutation before it becomes visible to any subscriber. */
   validateWith(validator: (evaluation: ClientDataViewEvaluation, state: ClientDataViewState) => void): ClientDataViewUnsubscribe;

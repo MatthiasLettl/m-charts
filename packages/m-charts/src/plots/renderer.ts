@@ -93,10 +93,13 @@ async function findWebgpuObstacle(gpu: GPU): Promise<Error | undefined> {
 /** With fewer rows, one core has read a column before the other ones are awake. */
 const MIN_ROWS_TO_WAIT = 2 ** 23;
 
+/** Without the ones of getters, which would fill columns that nobody needs yet. */
+const getOwnValues = (source: object): unknown[] => Object.values(Object.getOwnPropertyDescriptors(source)).map(({ value }): unknown => value);
+
 /** All cores help with the first look at the columns, if they are in shared memory. */
 async function prepareColumns(source: object | undefined, minRowsToWait: number): Promise<void> {
-  const columns = Object.values(source ?? {}).flatMap((value: unknown) =>
-    ArrayBuffer.isView(value) ? [value] : typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.values(value) as unknown[] : [])
+  const columns = getOwnValues(source ?? {}).flatMap((value) =>
+    ArrayBuffer.isView(value) ? [value] : typeof value === 'object' && value !== null && !Array.isArray(value) ? getOwnValues(value) : [])
     .filter((value) => ArrayBuffer.isView(value)) as Uint8Array[];
   const isPrepared = prepareRowKernels(columns);
   if (columns.some(({ length }) => length >= minRowsToWait)) await isPrepared;

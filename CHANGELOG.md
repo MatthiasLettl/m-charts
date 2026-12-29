@@ -139,8 +139,9 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - `onStreamProgress` can report several batches before a picture shows them. A histogram shows an estimate until many new rows are
   counted, and a map a sample while many rows rush in. New points, paths and directions of a map lie on top until the stream
   pauses for a few seconds.
-- On cross-origin isolated pages, columns of 32 MB and more that `getColumns()` of a stream returns are in shared memory. Copy
-  them with `slice()` before you put them into a `Blob`.
+- On cross-origin isolated pages, columns of 32 MB and more that `getColumns()` of a stream returns are in shared memory, and so
+  can be the results of `evaluate()` of a view from 1,048,576 rows on. Copy them with `slice()` before you put them into a `Blob` or
+  transfer them to a worker.
 - From 32,768 rows on, `renderColumns` of a view has values of formulas for hidden rows as well.
 - `getAggregationDiagnostics` of parallel coordinates says `rust-wasm` from the start and for any number of rows.
 

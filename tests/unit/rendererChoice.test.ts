@@ -89,6 +89,15 @@ assert.deepEqual(readWebgpuGpuInfo(flagged as unknown as GPUAdapter), { software
   assert.equal(reads, 0);
 }
 
+// The first look at the columns fills none that nobody has read yet.
+{
+  let fills = 0;
+  const fill = () => { fills += 1; return new Float32Array(4); };
+  const buffers = { get color() { return fill(); }, valuesByAxis: { a: new Float32Array(4), get b() { return fill(); } } };
+  await mountPlot({ renderer: 'webgl2' }, buffers, createPlot, createPlot);
+  assert.equal(fills, 0);
+}
+
 for (const [name, descriptor] of globals) {
   if (descriptor) Object.defineProperty(globalThis, name, descriptor);
   else Reflect.deleteProperty(globalThis, name);

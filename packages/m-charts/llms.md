@@ -2,7 +2,7 @@
 
 # m-charts: the complete documentation
 
-m-charts 1.5.0, last changed 2026-12-28
+m-charts 1.5.0, last changed 2026-12-29
 
 All pages of the documentation in one file, for agents and for reading offline. Import everything from
 `@matthiaslettl/m-charts`. The examples with HTML are complete. Shorter blocks leave out imports and
@@ -5872,7 +5872,7 @@ A field in `fields`:
 | `addFilter` | `(filter: ClientDataFilter) => void` | Adds a filter at the end of the list. Throws when the id is taken. |
 | `addStyle` | `(style: ClientStyleRule) => void` | Adds a style rule at the end of the list. Later rules win. |
 | `addTransformation` | `(transformation: ClientDataTransformation) => void` | Adds a calculated field at the end of the list. Later steps can read it. |
-| `evaluate` | `() => ClientDataViewEvaluation` | Runs the current filters, calculations and styles and returns the result. |
+| `evaluate` | `() => ClientDataViewEvaluation` | Runs the current filters, calculations and styles and returns the result. On a cross-origin isolated page, results with a million rows and more can be in shared memory. |
 | `validateWith` | `(validator: (evaluation: ClientDataViewEvaluation, state: ClientDataViewState) => void) => ClientDataViewUnsubscribe` | Reject a mutation before it becomes visible to any subscriber. |
 | `exportState` | `() => ClientDataViewState` | A detached copy of the state that can be stored as JSON. |
 | `getFilters` | `() => ClientDataFilter[]` | The current filters, in order, as a frozen snapshot. |
