@@ -1,5 +1,7 @@
 import { getValueRows, setValueRowsFrom } from '../../client-data-view/core/formulaColumn.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
+import { createYRanges, extraYRange, getYRange, hasYRanges, namedYAxes, seriesRows, type XyAxesSubplot, type XyYAxis } from '../core/yAxes.js';
 import type { XyEncodedAxis } from '../core/encodedAxis.js';
 import { createPaddedXyDomainRange, encodedRange, hasNumber, observedRange, type XyDataDomain } from '../core/transforms.js';
 import type { XyPlotSpec, XyRange, XyTypedNumericArray } from '../core/types.js';
@@ -8,7 +10,8 @@ import type { XyStreamChart, XyStreamColumns } from './streaming.js';
 import type { XyStreamView } from './streamView.js';
 
 type StreamAxes = NonNullable<XyStreamColumns['axisByColumn']>;
-type StreamPositions = Pick<XyStreamColumns, 'axisByColumn' | 'x' | 'xKey' | 'y'>;
+type StreamPositions = Pick<XyStreamColumns, 'axisByColumn' | 'series' | 'x' | 'xKey' | 'y'>;
+type RangeKey = string | XyYAxis | null;
 
 interface StreamDomainOptions {
   readonly chart: XyStreamChart;
@@ -25,7 +28,7 @@ export class StreamDomain {
   private axes?: StreamAxes;
   /** Rows of the source whose range is known. */
   private count = 0;
-  private readonly given?: XyDataDomain;
+  private readonly hasFullDomain: boolean;
   private source: XyDataDomain;
   private readonly sourceRanges: StreamRanges;
   private shownRanges: StreamRanges;
@@ -36,7 +39,7 @@ export class StreamDomain {
   /** The storage has the first batch. */
   constructor(private readonly options: StreamDomainOptions) {
     const { given, storage } = options;
-    this.given = given;
+    this.hasFullDomain = given !== undefined && hasYRanges(given, options.spec.plots);
     this.shownRanges = this.sourceRanges = this.createRanges();
     this.add(storage.count, storage.axisByColumn);
     this.shown = this.source = given ?? { x: { max: 1, min: 0 }, yByPlot: {} };
@@ -55,15 +58,15 @@ export class StreamDomain {
 
   /** The chart gets the first `rowCount` rows. */
   admit(rowCount: number): void {
-    const { given, options: { storage }, sourceRanges, waiting } = this;
+    const { options: { storage }, sourceRanges, waiting } = this;
     while (this.count < rowCount) {
       const { axes, end, start } = waiting[0]!;
       this.axes = axes ?? this.axes;
-      if (given === undefined) {
+      if (!this.hasFullDomain) {
         // The encoding of a batch describes the range of all its rows. A batch without one still has the categories of the last one.
         const isDescribed = axes !== undefined && end <= rowCount;
-        const { x, xKey, y } = storage.getColumns(isDescribed ? start : this.count, Math.min(end, rowCount));
-        this.source = sourceRanges.extend({ axisByColumn: isDescribed ? axes : mapAxes(this.axes, () => undefined), x, xKey, y });
+        const { series, x, xKey, y } = storage.getColumns(isDescribed ? start : this.count, Math.min(end, rowCount));
+        this.source = sourceRanges.extend({ axisByColumn: isDescribed ? axes : mapAxes(this.axes, () => undefined), series, x, xKey, y });
       }
       this.count = Math.min(end, rowCount);
       if (end <= rowCount) waiting.shift();
@@ -74,7 +77,7 @@ export class StreamDomain {
 
   /** The chart shows these positions of a client view. With `keepsPositions`, the rows so far stay where they are. */
   showView({ evaluation: { interactionColumns: columns, transformedX, transformedYKeys }, hasOwnPositions }: XyStreamView, keepsPositions: boolean): void {
-    if (this.given !== undefined) return;
+    if (this.hasFullDomain) return;
     const { sourceRanges } = this;
     if (!hasOwnPositions) {
       this.shownRanges = sourceRanges;
@@ -93,17 +96,19 @@ export class StreamDomain {
   }
 
   /** `current`, and what the chart shows. */
-  expandRange(id: string | null, current: XyRange, fitted: XyRange): XyRange {
+  expandRange(id: RangeKey, current: XyRange, fitted: XyRange): XyRange {
     return this.shownRanges.expandRange(id, current, fitted);
   }
 
   private createRanges(): StreamRanges {
-    return new StreamRanges(this.options.spec, this.options.chart);
+    return new StreamRanges(this.options);
   }
 
   private describeAxes(axes: StreamAxes): StreamAxes {
     const { options: { chart: { getYKeys }, spec, storage: { xKey } }, source } = this;
     const ranges = new Map(spec.plots.flatMap((plot) => {
+      const scales = namedYAxes(plot);
+      if (scales) return scales.flatMap((axis) => axis.yKeys.map((key) => [key, getYRange(source, plot.id, axis.id)!] as const));
       const range = source.yByPlot[plot.id];
       return range === undefined ? [] : getYKeys(plot).map((key) => [key, range] as const);
     }));
@@ -121,7 +126,7 @@ export function skipRows(columns: StreamPositions, start: number, axisByColumn =
   const { x, xKey, y } = columns;
   // A row mask starts at a multiple of 32. The range has the rows before `start` already.
   const from = start - start % 32;
-  const rest = { axisByColumn, x: x.subarray(from), xKey, y: Object.fromEntries(Object.entries(y).map(([key, values]) => [key, values.subarray(from)])) };
+  const rest = { axisByColumn, series: columns.series?.subarray(from), x: x.subarray(from), xKey, y: Object.fromEntries(Object.entries(y).map(([key, values]) => [key, values.subarray(from)])) };
   setValueRowsFrom(from, columns, rest, [[x, rest.x], ...Object.entries(y).map(([key, values]) => [values, rest.y[key]!] as const)]);
   return rest;
 }
@@ -133,26 +138,31 @@ export function skipRows(columns: StreamPositions, start: number, axisByColumn =
 class StreamRanges {
   /** The numbers of each column with an encoding. */
   readonly byColumn = new Map<string, XyRange>();
-  private readonly byPlot = new Map<string | null, XyRange>();
+  private readonly byPlot = new Map<RangeKey, XyRange>();
 
-  constructor(private readonly spec: XyPlotSpec, private readonly chart: XyStreamChart) {}
+  constructor(private readonly options: StreamDomainOptions) {}
 
   /** The range of the rows so far and the ones of `columns`. */
   extend(columns: StreamPositions): XyDataDomain {
-    const { chart: { getYKeys, needsX = false }, spec } = this;
+    const { chart: { getYKeys, needsX = false }, given, spec } = this.options;
     const { x, xKey, y } = columns;
     return {
-      x: this.extendPlot(null, columns, [[x, xKey, getValueRows(columns, [x])]]),
-      yByPlot: Object.fromEntries(spec.plots.map((plot) => [
-        plot.id,
-        this.extendPlot(
-          plot.id, columns, getYKeys(plot).map((yKey) => [y[yKey]!, yKey, getValueRows(columns, needsX ? [x, y[yKey]] : [y[yKey]])] as const), needsX ? x : undefined,
-        ),
-      ])),
+      x: given?.x ?? this.extendPlot(null, columns, [[x, xKey, getValueRows(columns, [x])]]),
+      ...createYRanges(spec.plots, (plot: XyAxesSubplot, axis) => {
+        // Grow only scales missing from an older, otherwise fixed domain.
+        const fixed = given && (axis && axis.id !== plot.primaryYAxisId ? extraYRange(given, plot.id, axis.id) : given.yByPlot[plot.id]);
+        if (fixed) return fixed;
+        const values = (axis?.yKeys ?? getYKeys(plot)).map((key) => {
+          const rows = getValueRows(columns, needsX ? [x, y[key]] : [y[key]]);
+          const rule = axis?.seriesByYKey?.[key];
+          return [y[key]!, key, rule ? runNow(seriesRows(columns, rule, rows)) : rows] as const;
+        });
+        return this.extendPlot(axis ?? plot.id, columns, values, needsX ? x : undefined);
+      }),
     };
   }
 
-  expandRange(id: string | null, current: XyRange, fitted: XyRange): XyRange {
+  expandRange(id: RangeKey, current: XyRange, fitted: XyRange): XyRange {
     const extent = this.byPlot.get(id);
     if (!extent) return current;
     // Don't expand a supplied viewport to include provisional singleton padding.
@@ -161,7 +171,7 @@ class StreamRanges {
 
   /** `rows` are the ones that a formula has a value for. */
   private extendPlot(
-    id: string | null, { axisByColumn }: StreamPositions, columns: readonly (readonly [XyTypedNumericArray, key: string | undefined, rows: RowMask | null])[], x?: XyTypedNumericArray,
+    id: RangeKey, { axisByColumn }: StreamPositions, columns: readonly (readonly [XyTypedNumericArray, key: string | undefined, rows: RowMask | null])[], x?: XyTypedNumericArray,
   ): XyRange {
     const getAxis = (key: string | undefined) => key === undefined ? undefined : axisByColumn?.[key];
     // The encoded range also counts rows without a finite X.

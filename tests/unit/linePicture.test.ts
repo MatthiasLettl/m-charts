@@ -390,6 +390,33 @@ for (const isFollowing of [false, true]) {
   }
 }
 
+// Panning only the second scale or replacing the selection must invalidate the right pictures.
+{
+  const first = createColumns(80, 100, (row) => 4 + 2 * Math.sin(row / 240 + row % 80 / 64));
+  const columns = { ...first, y: { ...first.y, b: Float64Array.from(first.y.a!, (value) => 200 - 10 * value) } };
+  const options = {
+    columns, navigatorCssPx: 0,
+    spec: resolveLineSpec({ plots: [{
+      id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }],
+      lines: [{ yKey: 'a' }, { yKey: 'b', yAxisId: 'b' }],
+    }], xLabel: 'X' }),
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(100, 100) } } },
+  };
+  const scene = new LineScene(options);
+  scene.resize(widthPx, heightPx, widthPx);
+  for (const [step, min] of [100, 125, 125, 100].entries()) {
+    const viewport = { ...options.viewport, yByAxis: { p: { b: range(min, 100) } } };
+    const selectedSourceIndices = Uint32Array.from({ length: step === 0 ? 0 : 160 }, (_, i) => step * 1600 + i);
+    scene.update({ selectedSourceIndices, viewport });
+    const reference = Object.assign(new LineScene({ ...options, selectedSourceIndices, viewport }), { countPoints: () => 0 }) as LineScene;
+    reference.resize(widthPx, heightPx, widthPx);
+    scene.getFrame();
+    assertSamePixels(scene, reference, `two axes, step ${step}`, { maxDifference: 1 });
+    reference.dispose();
+  }
+  scene.dispose();
+}
+
 // Whatever changes, a scene shows the same as a new one with these options.
 {
   const { series, x, y: { a } } = createColumns(250, 100, noise);

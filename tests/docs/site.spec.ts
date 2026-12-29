@@ -53,7 +53,7 @@ test('the box appears while dragging, and a line can be moved', async ({ page })
   await expect(page.locator('.rectangle-zoom')).not.toBeAttached();
 });
 
-for (const name of ['first-chart', 'scatter', 'lines', 'histogram', 'filter', 'live', 'linked']) {
+for (const name of ['first-chart', 'scatter', 'lines', 'line-axes', 'histogram', 'filter', 'live', 'linked']) {
   test(`example ${name} shows the data through the box while dragging`, async ({ page }) => {
     await page.goto(`${BASE}/examples/${name}/`);
     await expect(page.locator('body')).toHaveAttribute('data-ready', '');
@@ -65,6 +65,20 @@ for (const name of ['first-chart', 'scatter', 'lines', 'histogram', 'filter', 'l
     await page.mouse.up();
   });
 }
+
+test('the wind example counts hits on each Y axis and distinct rows across them', async ({ page }) => {
+  await page.goto(`${BASE}/examples/line-axes/`);
+  await expect(page.locator('body')).toHaveAttribute('data-ready', '');
+  const { x, y, width, height } = (await page.locator('.line-plot-overlay-plot-frame').boundingBox())!;
+  // Hours 9 to 19. At 14 and 15 only the wind reading is inside the box.
+  await page.mouse.move(x + width * 0.37, y + height * 0.03);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(x + width * 0.8, y + height * 0.65, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  await expect(page.locator('#count')).toHaveText('11 rows · 9 power · 11 wind');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#count')).toHaveText('0 rows · 0 power · 0 wind');
+});
 
 test('selecting in one chart filters the others', async ({ page }) => {
   await page.goto(`${BASE}/examples/linked/`);

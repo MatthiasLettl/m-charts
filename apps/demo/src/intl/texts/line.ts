@@ -19,8 +19,8 @@ export const getLineTexts = createTexts({
   'Three single readings of the gearbox jump above 110 °C. They stay visible among all rows. Drag across one until you see the row.':
     'Drei einzelne Messwerte des Getriebes springen über 110 °C. Sie bleiben zwischen allen Zeilen sichtbar. Zieh über einen davon, bis du die Zeile siehst.',
   'Zoom together': 'Zusammen zoomen',
-  'All three charts share the time axis. Zoom in one, and the others follow.':
-    'Alle drei Diagramme teilen sich die Zeitachse. Zoome in einem, und die anderen folgen.',
+  'The charts share the time axis. Zoom in one, and the others follow.':
+    'Die Diagramme teilen sich die Zeitachse. Zoome in einem, und die anderen folgen.',
   'Hold Shift and move the mouse to read all lines at one moment.':
     'Halte Umschalt und bewege die Maus, um alle Linien zu einem Zeitpunkt abzulesen.',
   'Gaps and standstill': 'Lücken und Stillstand',
@@ -48,6 +48,9 @@ export const getLineTexts = createTexts({
   'Made-up measurements of a wind turbine over one month.': 'Erfundene Messwerte eines Windrads über einen Monat.',
   'Areas': 'Flächen',
   'Connect lines across gaps': 'Linien über Lücken hinweg verbinden',
+  'Wind and power': 'Wind und Leistung',
+  'Two charts': 'Zwei Diagramme',
+  'Two Y axes': 'Zwei Y-Achsen',
 
   'Wind (m/s)': 'Wind (m/s)',
   'Power (kW)': 'Leistung (kW)',

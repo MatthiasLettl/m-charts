@@ -9,6 +9,7 @@ import type {
   XyViewport,
 } from './types.js';
 import type { XyEncodedAxis } from './encodedAxis.js';
+import { namedYAxes } from './yAxes.js';
 
 // Upload local coordinates before rounding to f32. Without this subtraction,
 // adjacent epoch timestamps can collapse to the same GPU position. Keep the
@@ -44,6 +45,7 @@ export function plotOrigin(viewport: XyViewport, plotId: string) {
 export interface XyDataDomain {
   x: XyRange;
   yByPlot: Readonly<Record<string, XyRange>>;
+  yByAxis?: XyViewport['yByAxis'];
 }
 
 export interface XyPlotRect {
@@ -61,6 +63,8 @@ export interface XyLayout {
   plotRects: XyPlotRect[];
   widthCssPx: number;
   xAxisReservedCssPx: number;
+  /** Space per named Y axis on either side, shared by aligned subplots. */
+  yAxisWidthCssPx?: number;
 }
 
 export interface XyLayoutOptions {
@@ -131,6 +135,9 @@ export function normalizeXyViewport(
 ): XyViewport {
   return {
     x: normalizeRange(viewport.x, fallback.x),
+    ...(fallback.yByAxis && { yByAxis: Object.fromEntries(Object.entries(fallback.yByAxis).map(([plotId, axes]) => [
+      plotId, Object.fromEntries(Object.entries(axes).map(([id, range]) => [id, normalizeRange(viewport.yByAxis?.[plotId]?.[id], range)])),
+    ])) }),
     yByPlot: Object.fromEntries(
       Object.entries(fallback.yByPlot).map(([plotId, fallbackRange]) => [
         plotId,
@@ -187,8 +194,19 @@ export function createXyLayout(
 ): XyLayout {
   const focusedPlotId = normalizeFocusedPlotId(spec, options.focusedPlotId);
   const gap = options.gapCssPx ?? DEFAULT_GAP_CSS_PX;
-  const leftAxis = options.leftAxisCssPx ?? DEFAULT_LEFT_AXIS_CSS_PX;
-  const rightPadding = options.rightPaddingCssPx ?? DEFAULT_RIGHT_PADDING_CSS_PX;
+  // Every row keeps the same X positions, even if only one of them has a right axis.
+  const axes = spec.plots.map(namedYAxes);
+  const named = axes.some((row) => row !== undefined);
+  const count = (side: 'left' | 'right') => Math.max(0, ...axes.map((row) =>
+    row?.filter((axis) => axis.side === side).length ?? (side === 'left' ? 1 : 0)));
+  const left = named ? count('left') : 1;
+  const right = named ? count('right') : 0;
+  // On a phone two axes together need about a third of the width. Leave at least half for the data.
+  const share = Math.min(0.18, 0.48 / Math.max(1, left + right));
+  const slot = Math.min(DEFAULT_LEFT_AXIS_CSS_PX, Math.floor(options.widthCssPx * share));
+  const margin = (n: number) => n === 0 ? DEFAULT_RIGHT_PADDING_CSS_PX : n * slot;
+  const leftAxis = options.leftAxisCssPx ?? (named ? margin(left) : DEFAULT_LEFT_AXIS_CSS_PX);
+  const rightPadding = options.rightPaddingCssPx ?? margin(right);
   const topPadding = options.topPaddingCssPx ?? DEFAULT_TOP_PADDING_CSS_PX;
   const xAxis = options.xAxisCssPx ?? DEFAULT_X_AXIS_CSS_PX;
   const navigatorReserved =
@@ -239,7 +257,7 @@ export function createXyLayout(
     1,
     Math.min(DEFAULT_NAVIGATOR_HEIGHT_CSS_PX, navigatorReserved - DEFAULT_NAVIGATOR_GAP_CSS_PX),
   );
-  const navigatorX = Math.min(DEFAULT_NAVIGATOR_HORIZONTAL_PADDING_CSS_PX, options.widthCssPx - 1);
+  const navigatorX = Math.min(named ? leftAxis : DEFAULT_NAVIGATOR_HORIZONTAL_PADDING_CSS_PX, options.widthCssPx - 1);
   const navigatorY =
     lastPlotRect === undefined
       ? topPadding
@@ -261,6 +279,7 @@ export function createXyLayout(
         };
 
   return {
+    ...(named && { yAxisWidthCssPx: slot }),
     chartRect: {
       heightCssPx: Math.max(1, options.heightCssPx - topPadding - navigatorReserved),
       id: 'scatter-fast-chart',

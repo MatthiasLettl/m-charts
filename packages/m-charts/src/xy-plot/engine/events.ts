@@ -6,6 +6,8 @@ import type {
   XySelectionEvent, XyViewport, XyViewportChangePhase, XyViewportChangeReason,
 } from '../core/index.js';
 import type { XyOverlayDescriptor } from './overlays.js';
+import type { XyAxesSubplot } from '../core/yAxes.js';
+import type { XyAxisShape } from '../core/axisSelection.js';
 import type {
   XyReferenceLineChangeEvent, XyReferenceLineCreateRequestEvent, XyReferenceLineHoverEvent,
 } from './referenceLines.js';
@@ -36,7 +38,7 @@ export interface XyLayoutSnapshot extends XyLayout {
   /** Encoded axis metadata from the plotted columns, keyed by column. */
   readonly axisByColumn?: Readonly<Record<string, XyEncodedAxis>>;
   readonly focusedPlotId: string | null;
-  readonly spec: XyPlotSpec;
+  readonly spec: Omit<XyPlotSpec, 'plots'> & { readonly plots: readonly XyAxesSubplot[] };
   /** Last committed or previewed viewport. */
   readonly viewport: XyViewport;
   readonly xKey?: string;
@@ -83,11 +85,15 @@ export interface XyBrushTarget {
   parameterKey: string;
   plotId: string;
   yKey: string;
+  /** Primary Y scale of the brush coordinates. */
+  yAxisId?: string;
   /** Every column of a subplot with several lines. */
   yKeys?: readonly string[];
 }
 
 export interface XyBrushRange {
+  /** One projection of the brush per named Y axis, in its own coordinates. */
+  yAxes?: readonly XyAxisShape[];
   parameter?: BrushNumericRange;
   /** Lasso outline in data coordinates. */
   points?: readonly { readonly x: number; readonly y: number }[];

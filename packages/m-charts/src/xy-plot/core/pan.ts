@@ -1,4 +1,5 @@
 import { pixelToAxis, type XyPlotRect } from './transforms.js';
+import { moveYRanges } from './yAxes.js';
 import type {
   XyAxisMode,
   XyRange,
@@ -94,13 +95,10 @@ export function panXyViewportFromDrag(
       x: panX
         ? shiftRange(input.startViewport.x, deltaX)
         : input.startViewport.x,
-      yByPlot:
-        panY && yRange !== undefined
-          ? {
-              ...input.startViewport.yByPlot,
-              [plotRect.id]: shiftRange(yRange, deltaY),
-            }
-          : input.startViewport.yByPlot,
+      ...moveYRanges(input.startViewport, plotRect.id, panY ? (range) =>
+        shiftRange(range, range === yRange ? deltaY : calculatePanDelta(
+          range, input.startPointerCssY, input.currentPointerCssY, plotRect.yCssPx + plotRect.heightCssPx, plotRect.yCssPx,
+        )) : undefined),
     },
   };
 }
@@ -127,13 +125,7 @@ export function panXyViewportByStep(
 
   return {
     x: nextX,
-    yByPlot:
-      input.axisMode === 'y' || input.axisMode === 'xy'
-        ? {
-            ...input.viewport.yByPlot,
-            [input.plotId]: shiftRangeByFraction(plotYRange!, input.fraction),
-          }
-        : input.viewport.yByPlot,
+    ...moveYRanges(input.viewport, input.plotId, input.axisMode === 'x' ? undefined : (range) => shiftRangeByFraction(range, input.fraction)),
   };
 }
 
@@ -147,8 +139,8 @@ export function panXyViewportByFrame(
   }
 
   return {
+    ...input.viewport,
     x: shiftRangeByFraction(input.viewport.x, fraction),
-    yByPlot: input.viewport.yByPlot,
   };
 }
 

@@ -1,4 +1,6 @@
 import { runInSlices, runNow } from '../../plot-engine/core/rowWork.js';
+import { AxisHits, axisHits, projectYShapes, type XyAxisShape } from '../core/axisSelection.js';
+import { getSeries, getYRange, matchesSeries, namedYAxes, type XyAxesSubplot } from '../core/yAxes.js';
 import { findXyDomainX } from '../core/transforms.js';
 import { boundColumns, resetColumnIndexes } from '../core/columnCache.js';
 import { findRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
@@ -30,7 +32,6 @@ import {
   type XySelectionFilter,
   type XySelectionKind,
   type XySelectionDimension,
-  type XySelectionPoint,
   type XyViewport,
   type XyViewportChangeReason,
   type XyViewportChangePhase,
@@ -52,10 +53,10 @@ import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js'
 import {
   defineRows, extendWithRows, getRows, getRowsCount, hasSameRows, RowList, type Rows,
 } from '../../client-data-view/core/rowList.js';
-import { rowMaskLength, uniteInto, type RowMask } from '../../client-data-view/core/rowMask.js';
-import { gpuSelections, selectRows, type SelectionShape, type SelectRowsOnGpu } from '../core/asyncSelection.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { gpuSelections, selectRows, type SelectRowsOnGpu } from '../core/asyncSelection.js';
 import {
-  createRowSearch, ensureSortedUniqueSelectionSourceIndices, findVisibleRows, limitToValues, materializeXySelectedIdSample, mergeRows,
+  createRowSearch, getXySelectionPointBounds, materializeXySelectedIdSample, mergeRows,
 } from '../core/selection.js';
 import type {
   XyBinding,
@@ -141,6 +142,7 @@ export function createXyEngine<
   let disposed = false;
   const initialReferenceLines = normalizeReferenceLines(chart.name, options.referenceLines ?? []);
   let optionsState: Options = { ...options, referenceLines: initialReferenceLines };
+  if (chart.completeViewport) optionsState.viewport = chart.completeViewport(optionsState);
   let renderer: Renderer | null = null;
   let renderState: XyRenderState = 'idle';
   let renderStateMessage: string | undefined;
@@ -159,6 +161,7 @@ export function createXyEngine<
   // Changes with every selection, so a slower asynchronous one can tell it is outdated.
   let selectionVersion = 0;
   let activeSelectionFilters: readonly XySelectionFilter[] = [];
+  const activeRowsByAxis = new Map<string, Rows>();
   let pointMarkerSourceIndices: readonly number[] = [];
   let referenceLines = initialReferenceLines;
   let activeReferenceLineHover: XyReferenceLineHoverEvent | null = null;
@@ -452,6 +455,7 @@ export function createXyEngine<
       }
       selectionVersion += 1;
       activeSelectionFilters = [];
+      activeRowsByAxis.clear();
       ownSelections.delete(instance);
       const emptySourceIndices = new Uint32Array(0);
       if (getRowsCount(getRows(optionsState, 'selectedSourceIndices')) === 0 && !linkedSelections.has(instance)) {
@@ -555,7 +559,11 @@ export function createXyEngine<
     getPlotYKey(plotId) {
       return optionsState.spec.plots.find((plot) => plot.id === plotId)?.yKey ?? null;
     },
-    getPlotYKeys: (plotId) => getSelectionKeys(plotId),
+    getPlotYKeys(plotId, yAxisId) {
+      if (yAxisId === undefined) return getSelectionKeys(plotId);
+      const plot = optionsState.spec.plots.find((plot) => plot.id === plotId);
+      return (plot && namedYAxes(plot)?.find(({ id }) => id === yAxisId)?.yKeys) ?? [];
+    },
     getNavigatorRect() {
       return getCurrentLayout().navigatorRect;
     },
@@ -601,6 +609,18 @@ export function createXyEngine<
     emitBrushEvent(event: XyBrushEvent) {
       if (disposed) {
         return;
+      }
+      const plot: XyAxesSubplot | undefined = optionsState.spec.plots.find(({ id }) => id === event.target.plotId);
+      if (plot?.yAxes) {
+        const { range, target } = event;
+        const own = range?.x && range.y && projectYShapes(plot, optionsState.viewport, { x: range.x, y: range.y, points: range.points });
+        event = {
+          ...event, target: {
+            ...target, yAxisId: plot.primaryYAxisId, yKey: plot.yKey,
+            parameterKey: target.axisMode === 'x' ? target.parameterKey : plot.yKey,
+          },
+          ...(own && { range: { ...range, yAxes: own } }),
+        };
       }
       emitter.emit(brushEventNameForPhase(event.phase), event as never);
     },
@@ -783,7 +803,9 @@ export function createXyEngine<
       if (disposed) {
         return;
       }
-      optionsState = extendWithRows(optionsState, { viewport });
+      const next = extendWithRows(optionsState, { viewport });
+      if (chart.completeViewport) viewport = next.viewport = chart.completeViewport(next, optionsState);
+      optionsState = next;
       viewportGeneration += 1;
       if (renderer?.updateViewport !== undefined) {
         renderer.updateViewport(viewport, {
@@ -911,21 +933,13 @@ export function createXyEngine<
       return selectShape(createLassoRequest(request));
     },
     selectLassoAsync(request) {
-      const bounds = getXySelectionPolygonBounds({ points: request.points, yKey: request.yKey ?? '' });
-      return selectAsync(
-        createLassoRequest(request),
-        bounds && { points: request.points, x: bounds.x, y: bounds.y },
-        request.signal,
-      );
+      return selectAsync(createLassoRequest(request), request.signal);
     },
     selectRectangle(request) {
       return selectShape(createRectangleRequest(request));
     },
     selectRectangleAsync(request) {
-      return selectAsync(createRectangleRequest(request), {
-        x: normalizeXyRange(request.bounds.x),
-        y: normalizeXyRange(request.bounds.y),
-      }, request.signal);
+      return selectAsync(createRectangleRequest(request), request.signal);
     },
     togglePointMarker(request) {
       if (
@@ -1058,7 +1072,7 @@ export function createXyEngine<
     kind?: XySelectionKind;
     metricDetail: Record<string, number>;
     plotId: string;
-    selectionFilter(yKeys: readonly string[]): XySelectionFilter;
+    yAxisId?: string;
     shape: XyChartShape;
     tool: 'lasso' | 'rectangle';
     yKey?: string;
@@ -1069,19 +1083,19 @@ export function createXyEngine<
       kind: request.kind,
       metricDetail: { lassoPointCount: request.points.length },
       plotId: request.plotId,
-      selectionFilter: (yKeys) => createLassoSelectionFilter(request, yKeys),
+      yAxisId: request.yAxisId,
       shape: { plotId: request.plotId, points: request.points },
       tool: 'lasso',
       yKey: request.yKey,
     };
   }
 
-  function createRectangleRequest({ bounds, kind, plotId }: XyRectangleSelectionRequest): ShapeSelection {
+  function createRectangleRequest({ bounds, kind, plotId, yAxisId }: XyRectangleSelectionRequest): ShapeSelection {
     return {
       kind,
       metricDetail: {},
       plotId,
-      selectionFilter: (yKeys) => createRectangleSelectionFilter({ bounds, plotId }, yKeys),
+      yAxisId,
       shape: { plotId, x: bounds.x, y: bounds.y },
       tool: 'rectangle',
       yKey: bounds.yKey,
@@ -1094,107 +1108,130 @@ export function createXyEngine<
     return plot === undefined ? yKey === undefined ? [] : [yKey] : chart.getYKeys(plot, yKey);
   }
 
+  function hasAxis(plot: XyAxesSubplot | undefined, axisId: string): boolean {
+    return plot?.yAxes?.some(({ id }) => id === axisId) ?? false;
+  }
+
+  function getShapes({ shape, plotId, yAxisId, yKey }: ShapeSelection): XyAxisShape[] {
+    const plot: XyAxesSubplot | undefined = optionsState.spec.plots.find(({ id }) => id === plotId);
+    const bounds = 'points' in shape ? {
+      ...getXySelectionPointBounds(shape.points) ?? { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } },
+      points: shape.points,
+    } : { x: normalizeXyRange(shape.x), y: normalizeXyRange(shape.y) };
+    if (yAxisId !== undefined && !hasAxis(plot, yAxisId)) {
+      throw new TypeError(`Unknown Y axis "${yAxisId}" of subplot "${plotId}".`);
+    }
+    return plot?.yAxes ? projectYShapes(plot, optionsState.viewport, bounds, yAxisId, yKey) :
+      [{ ...bounds, yKeys: getSelectionKeys(plotId, yKey) }];
+  }
+
   function selectShape(request: ShapeSelection): XySelectionEvent | null {
     if (disposed) return null;
     const startedAt = performance.now();
-    const found = chart.selectAggregates?.(request.shape, context) ??
-      selectVisibleRows(request.shape, getSelectionKeys(request.plotId, request.yKey));
-    return commitShape(request, found, performance.now() - startedAt);
+    const shapes = getShapes(request);
+    const found = chart.selectAggregates?.(request.shape, context) ?? selectVisibleRows(shapes);
+    return commitShape(request, found, shapes, performance.now() - startedAt);
   }
 
   function commitShape(
-    { metricDetail, plotId, selectionFilter, tool, yKey, ...request }: ShapeSelection, { candidateCount, mode, rows, shapeRows }: XyChartSelection,
-    durationMs: number,
+    { metricDetail, plotId, tool, kind }: ShapeSelection,
+    { candidateCount, mode, rows, shapeRows, rowsByAxis }: XyChartSelection & { rowsByAxis?: Map<string, Rows> },
+    shapes: readonly XyAxisShape[], durationMs: number,
   ): XySelectionEvent {
     return commitSelection({
       durationMs,
-      kind: request.kind ?? 'replace',
+      kind: kind ?? 'replace',
       metricDetail: {
         candidateCount, computeMs: durationMs, ...metricDetail, mode, observableMs: durationMs, transferMs: 0,
       },
       operation: `${tool}-selection`,
       plotId,
       rows,
-      selectionFilter: selectionFilter(getSelectionKeys(plotId, yKey)),
+      rowsByAxis,
+      filters: shapes.map((shape) => createSelectionFilter(plotId, tool, shape)),
       shapeRows,
       tool,
     });
   }
 
-  function selectVisibleRows(shape: XyChartShape, yKeys: readonly string[]): XyChartSelection {
+  function selectVisibleRows(shapes: readonly XyAxisShape[]) {
     const { columns } = optionsState;
-    const points = 'points' in shape ? shape.points : undefined;
+    const hits = new AxisHits();
     let candidateCount = 0;
-    let shapeRows: RowMask | undefined;
-    for (const yKey of yKeys) {
-      const y = columns.y[yKey];
-      const bounds = 'points' in shape ? getXySelectionPolygonBounds({ points: shape.points, yKey }) : shape;
-      if (y === undefined || bounds === null) continue;
-      const search = createRowSearch(columns, y, { points, x: bounds.x, y: bounds.y });
-      search.run(search.start, search.end);
-      candidateCount += search.getCandidateCount();
-      const rows = limitToValues(search.rows, columns, yKey);
-      if (shapeRows === undefined) shapeRows = rows;
-      else uniteInto(shapeRows, rows);
+    for (const shape of shapes) {
+      for (const yKey of shape.yKeys) {
+        const y = columns.y[yKey];
+        if (y === undefined || (shape.points && getXySelectionPolygonBounds({ points: shape.points, yKey }) === null)) continue;
+        const search = createRowSearch(columns, y, shape);
+        search.run(search.start, search.end);
+        candidateCount += search.getCandidateCount();
+        hits.add(shape, runNow(axisHits(search.rows, columns, shape, yKey)));
+      }
     }
-    shapeRows ??= new Uint32Array(rowMaskLength(columns.x.length));
-    const rows = runNow(findVisibleRows(shapeRows, columns));
-    // Several lines share the numbers that an application gives to more than one row.
-    return { candidateCount, mode: 'source-indices', rows: rows instanceof RowList || yKeys.length < 2 ? rows : ensureSortedUniqueSelectionSourceIndices(rows), shapeRows };
+    return { candidateCount, mode: 'source-indices', ...runNow(hits.visible(columns)) };
   }
 
   async function selectAsync(
     request: ShapeSelection,
-    /** Null for an outline without an area, which selects no rows. */
-    bounds: Omit<SelectionShape, 'yKey'> | null,
     signal?: AbortSignal,
   ): Promise<XySelectionEvent | null> {
     if (disposed || signal?.aborted) return null;
     const { kind = 'replace', plotId, tool } = request;
     const version = ++selectionVersion;
-    const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
+    const original = optionsState.spec;
+    // Once the target disappears, its units have no meaning in the new spec.
+    const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true &&
+      (request.yAxisId === undefined || original === optionsState.spec ||
+        hasAxis(optionsState.spec.plots.find(({ id }) => id === plotId), request.yAxisId));
     const startedAt = performance.now();
     const selectOnGpu: SelectRowsOnGpu = async (gpuRequest) =>
       renderer === null ? null : await gpuSelections.get(renderer)?.(gpuRequest) ?? null;
     // Data that changes meanwhile needs a new pass. The blocking command ends
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
-      const { columns } = optionsState;
+      const { columns, spec } = optionsState;
+      const shapes = getShapes(request);
       const selectionMode = chart.selectionMode?.(optionsState);
       const yKeys = getSelectionKeys(plotId, request.yKey);
       const isSameChart = () => {
+        // The same columns can move to other scales while this search yields to the page.
+        if (optionsState.spec !== spec) {
+          const axes = (plots: readonly XyAxesSubplot[]) => plots.find(({ id }) => id === plotId)?.yAxes;
+          if (axes(spec.plots) !== axes(optionsState.spec.plots)) return false;
+        }
         const now = getSelectionKeys(plotId, request.yKey);
         return chart.selectionMode?.(optionsState) === selectionMode && now.length === yKeys.length && now.every((key, index) => key === yKeys[index]);
       };
-      if (bounds === null || yKeys.length === 0) break;
+      if (!yKeys.length || ('points' in request.shape && !getXySelectionPolygonBounds({ points: request.shape.points, yKey: '' }))) break;
       if (chart.showsAggregates?.(context) === true) {
         const found = await chart.selectAggregatesAsync?.(request.shape, context, isCurrent);
         if (!isCurrent()) return null;
         // What is drawn instead of rows depends on all of the columns.
         if (optionsState.columns !== columns || !isSameChart()) continue;
         if (found == null) break;
-        return commitShape(request, found, performance.now() - startedAt);
+        return commitShape(request, found, shapes, performance.now() - startedAt);
       }
-      let found: RowMask | null = null;
+      const hits = new AxisHits();
       let backendName = 'cpu';
-      for (const yKey of yKeys) {
-        const result = await selectRows(columns, { ...bounds, yKey }, isCurrent, selectOnGpu);
-        if (result === null || !isCurrent()) return null;
-        const rows = limitToValues(result.rows, columns, yKey);
-        if (found === null) found = rows;
-        else uniteInto(found, rows);
-        backendName = result.backend;
+      for (const shape of shapes) {
+        for (const yKey of shape.yKeys) {
+          const result = await selectRows(columns, { ...shape, yKey }, isCurrent, selectOnGpu);
+          if (result === null || !isCurrent()) return null;
+          const rows = await runInSlices(axisHits(result.rows, columns, shape, yKey), isCurrent);
+          if (rows === null || !isCurrent()) return null;
+          hits.add(shape, rows);
+          backendName = result.backend;
+        }
       }
       const current = optionsState.columns;
       // Only the columns of a client view keep their values. Applications can
       // refill the same arrays and pass them in a new object. A filter in front
       // of a formula gives other rows a value.
       if (!isSameChart() || (current !== columns && !(
-        boundColumns.has(columns) && boundColumns.has(current) && current.x === columns.x &&
+        boundColumns.has(columns) && boundColumns.has(current) && current.x === columns.x && getSeries(current) === getSeries(columns) &&
         yKeys.every((yKey) => current.y[yKey] === columns.y[yKey] && getValueRows(current, [current.x, current.y[yKey]]) === getValueRows(columns, [columns.x, columns.y[yKey]]))
       ))) continue;
-      const shapeRows = found!;
-      const visibleRows = await runInSlices(findVisibleRows(shapeRows, current), isCurrent);
+      const visibleRows = await runInSlices(hits.visible(current), isCurrent);
       if (visibleRows === null || !isCurrent()) return null;
       if (optionsState.columns !== current || !isSameChart()) continue;
       const computeMs = performance.now() - startedAt;
@@ -1204,9 +1241,8 @@ export function createXyEngine<
         metricDetail: { backend: backendName, computeMs, mode: 'asynchronous' },
         operation: `${tool}-selection`,
         plotId,
-        rows: visibleRows,
-        selectionFilter: request.selectionFilter(yKeys),
-        shapeRows,
+        ...visibleRows,
+        filters: shapes.map((shape) => createSelectionFilter(plotId, tool, shape)),
         tool,
       });
     }
@@ -1220,7 +1256,8 @@ export function createXyEngine<
     operation,
     plotId,
     rows: ownRows,
-    selectionFilter,
+    filters = [],
+    rowsByAxis,
     shapeRows,
     tool,
   }: {
@@ -1231,7 +1268,8 @@ export function createXyEngine<
     plotId: string;
     /** Without the selection that they are appended to. */
     rows: Rows;
-    selectionFilter?: XySelectionFilter;
+    filters?: readonly XySelectionFilter[];
+    rowsByAxis?: ReadonlyMap<string, Rows>;
     /** The rows of this gesture, also the ones that a client view hides. */
     shapeRows?: RowMask;
     tool: 'lasso' | 'programmatic' | 'rectangle';
@@ -1242,20 +1280,21 @@ export function createXyEngine<
     const sampleIds = materializeXySelectedIdSample(
       optionsState.columns, rows instanceof RowList ? rows.getFirstRows(SAMPLE_SIZE) : rows, SAMPLE_SIZE,
     );
-    activeSelectionFilters =
-      kind === 'append'
-        ? selectionFilter === undefined
-          ? activeSelectionFilters
-          : [...activeSelectionFilters, selectionFilter]
-        : selectionFilter === undefined
-          ? []
-          : [selectionFilter];
+    activeSelectionFilters = kind === 'append' ? [...activeSelectionFilters, ...filters] : filters;
+    if (kind === 'replace') activeRowsByAxis.clear();
+    for (const [id, own] of rowsByAxis ?? []) {
+      const known = activeRowsByAxis.get(id);
+      activeRowsByAxis.set(id, known ? mergeRows(known, own) : own);
+    }
+    const sourceIndicesByYAxis: Record<string, Uint32Array> = {};
+    for (const [id, selected] of activeRowsByAxis) defineRows(sourceIndicesByYAxis, id, selected);
     const change = defineRows({}, 'selectedSourceIndices', rows);
     optionsState = extendWithRows(optionsState, change);
     renderer?.update(change);
     const event = defineRows({
       durationMs,
       filters: activeSelectionFilters,
+      ...(activeRowsByAxis.size > 0 && { sourceIndicesByYAxis }),
       kind,
       plotId,
       sampleIds,
@@ -1291,33 +1330,16 @@ export function createXyEngine<
     return event;
   }
 
-  function createRectangleSelectionFilter(
-    { bounds, plotId }: Pick<XyRectangleSelectionRequest, 'bounds' | 'plotId'>,
-    yKeys: readonly string[],
-  ): XySelectionFilter {
-    return createSelectionFilter(plotId, 'rectangle', bounds.x, bounds.y, yKeys);
-  }
-
-  function createLassoSelectionFilter(
-    { plotId, points }: XyLassoSelectionRequest,
-    yKeys: readonly string[],
-  ): XySelectionFilter {
-    const bounds = getXySelectionPointBounds(points) ?? { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } };
-    return {
-      ...createSelectionFilter(plotId, 'lasso', bounds.x, bounds.y, yKeys),
-      points: points.map((point) => ({ x: point.x, y: point.y })),
-    };
-  }
-
   function createSelectionFilter(
-    plotId: string, shape: 'lasso' | 'rectangle', xRange: XyRange, yRange: XyRange, yKeys: readonly string[],
+    plotId: string, shape: 'lasso' | 'rectangle', { x, y, yKeys, yAxisId, points, seriesByYKey }: XyAxisShape,
   ): XySelectionFilter {
-    const x = normalizeXyRange(xRange);
-    const y = normalizeXyRange(yRange);
     const yKey = yKeys[0] ?? plotId;
     const source = getAxisForColumn(yKey)?.source;
     return {
       dimensions: createXySelectionDimensions(yKey, x, y),
+      ...(yAxisId !== undefined && { yAxisId }),
+      ...(seriesByYKey && { seriesByYKey }),
+      ...(points && { points: points.map(({ x, y }) => ({ x, y })) }),
       parameterKey: yKey,
       plotId,
       ranges: { parameter: y, x, y },
@@ -1393,36 +1415,6 @@ export function createXyEngine<
       return false;
     }
     return String(value);
-  }
-
-  function getXySelectionPointBounds(
-    points: readonly XySelectionPoint[],
-  ): { x: XyRange; y: XyRange } | null {
-    if (points.length === 0) {
-      return null;
-    }
-    let minX = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
-    for (const point of points) {
-      minX = Math.min(minX, point.x);
-      maxX = Math.max(maxX, point.x);
-      minY = Math.min(minY, point.y);
-      maxY = Math.max(maxY, point.y);
-    }
-    if (
-      !Number.isFinite(minX) ||
-      !Number.isFinite(maxX) ||
-      !Number.isFinite(minY) ||
-      !Number.isFinite(maxY)
-    ) {
-      return null;
-    }
-    return {
-      x: { max: maxX, min: minX },
-      y: { max: maxY, min: minY },
-    };
   }
 
   function normalizeXyRange(range: XyRange): XyRange {
@@ -1547,10 +1539,18 @@ export function createXyEngine<
       const nextReferenceLines = partialOptions.referenceLines === undefined
         ? undefined
         : normalizeReferenceLines(chart.name, partialOptions.referenceLines);
+      const previous = optionsState;
       optionsState = extendWithRows(
         extendWithRows(optionsState, partialOptions),
         nextReferenceLines === undefined ? {} : { referenceLines: nextReferenceLines },
       );
+      if (chart.completeViewport && (partialOptions.spec !== undefined || partialOptions.viewport !== undefined)) {
+        const viewport = chart.completeViewport(optionsState, previous);
+        if (viewport !== optionsState.viewport) {
+          optionsState.viewport = viewport;
+          partialOptions = extendWithRows(partialOptions, { viewport });
+        }
+      }
       if (!keepsDomain && (
         partialOptions.columns !== undefined || partialOptions.spec !== undefined ||
         partialOptions.dataDomain !== undefined
@@ -1561,6 +1561,7 @@ export function createXyEngine<
       }
       if (isSelected && !hasSameRows(previousRows, nextRows)) {
         activeSelectionFilters = [];
+        activeRowsByAxis.clear();
         ownSelections.delete(instance);
       }
       if (partialOptions.hoverSourceIndex !== undefined) {
@@ -1759,10 +1760,15 @@ export function createXyEngine<
 
       for (const plot of optionsState.spec.plots) {
         const plotRect = layout.plotRects.find((rect) => rect.id === plot.id);
-        const yRange = optionsState.viewport.yByPlot[plot.id];
-        if (plotRect === undefined || yRange === undefined) continue;
-        const yKeys = chart.getYKeys(plot);
-        for (const yKey of yKeys) {
+        if (plotRect === undefined) continue;
+        const scales = namedYAxes(plot);
+        const keys = scales ? scales.flatMap((axis) => axis.yKeys
+          .filter((key) => matchesSeries(optionsState.columns, axis.seriesByYKey?.[key], pointIndex))
+          .map((yKey) => ({ yKey, yAxisId: axis.id }))) :
+          chart.getYKeys(plot).map((yKey) => ({ yKey, yAxisId: undefined }));
+        for (const { yKey, yAxisId } of keys) {
+          const yRange = getYRange(optionsState.viewport, plot.id, yAxisId);
+          if (!yRange) continue;
           const values = optionsState.columns.y[yKey];
           const y = values?.[pointIndex];
           if (typeof y !== 'number' || !Number.isFinite(y)) continue;
@@ -1791,7 +1797,9 @@ export function createXyEngine<
           }).label;
 
           markerOverlays.push({
-            id: `point-marker:${sourceIndex}:${plot.id}${yKeys.length > 1 ? `:${yKey}` : ''}`,
+            id: yAxisId !== undefined ? `point-marker:${JSON.stringify([sourceIndex, plot.id, yAxisId, yKey])}` :
+              `point-marker:${sourceIndex}:${plot.id}${keys.length > 1 ? `:${yKey}` : ''}`,
+            ...(yAxisId !== undefined && { yAxisId }),
             kind: 'point-marker',
             label,
             line: {
@@ -2012,6 +2020,7 @@ export function createXyEngine<
           id: 'hover-guide',
           kind: 'hover-guide',
           plotId: hover.point.plotId,
+          ...(hover.point.yAxisId !== undefined && { yAxisId: hover.point.yAxisId }),
           sourceIndex: hover.point.sourceIndex,
         },
         {
@@ -2022,6 +2031,7 @@ export function createXyEngine<
           id: 'cursor-tooltip',
           kind: 'cursor-tooltip',
           plotId: hover.point.plotId,
+          ...(hover.point.yAxisId !== undefined && { yAxisId: hover.point.yAxisId }),
           sourceIndex: hover.point.sourceIndex,
         },
       ],

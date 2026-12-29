@@ -48,15 +48,23 @@ export class LineLookup {
   private readonly reachEnd: number;
   private readonly reachStart: number;
   private readonly scaleX: number;
-  private readonly scaleY: number;
+  private scaleY: number;
+  private yMin: number;
 
   constructor(private readonly area: LineLookupArea) {
     const { heightPx, leftPx, pointerX, widthPx, xEnd, xMax, xMin, yMax, yMin } = area;
     this.scaleX = widthPx / Math.max(1e-9, xMax - xMin);
     this.scaleY = heightPx / Math.max(1e-9, yMax - yMin);
+    this.yMin = yMin;
     // Rows outside of the view only matter for the segments that lead to them.
     this.reachStart = Math.max(xMin, xMin + (pointerX - REACH_CSS_PX - leftPx) / this.scaleX);
     this.reachEnd = Math.min(xEnd, xMin + (pointerX + REACH_CSS_PX - leftPx) / this.scaleX);
+  }
+
+  /** Compare all lines in pixels, keeping the best hit so far when the scale changes. */
+  setYRange({ min, max }: { min: number; max: number }): void {
+    this.yMin = min;
+    this.scaleY = this.area.heightPx / Math.max(1e-9, max - min);
   }
 
   /** Returns whether a line is closer than the ones before. */
@@ -196,6 +204,6 @@ export class LineLookup {
   }
 
   private toPixelY(value: number): number {
-    return this.area.topPx + this.area.heightPx - (value - this.area.yMin) * this.scaleY;
+    return this.area.topPx + this.area.heightPx - (value - this.yMin) * this.scaleY;
   }
 }

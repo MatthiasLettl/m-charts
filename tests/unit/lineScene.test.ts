@@ -218,6 +218,35 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
   assert.equal(scene.getFrame().hoverDraws.length, 0);
 }
 
+// The pointer, the legend and the line itself share the projected position and report the original values.
+{
+  const scene = createScene({
+    x: Float64Array.of(1, 5, 9), y: { a: Float64Array.of(2, 2, 2), b: Float64Array.of(170, 180, 190) },
+  }, {
+    spec: { ...spec, plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'small' }, { id: 'large' }], lines: [{ yKey: 'a' }, { yKey: 'b', yAxisId: 'large' }] }] },
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { large: range(100, 200) } } },
+  });
+  const frame = scene.getFrame();
+  assert.deepEqual(readLines(frame).map(({ points }) => points), [[[1, 2], [5, 2], [9, 2]], [[1, 7], [5, 8], [9, 9]]]);
+  assert.deepEqual(scene.getLines().map(({ yAxisId }) => yAxisId), ['small', 'large']);
+  const { height, width, x, y } = frame.draws[0]!.scissor;
+  for (const [index, fraction] of [0.8, 0.2].entries()) {
+    const pointerCssY = y + height * fraction;
+    const hover = scene.lookup({ pointerCssX: x + width / 2, pointerCssY, source: 'shift-hover' })!;
+    assert.deepEqual(hover.values.map(({ y, yAxisId }) => [yAxisId, y]), [['small', 2], ['large', 180]]);
+    assert.equal(hover.point.yAxisId, ['small', 'large'][index]);
+    assert.equal(hover.line.yAxisId, hover.point.yAxisId);
+    assert.ok(Math.abs(hover.line.canvasPoint.canvasY - pointerCssY) < 1);
+  }
+  scene.update({ visualizationMode: 'area', areaBaseline: 0 });
+  const areas = scene.getFrame().draws.map(({ kind }) => kind);
+  // One background, followed by both fills and finally the strokes.
+  assert.deepEqual(areas, ['area', 'area', 'area', 'line', 'line']);
+  // Both axes draw into one depth buffer. A selected line and its halo stay in series order at crossings.
+  scene.update({ selectedSourceIndices: Uint32Array.of(0, 1, 2) });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ style }) => style >>> 16), [1, 3, 4, 2, 5, 6]);
+}
+
 // A line without a row close to the hovered one has no value there.
 {
   const scene = createScene({

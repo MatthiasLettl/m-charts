@@ -178,6 +178,8 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   canMarkPoints?(options: Options): boolean;
   /** Commands that only this chart has. */
   commands?(context: XyChartContext<Options, Renderer>): object;
+  /** Supply missing axis ranges when opening a saved view or changing a subplot. */
+  completeViewport?(options: Options, previous?: Options): XyViewport;
   /** A stream added rows. The ones before them are the same. */
   extendColumns?(previous: XyColumns, next: XyColumns): void;
   getFallbackRect?(hostElement: HTMLElement): DOMRect | undefined;

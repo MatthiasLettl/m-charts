@@ -17,9 +17,21 @@ A subplot in `plots`:
 
 ::api{name="LineSubplotSpec"}
 
+An optional scale in `yAxes` has the following fields.
+
+::api{name="LineYAxisSpec"}
+
 A line in `lines`:
 
 ::api{name="LineSpec"}
+
+Each entry in `spec.series` describes one series.
+
+::api{name="LineSeriesSpec"}
+
+## Viewport
+
+::api{name="LineViewport"}
 
 ## Columns
 
@@ -37,7 +49,13 @@ The payload of `hoverchange`:
 
 ::api{name="LineHoverEvent"}
 
+Each entry in `values` gives the original coordinates and the position in the chart.
+
+::api{name="LineHoverValue"}
+
 The payload of `selectionchange` is that of [scatter plots](/reference/scatter/#events).
+For [named Y axes](/guides/lines/#several-y-axes), `sourceIndicesByYAxis` groups
+the hits by axis. Each filter carries the corresponding `yAxisId`.
 
 ## Theme
 

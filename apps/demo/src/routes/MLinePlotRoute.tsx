@@ -31,7 +31,7 @@ import { getLineTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
 import { LegendRow, LineOverlays, type LegendEntry } from './line/LineOverlays.tsx';
-import { DEFAULT_LOOK, readLook, readView, writeFocus, writeLook, writeView, type LineLook } from './line/lineUrl.ts';
+import { DEFAULT_LOOK, readLook, readView, withWindAxis, writeFocus, writeLook, writeView, type LineLook } from './line/lineUrl.ts';
 import { Choice, Slider } from './RouteControls.tsx';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getLineTexts, type LineTexts } from '../intl/texts/line.ts';
@@ -86,7 +86,7 @@ const ONE_TURBINE_ITEMS = [
     detail: 'Three single readings of the gearbox jump above 110 °C. They stay visible among all rows. Drag across one until you see the row.',
     label: 'Find a peak',
   },
-  { detail: 'All three charts share the time axis. Zoom in one, and the others follow.', label: 'Zoom together' },
+  { detail: 'The charts share the time axis. Zoom in one, and the others follow.', label: 'Zoom together' },
   { detail: 'Hold Shift and move the mouse to read all lines at one moment.', label: 'Read the values' },
   { detail: 'From 11 October the turbine sent nothing for a day. A week later it stood still, although the wind blew.', label: 'Gaps and standstill' },
   TOUCH_ITEM,
@@ -96,7 +96,7 @@ const LARGE_ITEMS = ONE_TURBINE_ITEMS.filter(({ label }) => label !== 'Gaps and 
 const FLEET_ITEMS = [
   { detail: 'One column holds all turbines, and another one says whose row it is. Three of them behave differently.', label: 'Many lines' },
   { detail: 'Hold Shift and move the mouse to see which turbine a line belongs to.', label: 'Name a line' },
-  { detail: 'All three charts share the time axis. Zoom in one, and the others follow.', label: 'Zoom together' },
+  { detail: 'The charts share the time axis. Zoom in one, and the others follow.', label: 'Zoom together' },
   TOUCH_ITEM,
 ] as const;
 
@@ -116,9 +116,9 @@ function readRequest(params: URLSearchParams, largeSizes: readonly number[]): Re
   return { isLarge: isLargeSize(rows), rows, ...readKind(params) };
 }
 
-function createSpec(t: LineTexts, { isLarge, rows, turbines }: Request, themeMode: ThemeMode, hidden: ReadonlySet<string>): LinePlotSpec {
+function createSpec(t: LineTexts, { isLarge, rows, turbines }: Request, themeMode: ThemeMode, hidden: ReadonlySet<string>, combined: boolean): LinePlotSpec {
   const { lineColors } = getLineTheme(themeMode);
-  return createTurbineSpec(t, turbines, lineColors, themeMode === 'dark' ? [161, 161, 170, 255] : [82, 82, 91, 255], isLarge ? new Set([...getMissingLines(rows), ...hidden]) : hidden);
+  return createTurbineSpec(t, turbines, lineColors, themeMode === 'dark' ? [161, 161, 170, 255] : [82, 82, 91, 255], isLarge ? new Set([...getMissingLines(rows), ...hidden]) : hidden, combined);
 }
 
 const toPlotLook = ({ area, connectGaps, opacity, width }: LineLook) => ({
@@ -149,9 +149,11 @@ export function MLinePlotRoute() {
   const [mounted, setMounted] = useState<Mounted | null>(null);
   const [gpu, setGpu] = useState<DemoGpu | null>(null);
   const [state, setState] = useState<{ message?: string; status: string }>({ status: 'loading' });
-  const [look, setLook] = useState(() => readLook(searchParams));
+  const canCombine = streamKind === null && turbines === 1 && (!isLarge || !getMissingLines(rows).includes('power'));
+  const [look, setLook] = useState(() => canCombine ? readLook(searchParams) : { ...readLook(searchParams), combined: false });
+  const { combined } = look;
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
-  const [focus, setFocus] = useState(() => searchParams.get('subplot'));
+  const [focus, setFocus] = useState(() => combined && searchParams.get('subplot') === 'wind' ? 'power' : searchParams.get('subplot'));
   const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
   const [isZoomed, setIsZoomed] = useState(false);
@@ -167,7 +169,7 @@ export function MLinePlotRoute() {
   const [streamThemeMode, setStreamThemeMode] = useState(themeMode);
   const streamTexts = streamKind === null ? null : t;
 
-  const spec = useMemo(() => createSpec(t, request, themeMode, hidden), [hidden, request, t, themeMode]);
+  const spec = useMemo(() => createSpec(t, request, themeMode, hidden, combined), [combined, hidden, request, t, themeMode]);
   const theme = useMemo(() => getLineTheme(themeMode), [themeMode]);
   /** What the next plot starts with, for example after a change of the renderer. */
   const latest = useRef({ focus, look, selected, spec, theme, themeMode });
@@ -249,7 +251,7 @@ export function MLinePlotRoute() {
         const home = getHome(clientView!.view, columns!, latest.current.spec);
         const start = created.commands.getStateSnapshot().viewport;
         const isHome = readView(new URLSearchParams(window.location.search), home) === null;
-        zoomRef.current = trackZoom(home, isHome ? home : start, (view) => created.commands.setViewport(view, 'programmatic'), setIsZoomed);
+        zoomRef.current = trackZoom(home, isHome ? home : start, (view) => created.commands.setViewport(withWindAxis(view, latest.current.look.combined), 'programmatic'), setIsZoomed);
       } else {
         // Undo goes back to what the stream showed last. "Show all" follows the stream again.
         const start = created.commands.getStateSnapshot().viewport;
@@ -303,19 +305,23 @@ export function MLinePlotRoute() {
   const timeFormat = isLarge ? getCompactTimeFormat(rows) : TIME_FORMAT;
   useEffect(() => {
     const axes = plot?.use(createDefaultLineAxes({
-      formatTick: ({ axis, label, plotId, value }) => {
+      formatTick: ({ axis, columnKey, label, plotId, value, yAxisId }) => {
         if (isServerStream) return t.label(label);
-        const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
+        const { x, yByPlot, yByAxis } = plot.commands.getStateSnapshot().viewport;
         if (axis === 'x') return formatTick(timeFormat, value, x, t.locale);
-        return formatTick(formats[plotId === 'temperature' ? 'gearbox' : plotId] ?? formats.wind!, value, yByPlot[plotId] ?? { max: 1, min: 0 }, t.locale);
+        const range = yAxisId && yByAxis?.[plotId]?.[yAxisId] || yByPlot[plotId];
+        return formatTick(formats[columnKey ?? plotId] ?? formats.wind!, value, range ?? { max: 1, min: 0 }, t.locale);
       },
     }));
     return () => axes?.dispose();
   }, [formats, isServerStream, plot, t, timeFormat]);
   // A stream keeps the spec it starts with.
   useEffect(() => {
-    if (streamKind === null && plot !== null) plot.update({ dataDomain: getHome(clientView!.view, columns!, spec), spec });
-  }, [clientView, columns, plot, spec, streamKind]);
+    if (streamKind !== null || plot === null) return;
+    const current = plot.commands.getStateSnapshot().viewport;
+    const viewport = withWindAxis(current, combined);
+    plot.update({ dataDomain: getHome(clientView!.view, columns!, spec), spec, ...(viewport !== current && { viewport }) });
+  }, [clientView, columns, combined, plot, spec, streamKind]);
   useEffect(() => { plot?.update({ theme }); }, [plot, theme]);
   useEffect(() => {
     plot?.update(toPlotLook(look));
@@ -343,7 +349,7 @@ export function MLinePlotRoute() {
     const home = getHome(clientView.view, columns, spec);
     setIsMoved(hasMovedRows(clientView.view, columns));
     plot.update({ dataDomain: home });
-    zoomRef.current = trackZoom(home, home, (view) => plot.commands.setViewport(view, 'programmatic'), setIsZoomed);
+    zoomRef.current = trackZoom(home, home, (view) => plot.commands.setViewport(withWindAxis(view, latest.current.look.combined), 'programmatic'), setIsZoomed);
     showAll();
   };
   const clearSelection = () => {
@@ -360,9 +366,9 @@ export function MLinePlotRoute() {
 
   const overview = useMemo(() => (columns === undefined ? null : { path: createOverview(columns.y.wind!, turbines), x: timeFormat.domain }), [columns, timeFormat, turbines]);
   const legendThemeMode = streamKind === null ? themeMode : streamThemeMode;
-  const legend = useMemo(() => createLegend(t, request, createSpec(t, request, legendThemeMode, new Set()), hidden), [hidden, legendThemeMode, request, t]);
+  const legend = useMemo(() => createLegend(t, request, createSpec(t, request, legendThemeMode, new Set(), combined), hidden), [combined, hidden, legendThemeMode, request, t]);
   // The view of a stream fits its rows closely, which leaves no room on the chart.
-  const legendRow = isServerStream ? null : streamKind !== null ? 'any' : turbines > 1 ? 'narrow' : null;
+  const legendRow = isServerStream ? null : streamKind !== null ? 'any' : turbines > 1 || combined ? 'narrow' : null;
   const copyRows = async () => {
     const source = getColumns(plot, columns);
     if (source === undefined || selected === null) return;
@@ -376,7 +382,7 @@ export function MLinePlotRoute() {
   };
   const rowCount = streamKind === null ? columns?.x.length ?? 0 : loaded;
   const isBusy = state.status === 'loading' && state.message === undefined;
-  const plots = createSpec(t, request, themeMode, new Set()).plots;
+  const plots = createSpec(t, request, themeMode, new Set(), combined).plots;
 
   return (
     <main className="prototype-shell">
@@ -392,7 +398,7 @@ export function MLinePlotRoute() {
         <div className="workspace-grid histogram-fast-workspace-grid">
           <section aria-label={t('Line chart panel')} className="parallel-main-panel">
             <div className="chart-region">
-              {legendRow === null ? null : <LegendRow legend={legend} width={legendRow} />}
+              {legendRow === null ? null : <LegendRow legend={legend} onToggle={toggleLine} width={legendRow} />}
               <div className="histogram-fast-chart-shell">
                 <div
                   aria-label={isServerStream ? t('Line chart of a signal from a server') : t('Line charts of wind, power and temperature over a month')}
@@ -476,6 +482,21 @@ export function MLinePlotRoute() {
                 testId="line-mode"
                 value={look.area ? 'area' : 'line'}
               />
+              {canCombine && (
+                <div className="route-viewport-group">
+                  <span className="route-viewport-group-label">{t('Wind and power')}</span>
+                  <Choice
+                    label={t('Wind and power')}
+                    onChange={(value) => {
+                      if (value === 'dual' && focus === 'wind') setFocus('power');
+                      changeLook({ combined: value === 'dual' });
+                    }}
+                    options={[['separate', t('Two charts')], ['dual', t('Two Y axes')]]}
+                    testId="line-axes"
+                    value={combined ? 'dual' : 'separate'}
+                  />
+                </div>
+              )}
               <Slider
                 // The lines of the fleet have different widths.
                 format={(width) => turbines > 1 ? t.number(width, { style: 'percent' }) : `${t.number(width * 1.5, { maximumFractionDigits: 2 })} px`}
@@ -568,8 +589,9 @@ const hasMovedRows = (view: ReturnType<typeof createLineClientDataView>, { xKey 
 /** The month of the turbines, or where the formulas of the page move it. */
 function getHome(view: ReturnType<typeof createLineClientDataView>, columns: LineColumns, spec: LinePlotSpec) {
   // The axis of a compact column counts steps, so a formula cannot take its place.
-  if ('axisByColumn' in columns) return createCompactViewport(columns.x.length);
-  if (!hasMovedRows(view, columns)) return createTurbineViewport();
+  const combined = spec.plots.some((plot) => plot.yAxes);
+  if ('axisByColumn' in columns) return withWindAxis(createCompactViewport(columns.x.length), combined);
+  if (!hasMovedRows(view, columns)) return withWindAxis(createTurbineViewport(), combined);
   const { fields } = view.evaluate();
   const read = (key: string) => fields[key]!.values as Float64Array;
   const y = Object.fromEntries(Object.keys(columns.y).map((key) => [key, read(key)]));
@@ -582,11 +604,11 @@ function createLegend(t: LineTexts, { streamKind, turbines }: Request, { plots, 
     const special = series!.slice(-3).map(({ color, label }) => ({ color: color!, dash: 'solid' as const, label: label!, plotId: plots[0]!.id }));
     return [...special, { color: series![0]!.color!, dash: 'solid', label: t('{$count :number} other turbines', { count: turbines - special.length }), plotId: plots[0]!.id }];
   }
-  return plots.flatMap(({ id, lines = [] }) => lines.map(({ color, dash = 'solid', label, yKey }) => {
-    const others = lines.filter((line) => line.yKey !== yKey && !hidden.has(line.yKey));
+  return plots.flatMap(({ id, lines = [] }) => lines.map(({ color, dash = 'solid', label, yAxisId, yKey }) => {
+    const others = lines.filter((line) => line.yAxisId === yAxisId && line.yKey !== yKey && !hidden.has(line.yKey));
     return {
       color: color!, dash, hidden: hidden.has(yKey), label: label!, plotId: id,
-      // The last visible line of a chart stays, and so do the lines of a stream.
+      // The last visible line of each axis stays, and so do the lines of a stream.
       ...(streamKind === null && others.length > 0 ? { key: yKey } : {}),
     };
   }));

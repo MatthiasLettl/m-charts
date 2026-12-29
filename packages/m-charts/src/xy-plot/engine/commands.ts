@@ -20,11 +20,15 @@ export type XyLassoSelectionRequest = {
   plotId: string;
   /** Outline in data coordinates. */
   points: readonly XySelectionPoint[];
+  /** Limit the shape to this Y axis, using its own coordinates. Omit to project it from the primary axis across all scales. */
+  yAxisId?: string;
   /** All columns of the subplot when omitted. */
   yKey?: string;
 };
 
 export type XyRectangleSelectionRequest = {
+  /** Limit the shape to this Y axis, using its own coordinates. Omit to project it from the primary axis across all scales. */
+  yAxisId?: string;
   bounds: {
     x: { max: number; min: number };
     y: { max: number; min: number };
@@ -71,7 +75,7 @@ export interface XyPlotCommands {
   /** Name of the y column of a subplot. */
   getPlotYKey(plotId: string): string | null;
   /** Every column of a subplot, which can show several lines. */
-  getPlotYKeys?(plotId: string): readonly string[];
+  getPlotYKeys?(plotId: string, yAxisId?: string): readonly string[];
   /** Position of the navigator below the chart, or `null` when it is off. */
   getNavigatorRect(): XyPlotRect | null;
   /** Position and width of the visible range inside the navigator. */

@@ -37,6 +37,63 @@ const spec = {
 Rows can come in any order. Rows that are sorted by X, also within each series,
 start faster.
 
+## Several Y axes
+
+The blue line shows power in kW on the left. The dashed line shows wind speed in
+m/s on the right. At 14:00 the turbine stops even though the wind keeps blowing.
+Drag with the right mouse button around the dip, or hold and drag on a touch
+screen. The counts below the chart show which readings you picked.
+
+::example{name="line-axes"}
+
+Omit `yAxes` for the usual single scale. Each named axis has its own range,
+ticks and title. Give each one a unique `id` within its subplot. By default the
+first is on the left and the others are on the right. You can set `side` to
+`'left'` or `'right'` on any number of axes. On each side the first one in the
+list is closest to the data. Use `plot.update({ spec })` to move an axis.
+
+The first axis is primary and supplies the horizontal grid. Set `primaryYAxisId`
+to keep that choice when reordering the list. A line uses its `yAxisId`, then
+the one of its entry in `spec.series` if the subplot has that axis, and otherwise
+the primary axis. For custom tick labels, `formatTick` receives `yAxisId`.
+
+Panning or zooming along Y moves all scales in that subplot by the same fraction.
+The primary range stays in `viewport.yByPlot`. The additional ones are in
+`viewport.yByAxis`, keyed by subplot and axis. Older views still work. Missing
+ranges keep their current values or start at the data range.
+`createDefaultLineViewport(calculateLineDomain(columns, spec))` fits all axes
+to their data if you prefer automatic ranges. To change only the
+wind scale in this example, keep the rest of the viewport.
+
+```ts wind-range
+const { viewport } = plot.commands.getStateSnapshot();
+plot.commands.setViewport({
+  ...viewport,
+  yByAxis: {
+    ...viewport.yByAxis,
+    turbine: { ...viewport.yByAxis?.turbine, wind: { min: 0, max: 20 } },
+  },
+});
+```
+
+**Selection and hover.** A box or lasso picks the points inside it on all axes.
+`selectionchange.sourceIndices` counts each source row once. The same row can
+appear under several ids in `sourceIndicesByYAxis`. The chart highlights the
+whole row. When you append selections from different subplots, hits on axes
+with the same id share one list. Each filter keeps the subplot id, the axis id
+and the shape in that axis's units. Brush events expose these
+projections in `range.yAxes`. Hover values and `getLines()` also carry `yAxisId`.
+
+The selection commands take coordinates of the primary axis. Give a `yAxisId`
+to select just one axis in its own units, here wind speeds of 13 to 16 m/s.
+
+```ts wind-selection
+plot.commands.selectRectangle({
+  plotId: 'turbine', yAxisId: 'wind',
+  bounds: { x: { min: 12, max: 16 }, y: { min: 13, max: 16 } },
+});
+```
+
 ## Colors, widths and dashes
 
 | Setting | Per line (`lines`, `series`) | Per row (`columns`) | For all |

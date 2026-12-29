@@ -1,3 +1,4 @@
+import { moveYRanges } from '../core/yAxes.js';
 import {
   addEventListenerDisposable,
   DisposableStack,
@@ -1062,13 +1063,11 @@ function createPinch(plot: XyPlotInstance) {
         current: center.x, from: plotRect.xCssPx, scale: zoom, start: startCenter.x,
         to: plotRect.xCssPx + plotRect.widthCssPx,
       }),
-      yByPlot: axisMode === 'x' || yRange === undefined ? viewport.yByPlot : {
-        ...viewport.yByPlot,
-        [plotRect.id]: moveAxisRange(yRange, {
+      ...moveYRanges(viewport, plotRect.id, axisMode === 'x' || yRange === undefined ? undefined : (range) =>
+        moveAxisRange(range, {
           current: center.y, from: plotRect.yCssPx + plotRect.heightCssPx, scale: zoom, start: startCenter.y,
           to: plotRect.yCssPx,
-        }),
-      },
+        })),
     }, 'drag', phase);
   };
 }

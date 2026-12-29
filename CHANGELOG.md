@@ -4,6 +4,12 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Line and area charts can show multiple Y axes on either side of a subplot.
+  Assign lines or series with `yAxisId`. Box and lasso selections still count
+  each row once and can also report the rows per axis. The single-axis API is unchanged.
+
 ## 1.6.0
 
 Working with charts of many rows takes a fraction of the time, above all with filters, formulas, colors and shapes for

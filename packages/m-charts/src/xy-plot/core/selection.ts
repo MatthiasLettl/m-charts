@@ -333,13 +333,21 @@ function isWithin(value: number, range: { readonly max: number; readonly min: nu
 export function getXySelectionPolygonBounds(
   polygon: XySelectionPolygon,
 ): XySelectionBounds | null {
+  const bounds = getXySelectionPointBounds(polygon.points, 3);
+  return bounds && { ...bounds, yKey: polygon.yKey };
+}
+
+/** A selection filter can also describe an unfinished lasso. */
+export function getXySelectionPointBounds(
+  points: readonly XySelectionPoint[], minimum = 1,
+): Pick<XySelectionBounds, 'x' | 'y'> | null {
   let minX = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   let validPointCount = 0;
 
-  for (const point of polygon.points) {
+  for (const point of points) {
     if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
       continue;
     }
@@ -351,14 +359,13 @@ export function getXySelectionPolygonBounds(
     maxY = Math.max(maxY, point.y);
   }
 
-  if (validPointCount < 3) {
+  if (validPointCount < minimum) {
     return null;
   }
 
   return {
     x: { max: maxX, min: minX },
     y: { max: maxY, min: minY },
-    yKey: polygon.yKey,
   };
 }
 

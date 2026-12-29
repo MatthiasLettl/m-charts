@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Jede Option, jeder Befehl und jedes Ereignis eines Liniendiagramms.
-source: 7d3dab1ad5ed
+source: 6de122ec2164
 ---
 
 Wie du sie nutzt, beschreibt [Linien und Flächen](/guides/lines/).
@@ -18,9 +18,21 @@ Ein Teildiagramm in `plots`:
 
 ::api{name="LineSubplotSpec"}
 
+Eine optionale Skala in `yAxes` hat die folgenden Felder.
+
+::api{name="LineYAxisSpec"}
+
 Eine Linie in `lines`:
 
 ::api{name="LineSpec"}
+
+Jeder Eintrag in `spec.series` beschreibt eine Datenreihe.
+
+::api{name="LineSeriesSpec"}
+
+## Sichtbarer Bereich
+
+::api{name="LineViewport"}
 
 ## Spalten
 
@@ -38,7 +50,13 @@ Der Inhalt von `hoverchange`:
 
 ::api{name="LineHoverEvent"}
 
+Jeder Eintrag in `values` enthält die ursprünglichen Koordinaten und die Position im Diagramm.
+
+::api{name="LineHoverValue"}
+
 Der Inhalt von `selectionchange` ist der eines [Streudiagramms](/reference/scatter/#ereignisse).
+Bei [benannten Y-Achsen](/guides/lines/#mehrere-y-achsen) gruppiert
+`sourceIndicesByYAxis` die Treffer nach Achse. Jeder Filter enthält die zugehörige `yAxisId`.
 
 ## Theme
 

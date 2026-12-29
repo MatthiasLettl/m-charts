@@ -52,8 +52,10 @@ export interface XySelectionSource {
 export interface XyViewport {
   /** Visible x range, shared by all subplots. */
   x: XyRange;
-  /** Visible y range of each subplot, by its id. */
+  /** Visible range of the primary Y axis of each subplot, by subplot id. */
   yByPlot: Readonly<Record<string, XyRange>>;
+  /** Additional Y ranges of line subplots, by subplot id and then axis id. */
+  yByAxis?: Readonly<Record<string, Readonly<Record<string, XyRange>>>>;
 }
 
 export interface XyColumns {
@@ -161,6 +163,8 @@ export interface XyPointRef {
   y: number;
   plotId: string;
   yKey: string;
+  /** Scale of a point in a subplot with named Y axes. */
+  yAxisId?: string;
 }
 
 export interface XyCanvasPoint {
@@ -173,6 +177,8 @@ export interface XySelectionEvent {
   filters: readonly XySelectionFilter[];
   /** Source rows of the selection. */
   sourceIndices: Uint32Array;
+  /** Selected source rows by Y axis id. A row can appear on several axes but only once in the union. */
+  sourceIndicesByYAxis?: Readonly<Record<string, Uint32Array>>;
   /** Number of selected rows. */
   selectedCount: number;
   /** How the new rows were combined with the previous selection. */
@@ -204,6 +210,16 @@ export interface XySelectionFilter {
   readonly yKey: string;
   /** Every column of a subplot with several lines. */
   readonly yKeys?: readonly string[];
+  /** Axis whose data coordinates these ranges and points use. */
+  readonly yAxisId?: string;
+  /** Restrictions when series of the same column use different axes. */
+  readonly seriesByYKey?: Readonly<Record<string, XySeriesRule>>;
+}
+
+/** Match these series codes, or all other codes with `exclude`. */
+export interface XySeriesRule {
+  readonly codes: readonly number[];
+  readonly exclude?: boolean;
 }
 
 export interface XySelectionDimension {

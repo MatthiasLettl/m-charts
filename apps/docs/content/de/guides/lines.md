@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Zeichne Zeitreihen mit Millionen Zeilen, mehrere Linien pro Diagramm, Lücken, Strichmuster und gefüllte Flächen.
-source: f919fad8dee0
+source: 888a815ee7d2
 ---
 
 `createLinePlot` zeichnet Linien über einer gemeinsamen X-Achse. Spalten, Gesten, Befehle und
@@ -25,6 +25,56 @@ Zeile. Jede Zahl wird eine Linie, und `spec.series` benennt sie:
 
 Die Reihenfolge der Zeilen ist egal. Zeilen, die nach X sortiert sind, auch innerhalb jeder Reihe,
 starten schneller.
+
+## Mehrere Y-Achsen
+
+Die blaue Linie zeigt links die Leistung in kW, die gestrichelte rechts die
+Windgeschwindigkeit in m/s. Um 14 Uhr steht das Windrad still, obwohl der Wind
+weiterweht. Zieh mit der rechten Maustaste einen Rahmen um den Einbruch.
+Auf dem Touchscreen hältst du den Finger kurz gedrückt und ziehst dann. Unter
+dem Diagramm siehst du, wie viele Messwerte du je Achse ausgewählt hast.
+
+::example{name="line-axes"}
+
+Ohne `yAxes` bleibt es bei der gewohnten Skala. Jede benannte Achse hat einen
+eigenen Wertebereich, eigene Teilstriche und einen Titel. Gib ihr eine im
+Teildiagramm eindeutige `id`. Standardmäßig steht die erste Achse links und
+die weiteren rechts. Du kannst für beliebig viele Achsen `side` auf `'left'`
+oder `'right'` setzen. Auf jeder Seite steht die erste Achse der Liste direkt
+am Diagramm. Mit `plot.update({ spec })` kannst du eine Achse verschieben.
+
+Die erste Achse ist die Hauptachse und bestimmt die horizontalen Gitterlinien.
+Mit `primaryYAxisId` behältst du die Hauptachse bei, wenn du die Reihenfolge
+änderst. Für eine Linie gilt zuerst ihre `yAxisId`, dann die aus `spec.series`,
+sofern das Teildiagramm diese Achse hat, sonst die Hauptachse. Für eigene
+Beschriftungen erhält `formatTick` die `yAxisId`.
+
+Beim Verschieben und Zoomen in Y-Richtung ändern sich alle Skalen des
+Teildiagramms im gleichen Verhältnis. Der Bereich der Hauptachse bleibt in
+`viewport.yByPlot`. Die weiteren Bereiche findest du in `viewport.yByAxis`,
+erst nach Teildiagramm und dann nach Achse. Ältere Ansichten funktionieren
+weiter. Fehlende Bereiche behalten ihre aktuellen Werte oder starten mit dem
+Datenbereich. Mit `createDefaultLineViewport(calculateLineDomain(columns, spec))`
+passt du alle Achsen automatisch an ihre Daten an. So änderst du im Beispiel
+nur die Windskala.
+
+::code{name="wind-range"}
+
+**Auswahl und Hover.** Ein Rahmen oder Lasso erfasst die eingeschlossenen
+Punkte aller Achsen. In `selectionchange.sourceIndices` steht jede Quellzeile
+einmal. In `sourceIndicesByYAxis` kann dieselbe Zeile unter mehreren Achsen-IDs
+stehen. Das Diagramm hebt die ganze Zeile hervor. Erweiterst du die Auswahl in
+einem anderen Teildiagramm, landen Treffer auf Achsen mit derselben ID in der
+gleichen Liste. Jeder Filter enthält die IDs von Teildiagramm und Achse sowie die
+Form in den Einheiten dieser Achse. Beim Ziehen findest du die umgerechneten Formen
+in `range.yAxes` der Brush-Ereignisse. Auch die Hover-Werte und `getLines()`
+enthalten die `yAxisId`.
+
+Die Auswahlbefehle verwenden die Koordinaten der Hauptachse. Mit `yAxisId`
+wählst du nur auf einer Achse in deren Einheiten aus, hier Windgeschwindigkeiten
+von 13 bis 16 m/s.
+
+::code{name="wind-selection"}
 
 ## Farben, Breiten und Strichmuster
 
