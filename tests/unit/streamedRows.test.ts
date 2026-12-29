@@ -15,6 +15,7 @@ import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/sr
 import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { extendColumn, GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+import { XyStreamStorage } from '../../packages/m-charts/src/xy-plot/engine/streamColumns.ts';
 
 let seed = 5;
 const random = () => {
@@ -204,6 +205,28 @@ for (const knowsIds of [false, true]) {
       assert.equal(compact![count], undefined);
     }
     earlier = { buffers, count: total };
+  }
+}
+
+// Lists of names can end before the last row of their batch, or go on behind it. The next batch still starts with its own.
+{
+  let storage: XyStreamStorage | undefined;
+  const names: (string | undefined)[] = [];
+  for (const [count, length] of [[2, 1], [1, 1], [3, 0], [2, 5], [1, 1]] as const) {
+    const start = names.length;
+    const values = Float64Array.from({ length: count }, (_, row) => start + row);
+    const items = Array.from({ length }, (_, row) => `t${start + row}`);
+    const batch = { columns: {
+      ids: Array.from(values, String), recordIdentityBySourceIndex: items.map((id) => ({ id, table: 'x' })), tableBySourceIndex: items, x: values, y: { y: values },
+    } } as never;
+    storage ??= new XyStreamStorage(batch, { capacity: 1, chart: { name: 'line' } as never, isExpected: false });
+    storage.append(batch);
+    names.push(...Array.from(values, (row) => row - start < length ? `t${row}` : undefined));
+    const { ids, recordIdentityBySourceIndex: identities, tableBySourceIndex: tables } = storage.getColumns();
+    assert.deepEqual(Array.from(ids), names.map((_, row) => String(row)));
+    assert.deepEqual(Array.from(tables!), names);
+    assert.deepEqual(Array.from(identities!, (identity) => identity?.id), names);
+    assert.deepEqual(Array.from(storage.getColumns(start).tableBySourceIndex!), names.slice(start));
   }
 }
 

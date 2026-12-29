@@ -18,6 +18,10 @@ export function getOptionalColumns(columns: Partial<XyStreamColumns>): Map<strin
   return found;
 }
 
+/** Lists of names can end before the last row of their batch. */
+const spanRows = <T>(items: readonly T[], length: number): readonly T[] =>
+  items.length === length ? items : Array.from({ length }, (_, row) => items[row]!);
+
 interface XyStreamStorageOptions {
   readonly capacity: number;
   readonly chart: XyStreamChart;
@@ -82,8 +86,8 @@ export class XyStreamStorage {
 
     for (const [, column, values] of parts) column?.append(values!);
     this.ids?.append(batch.ids);
-    this.tables?.append(batch.tableBySourceIndex!);
-    this.recordIdentities?.append(batch.recordIdentityBySourceIndex!);
+    this.tables?.append(spanRows(batch.tableBySourceIndex!, batch.x.length));
+    this.recordIdentities?.append(spanRows(batch.recordIdentityBySourceIndex!, batch.x.length));
     if (packedStyles !== undefined && this.packedStyles !== null) {
       this.packedStyles ??= new GrowingColumn(packedStyles, packedStyles.length);
       this.packedStyles.append(packedStyles);
