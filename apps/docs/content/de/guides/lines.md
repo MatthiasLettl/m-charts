@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Zeichne Zeitreihen mit Millionen Zeilen, mehrere Linien pro Diagramm, Lücken, Strichmuster und gefüllte Flächen.
-source: 919122bea3f9
+source: 1654fbe5c974
 ---
 
 `createLinePlot` zeichnet Linien über einer gemeinsamen X-Achse. Spalten, Gesten, Befehle und
@@ -78,6 +78,21 @@ wählst du nur auf einer Achse in deren Einheiten aus, hier Windgeschwindigkeite
 von 13 bis 16 m/s.
 
 ::code{name="wind-selection"}
+
+### Titel der Y-Achsen gestalten
+
+Den Titel legst du mit `label` am jeweiligen Eintrag in `yAxes` fest. Standardmäßig
+liest du die Titel links von unten nach oben und rechts von oben nach unten.
+
+Mit `data-side` wählst du im CSS deiner App die Titel rechts aus und drehst sie
+so, dass du beide Seiten von unten nach oben liest. Mit `data-y-axis-id` hebst
+du den Titel der Achse `wind` hervor, auch wenn du sie nach links verschiebst.
+
+::code{name="y-axis-titles"}
+
+Sollen die Regeln nur für ein Diagramm gelten, gib `createDefaultLineAxes` die
+Option `className: 'wind-chart'`. Beginne dann beide Selektoren mit
+`.wind-chart .line-plot-overlay-y-title`.
 
 ## Farben, Breiten und Strichmuster
 

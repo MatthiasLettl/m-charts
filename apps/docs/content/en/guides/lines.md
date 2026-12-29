@@ -96,6 +96,30 @@ plot.commands.selectRectangle({
 });
 ```
 
+### Style Y-axis titles
+
+Set the title text with `label` on each entry in `yAxes`. By default, titles read
+from bottom to top on the left and from top to bottom on the right.
+
+In your app's CSS, use `data-side` to turn the titles on the right so both sides
+read from bottom to top. Use `data-y-axis-id` to make the `wind` title bolder
+even if you move the axis to the left.
+
+```css y-axis-titles
+.line-plot-overlay-y-title[data-side="right"] {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: rotate(-90deg);
+}
+
+.line-plot-overlay-y-title[data-y-axis-id="wind"] {
+  font-weight: 600;
+}
+```
+
+To limit the rules to one chart, pass `className: 'wind-chart'` to
+`createDefaultLineAxes`. Start both selectors with `.wind-chart .line-plot-overlay-y-title`.
+
 ## Colors, widths and dashes
 
 | Setting | Per line (`lines`, `series`) | Per row (`columns`) | For all |

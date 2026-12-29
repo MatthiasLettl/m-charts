@@ -28,7 +28,8 @@ the same way. The reference lists the options for [scatter plots and lines](/ref
 
 The axes take the text color of the page. To change parts, use the class names in your CSS,
 such as `scatter-fast-overlay-grid-line` or `line-plot-overlay-x-label`. The reference lists them.
-Any rule of yours wins over the defaults.
+Any rule of yours wins over the defaults. The line chart example shows how to
+[rotate the titles on one side and style a single Y axis](/guides/lines/#style-y-axis-titles).
 
 For axes of your own, leave out the default ones. `plot.commands.getLayout()` returns where
 each subplot lies. Draw again on `layoutchange`, and when the visible range changes:

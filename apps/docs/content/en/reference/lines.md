@@ -67,6 +67,11 @@ the hits by axis. Each filter carries the corresponding `yAxisId`.
 [Gestures](/reference/scatter/#gestures) and [Axes](/reference/scatter/#axes) there. The class names
 start with `line-plot-overlay` instead of `scatter-fast-overlay`.
 
+For each named Y axis, the title (`.line-plot-overlay-y-title`), axis line and
+group of ticks carry `data-side` (`left` or `right`) and `data-y-axis-id` (the
+`id` in `yAxes`). Use them to [style titles by side or axis](/guides/lines/#style-y-axis-titles).
+To style the wind tick labels, use `[data-y-axis-id="wind"] .line-plot-overlay-y-label`.
+
 ## Helpers
 
 | Function | Result |

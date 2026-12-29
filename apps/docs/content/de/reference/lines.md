@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Jede Option, jeder Befehl und jedes Ereignis eines Liniendiagramms.
-source: 6de122ec2164
+source: 5b35fa2a6456
 ---
 
 Wie du sie nutzt, beschreibt [Linien und Flächen](/guides/lines/).
@@ -67,6 +67,12 @@ Bei [benannten Y-Achsen](/guides/lines/#mehrere-y-achsen) gruppiert
 `createDefaultLineBindings` und `createDefaultLineAxes` nehmen die Optionen eines Streudiagramms, siehe dort
 [Gesten](/reference/scatter/#gesten) und [Achsen](/reference/scatter/#achsen). Die Klassennamen beginnen
 mit `line-plot-overlay` statt `scatter-fast-overlay`.
+
+Bei jeder benannten Y-Achse tragen der Titel (`.line-plot-overlay-y-title`), die
+Achsenlinie und die Gruppe der Teilstriche die Attribute `data-side` (`left` oder
+`right`) und `data-y-axis-id` (die `id` in `yAxes`). Damit kannst du
+[Titel nach Seite oder Achse gestalten](/guides/lines/#titel-der-y-achsen-gestalten).
+Die Werte an der Windachse erreichst du mit `[data-y-axis-id="wind"] .line-plot-overlay-y-label`.
 
 ## Helfer
 

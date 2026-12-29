@@ -848,6 +848,30 @@ plot.commands.selectRectangle({
 });
 ```
 
+#### Style Y-axis titles
+
+Set the title text with `label` on each entry in `yAxes`. By default, titles read
+from bottom to top on the left and from top to bottom on the right.
+
+In your app's CSS, use `data-side` to turn the titles on the right so both sides
+read from bottom to top. Use `data-y-axis-id` to make the `wind` title bolder
+even if you move the axis to the left.
+
+```css
+.line-plot-overlay-y-title[data-side="right"] {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: rotate(-90deg);
+}
+
+.line-plot-overlay-y-title[data-y-axis-id="wind"] {
+  font-weight: 600;
+}
+```
+
+To limit the rules to one chart, pass `className: 'wind-chart'` to
+`createDefaultLineAxes`. Start both selectors with `.wind-chart .line-plot-overlay-y-title`.
+
 ### Colors, widths and dashes
 
 | Setting | Per line (`lines`, `series`) | Per row (`columns`) | For all |
@@ -3300,7 +3324,8 @@ the same way. The reference lists the options for [scatter plots and lines](http
 
 The axes take the text color of the page. To change parts, use the class names in your CSS,
 such as `scatter-fast-overlay-grid-line` or `line-plot-overlay-x-label`. The reference lists them.
-Any rule of yours wins over the defaults.
+Any rule of yours wins over the defaults. The line chart example shows how to
+[rotate the titles on one side and style a single Y axis](https://m-charts.matthiaslettl.com/docs/guides/lines.md#style-y-axis-titles).
 
 For axes of your own, leave out the default ones. `plot.commands.getLayout()` returns where
 each subplot lies. Draw again on `layoutchange`, and when the visible range changes:
@@ -5074,6 +5099,11 @@ the hits by axis. Each filter carries the corresponding `yAxisId`.
 `createDefaultLineBindings` and `createDefaultLineAxes` take the options of a scatter plot, see
 [Gestures](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#gestures) and [Axes](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#axes) there. The class names
 start with `line-plot-overlay` instead of `scatter-fast-overlay`.
+
+For each named Y axis, the title (`.line-plot-overlay-y-title`), axis line and
+group of ticks carry `data-side` (`left` or `right`) and `data-y-axis-id` (the
+`id` in `yAxes`). Use them to [style titles by side or axis](https://m-charts.matthiaslettl.com/docs/guides/lines.md#style-y-axis-titles).
+To style the wind tick labels, use `[data-y-axis-id="wind"] .line-plot-overlay-y-label`.
 
 ### Helpers
 
