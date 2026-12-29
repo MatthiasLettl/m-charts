@@ -302,8 +302,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     return Number.isInteger(row) && row >= 0 && row < rowCount ? row : -1;
   }
   const toSourceIndex = (row: number) => columns.sourceIndex?.[row] ?? row;
-  const isOwnSource = () => hasOwnSource({ sourceIndex: columns.sourceIndex, x: { length: rowCount } });
   const getRow = (position: number) => order.getRow(position);
+
+  /** Whether the numbers of the rows are the only ones that they have. */
+  function isOwnSource(): boolean {
+    return hasOwnSource({ sourceIndex: columns.sourceIndex, x: { length: rowCount } });
+  }
 
   function toMask(sourceIndices: Uint32Array | readonly number[]): RowMask | null {
     if (sourceIndices.length === 0) return null;
