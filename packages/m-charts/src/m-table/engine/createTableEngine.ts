@@ -829,16 +829,18 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (selectedMask === null || isCounted()) return;
       const [mask, rows, search, length] = [selectedMask, order, searched, getMarkCount()];
       const isCurrent = () => !disposed && selectedMask === mask && order === rows;
+      const hasSameMarks = () => isCurrent() && getMarkCount() === length;
       if (search === null) {
         const counts = await runInSlices(countSelectedRows(rows, mask), isCurrent, true);
-        if (counts !== null) apply(counts, mask, rows);
+        if (counts !== null && isCurrent()) apply(counts, mask, rows);
         return;
       }
-      const found = await runInSlices(searchSelectionMarks(search, mask, length, canListRows()), () => isCurrent() && getMarkCount() === length);
+      const found = await runInSlices(searchSelectionMarks(search, mask, length, canListRows()), hasSameMarks);
+      if (!hasSameMarks()) return;
       if (found !== null) {
         selectedCounts = { counts: null, mask, order: rows, ...found };
         drawScrollbarMarks();
-      } else if (isCurrent() && getMarkCount() === length) isUncounted = true;
+      } else isUncounted = true;
     });
   }
 
@@ -1353,11 +1355,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const sources = new Set(resolved.map(({ source }) => source));
     for (const [id, { source }] of looks) if (!sources.has(source)) looks.delete(id);
     const knownCount = Math.min(before.rowCount, rowCount);
+    // Behind a filter, formulas share a mask that grows with the rows.
+    const hasOtherValueRows = (next: RowMask | undefined, known: RowMask | undefined): boolean =>
+      !(next !== undefined && known !== undefined && continues(next, known)) && !hasSameValueRows(next, known, knownCount);
     for (const { id, source, valueRows } of before.resolved) {
       if (!isAppending && !sources.has(source)) {
         domains.delete(id);
         levels.delete(id);
-      } else if (resolved.some((column) => column.id === id && !hasSameValueRows(column.valueRows, valueRows, knownCount))) {
+      } else if (resolved.some((column) => column.id === id && hasOtherValueRows(column.valueRows, valueRows))) {
         // Another filter in front of a formula.
         domains.delete(id);
         looks.delete(id);
