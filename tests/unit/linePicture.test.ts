@@ -526,18 +526,25 @@ for (const prepared of [false, true]) {
   });
   moving.resize(800, 400, 800);
   moving.getFrame();
-  const groups = [...moving['pictures']].filter(([key]) => key.startsWith('selection:')).map(([, pictures]) => pictures);
+  const pictures = [...moving['pictures']];
+  const groups = pictures.filter(([key]) => key.startsWith('selection:')).map(([, group]) => group);
   assert.equal(groups.length, 4);
-  let visible = false;
+  let visible = true;
   for (let frame = 1; frame <= 180; frame++) {
     const selectedSourceIndices = indices.subarray(indices.length / 4 + frame, 3 * indices.length / 4 + frame);
-    moving.update({ selectedSourceIndices, ...(frame === 10 && { viewport: viewport(4, 1) }) });
+    if (frame % 10 === 0) {
+      assert.ok(visible, `the selection search blocked the base lines before frame ${frame}`);
+      visible = false;
+      moving.update({ viewport: viewport(frame === 10 ? 4 : frame % 20 ? 2.8 : 5.7, 1) });
+    }
+    moving.update({ selectedSourceIndices });
     const { draws } = moving.getFrame(0, true);
-    if (frame >= 10 && frame < 20 && draws.some(({ kind }) => kind === 'line')) visible = true;
-    const active = [...moving['pictures'].values()].flatMap(({ next, shown }) => [next, shown]).filter((picture) => picture?.isPreparing);
-    assert.ok(active.length <= 2);
+    visible ||= draws.some(({ kind }) => kind === 'line');
+    for (const prefix of ['lines:', 'selection:']) {
+      const active = pictures.filter(([key]) => key.startsWith(prefix)).flatMap(([, { next, shown }]) => [next, shown]);
+      assert.ok(active.filter((picture) => picture?.isPreparing).length <= 1);
+    }
   }
-  assert.ok(visible, 'the selection search blocked the lines after the viewport jump');
   for (const { shown } of groups) {
     const { levels, seriesStart } = shown!.content.layers[0]!;
     assert.ok(!levels.isActive(seriesStart) && levels.isActive(seriesStart + rows / 2));

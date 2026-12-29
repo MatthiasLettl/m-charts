@@ -40,7 +40,7 @@ export const DEFAULT_LINE_THEME: Required<LineTheme> = {
 const MAX_FRAME_POINTS = 4000;
 /** At least for the first frame of a picture without an older one. Missing lines would be worse than one long frame. */
 const FIRST_PICTURE_MS = 30;
-/** Time for drawing visible lines even when searching the selection used up the frame. */
+/** Time per part even when the selection search used up the frame. */
 const MIN_PICTURE_MS = 1;
 /** Prepared beside the view, as a share of its width, so that a pan finds it. */
 const MARGIN_X = 0.3;
@@ -134,6 +134,10 @@ interface TableWork {
   readonly changedKeys: Set<string>;
   readonly columns: LineColumns;
   readonly steps: RowWork<LineTable>;
+}
+
+function getScissor({ bottom, top, left, right }: LineArea, x = left, end = right) {
+  return { height: bottom - top, width: end - x, x, y: top };
 }
 
 const NO_TRANSFORM: LineTransform = { scaleX: 1, scaleY: 1, x: 0, y: 0 };
@@ -673,7 +677,7 @@ export class LineScene {
     for (const run of areas) {
       const { area, id, plotId } = run;
       if (area === null) continue;
-      const scissor = { height: area.bottom - area.top, width: area.right - area.left, x: area.left, y: area.top };
+      const scissor = getScissor(area);
       const add = (out: LineDraw[], first: number, end: number, kind: LineDraw['kind'], baselinePx = 0, opacity = 1) => {
         if (end - first > 1) out.push({ baselinePx, count: end - first, first, kind, opacity, points, scissor, transform: NO_TRANSFORM });
       };
@@ -804,37 +808,42 @@ export class LineScene {
   private preparePictures(
     areas: ReturnType<LineScene['getAreas']>, parts: readonly LinePart[], startedAt: number, deadline: number, isMoving: boolean, limited: boolean,
   ): void {
-    const jobs = areas.flatMap((run) => run.area === null || run.start === run.end ? [] :
-      parts.map((part) => ({ run, part, pictures: this.getPictures(part, run.id) })));
-    // Search once for all scales, leaving time and both preparation slots for visible lines.
+    const visible = areas.filter((run) => run.area && run.start < run.end);
+    // Search once for all scales, leaving time and a separate slot for the base lines.
     const searching = parts.length > 1 && !this.findSelected((startedAt + deadline) / 2);
-    // A jump can abandon a strip. Give up its priority before scheduling work, so even
-    // when every strip was abandoned we can start drawing the new view in this frame.
-    if (limited) {
-      for (const { pictures, run } of jobs) {
-        if (pictures.lastReady < 0 && !pictures.next && pictures.shown) {
-          pictures.shown.trim(run.area!, true);
-          if (!pictures.shown.isPreparing) pictures.lastReady = startedAt;
+    if (limited) deadline = Math.max(deadline, performance.now() + MIN_PICTURE_MS * parts.length);
+    for (const part of parts) {
+      const jobs = visible.map((run) => ({ run, pictures: this.getPictures(part, run.id) }));
+      if (searching && part === 'selection') break;
+      // Abandoned strips lose their priority before scheduling. Even when all the
+      // strips were abandoned, we can start drawing the new view in this frame.
+      if (limited) {
+        for (const { pictures, run } of jobs) {
+          const { lastReady, next, shown } = pictures;
+          if (lastReady < 0 && !next && shown) {
+            shown.trim(run.area!, true);
+            if (!shown.isPreparing) pictures.lastReady = startedAt;
+          }
         }
+        jobs.sort((a, b) => a.pictures.lastReady - b.pictures.lastReady);
       }
-      jobs.sort((a, b) => a.pictures.lastReady - b.pictures.lastReady);
-      deadline = Math.max(deadline, performance.now() + MIN_PICTURE_MS);
-    }
-    const pending = new Map<string, number>();
-    let left = jobs.length;
-    for (const { run, part, pictures } of jobs) {
-      // Each unfinished picture holds a full coverage grid. Share the time between subplots.
-      const count = pending.get(run.plotId) ?? 0;
-      if (count >= 2) continue;
-      const now = performance.now();
-      const end = pictures.shown === null && pictures.next === null && part === 'lines' ? Math.max(deadline, startedAt + FIRST_PICTURE_MS) : deadline;
-      const share = (end - now) / Math.min(left, this.options.spec.plots.length * 2);
-      left--;
-      const ready = this.preparePicture(part, run, pictures, run.area!, now + share, isMoving, limited, searching && part === 'selection');
-      pictures.lastReady = ready ? now : -1;
-      if (!ready) {
-        this.isIncomplete = true;
-        pending.set(run.plotId, count + 1);
+      // One unfinished strip per part and subplot. A changing brush cannot take
+      // the slot that the base lines need after the next jump.
+      const until = part === 'lines' && parts.length > 1 && !searching ? (performance.now() + deadline) / 2 : deadline;
+      let left = jobs.length;
+      const pending = new Set<string>();
+      for (const { run, pictures } of jobs) {
+        if (pending.has(run.plotId)) continue;
+        const now = performance.now();
+        const end = !pictures.shown && !pictures.next && part === 'lines' ? Math.max(until, startedAt + FIRST_PICTURE_MS) : until;
+        const share = (end - now) / Math.min(left, this.options.spec.plots.length);
+        left--;
+        const ready = this.preparePicture(part, run, pictures, run.area!, now + share, isMoving, limited);
+        pictures.lastReady = ready ? now : -1;
+        if (!ready) {
+          this.isIncomplete = true;
+          pending.add(run.plotId);
+        }
       }
     }
     this.isIncomplete ||= searching || this.selectedRows !== this.options.selectedSourceIndices;
@@ -842,16 +851,15 @@ export class LineScene {
 
   /** Returns false when a picture needs to keep its preparation slot for the next frame. */
   private preparePicture(
-    part: LinePart, run: LineRun, pictures: LinePictures, area: LineArea, deadline: number, isMoving: boolean, limited: boolean, searching: boolean,
+    part: LinePart, run: LineRun, pictures: LinePictures, area: LineArea, deadline: number, isMoving: boolean, limited: boolean,
   ): boolean {
     const key = `${part}:${run.id}`;
-    // Finish work already holding a grid, even while the next selection is being searched.
+    // The next rows of a stream wait until the ones before are there.
     const current = pictures.next ?? pictures.shown;
-    if (current?.isPreparing && (searching || current.content === this.outdated.get(key)?.content)) {
-      if (!current.prepare(searching && current === pictures.next ? current.area : area, 0, deadline)) return false;
+    if (current?.isPreparing && current.content === this.outdated.get(key)?.content) {
+      if (!current.prepare(area, 0, deadline)) return false;
       if (current === pictures.next) this.showNext(pictures);
     }
-    if (searching) return true;
     const content = this.getContent(part, run);
     this.extendPictures(key, pictures, content, area);
     const finishStarted = isMoving || limited;
@@ -875,6 +883,8 @@ export class LineScene {
         pictures.isRestarted = true;
       }
       const isNew = pictures.next === null;
+      // The old picture only fills gaps now. Keep its complete strips but free its coverage grid.
+      if (isNew && limited) shown?.release(true);
       const next = pictures.next ??= new LinePicture(content, area, this.getDashLooks(content, area));
       // Following a view that gets wider and wider could take forever, so a picture only covers the one that it was made for.
       const isReady = finishStarted && !isNew ? next.prepare(next.area, 0, deadline) : next.prepare(area, isMoving ? this.getRoom(pictures, area) : 0, deadline);
@@ -945,7 +955,7 @@ export class LineScene {
           }
           if (from < left) rest.push([from, left]);
           if (right < to) rest.push([right, to]);
-          const scissor = { height: area.bottom - area.top, width: right - left, x: left, y: area.top };
+          const scissor = getScissor(area, left, right);
           const transform = strip.getTransform(area);
           for (const [kind, list] of [['area', 'areas'], ['line', 'lines'], ['mark', 'marks']] as const) {
             const chunks = strip.chunks.map((chunk) => chunk[list]);
@@ -1109,7 +1119,7 @@ export class LineScene {
       }
       draws.push({
         baselinePx: 0, count: hoverPoints.count - first, first, kind: 'mark', opacity: 1, points: hoverPoints, transform: NO_TRANSFORM,
-        scissor: { height: area.bottom - area.top, width: area.right - area.left, x: area.left, y: area.top },
+        scissor: getScissor(area),
       });
     }
     return draws;

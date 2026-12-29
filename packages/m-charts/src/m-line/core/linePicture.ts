@@ -184,11 +184,11 @@ export class LinePicture {
     }
   }
 
-  release(): void {
-    for (const strip of this.strips) strip.release();
+  /** A superseded picture can still supply its completed strips while the next one is drawn. */
+  release(onlyUnfinished = false): void {
+    this.trimStrips(Infinity, -Infinity, onlyUnfinished);
     this.replacement?.release();
     this.replacement = null;
-    this.strips.length = 0;
   }
 
   private setDataRange(): void {
