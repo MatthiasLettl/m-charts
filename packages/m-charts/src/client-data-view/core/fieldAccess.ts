@@ -67,17 +67,27 @@ export function createColumnCache(): ColumnCache {
 const MAX_DERIVED = 6;
 
 /** Creates something from the columns of these fields only once. */
-export function derive<Value>({ derived }: ColumnCache, name: string, fields: readonly ClientDataField[], create: () => Value): Value {
-  const inputs = fields.map(getColumnKey);
-  // Values have another order as numbers than as texts.
-  const key = [name, ...fields.map(({ kind }) => kind)].join();
-  const at = derived.findIndex((known) => known.name === key && known.inputs.length === inputs.length && known.inputs.every((input, index) => input === inputs[index]));
-  const entry = at < 0 ? { inputs, name: key, value: create() } : derived.splice(at, 1)[0]!;
+export function derive<Value>(cache: ColumnCache, name: string, fields: readonly ClientDataField[], create: () => Value): Value {
+  const { derived } = cache;
+  const at = findDerived(cache, name, fields);
+  const entry = at < 0 ? { inputs: fields.map(getColumnKey), name: getDerivedName(name, fields), value: create() } : derived.splice(at, 1)[0]!;
   // The one that was not in use for the longest time comes first.
   derived.push(entry);
   if (derived.length > MAX_DERIVED) derived.shift();
   return entry.value as Value;
 }
+
+/** Whether `derive` has this value already. */
+export const isDerived = (cache: ColumnCache, name: string, fields: readonly ClientDataField[]): boolean => findDerived(cache, name, fields) >= 0;
+
+function findDerived({ derived }: ColumnCache, name: string, fields: readonly ClientDataField[]): number {
+  const inputs = fields.map(getColumnKey);
+  const key = getDerivedName(name, fields);
+  return derived.findIndex((known) => known.name === key && known.inputs.length === inputs.length && known.inputs.every((input, index) => input === inputs[index]));
+}
+
+/** Values have another order as numbers than as texts. */
+const getDerivedName = (name: string, fields: readonly ClientDataField[]): string => [name, ...fields.map(({ kind }) => kind)].join();
 
 /** Keeps nothing that follows from other columns than the ones of these fields. */
 export function forgetColumns({ derived, epochs }: ColumnCache, fields: readonly ClientDataField[]): void {

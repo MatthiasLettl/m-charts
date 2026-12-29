@@ -6,7 +6,7 @@ import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { numberOnWorkers, sortColumn, type SortNumbers } from '../../plot-engine/core/sortThreads.js';
 import { BLOCK_ROWS, isNumberArray, type BlockReader } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
-import { createColumnCache, createNumberReader, derive, getColumnCodes, getExactTimes, getTimeNumbers, getTimeOrder, getUsedValues, type ColumnCache } from './fieldAccess.js';
+import { createColumnCache, createNumberReader, derive, getColumnCodes, getExactTimes, getTimeNumbers, getTimeOrder, getUsedValues, isDerived, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
 import { canonicalValue, compareValues, toBoolean } from './predicates.js';
@@ -15,8 +15,20 @@ import type { ClientDataField, ClientDataValue } from './types.js';
 
 /** With a smaller share of the rows, the others never take part in the sorting. */
 const FEW_ROWS = 1 / 3;
+/** The same when the order of all rows is known. */
+const FEW_ORDERED_ROWS = 1 / 10;
 /** With a smaller one, they take part when the same rows get in order again. */
 const MOST_ROWS = 0.95;
+
+/** All rows, one part after the other. */
+interface PartOrder {
+  /** Rows of the same part have the same numbers in all of them. Gone once the parts have numbers. */
+  keys: readonly SortNumbers[];
+  parts: RowParts | null;
+  isUsed: boolean;
+  /** Null when they are in this order already. */
+  readonly rows: Uint32Array | null;
+}
 
 /** The rows that a difference looks at. */
 interface DifferenceFields {
@@ -49,7 +61,7 @@ export function calculateDifferences(
   const fields = withExactTimes(given, cache);
   const appended = known && appendDifferences(fields, activeMask, cache, rowCount, known);
   if (appended) return appended;
-  const values = calculateAll(fields, activeMask, cache, rowCount);
+  const values = calculateAll({ ...fields, parts: fields.parts.map((field) => toTimeOrder(field, cache) ?? field) }, activeMask, cache, rowCount);
   // The next rows do not make them fewer.
   if (known && lastRows.get(known) === null) lastRows.set(values, null);
   return values;
@@ -57,37 +69,56 @@ export function calculateDifferences(
 
 /** Times that are texts or bigints take a detour for every row. */
 function withExactTimes(fields: DifferenceFields, cache: ColumnCache): DifferenceFields {
-  const isExact = (field: ClientDataField | undefined): field is ClientDataField => field !== undefined && getTimeNumbers(field) === null;
-  const input = isExact(fields.input) ? getExactTimes(fields.input, cache) : undefined;
-  const order = isExact(fields.order) ? getTimeOrder(fields.order, cache) : undefined;
-  const toField = (values: BigInt64Array) => ({ kind: 'datetime-ns', values }) as const;
-  return {
-    ...fields, ...(input && (input.rows ? { inputTimes: input.epochs } : { input: toField(input.epochs) })), ...(order && { order: toField(order) }),
-  };
+  const input = getTimeNumbers(fields.input) === null ? getExactTimes(fields.input, cache) : undefined;
+  const order = fields.order && toTimeOrder(fields.order, cache);
+  return { ...fields, ...(input && (input.rows ? { inputTimes: input.epochs } : { input: toTimeField(input.epochs) })), ...(order && { order }) };
+}
+
+const toTimeField = (values: BigInt64Array): ClientDataField => ({ kind: 'datetime-ns', values });
+
+function toTimeOrder(field: ClientDataField, cache: ColumnCache): ClientDataField | undefined {
+  const order = getTimeNumbers(field) === null ? getTimeOrder(field, cache) : undefined;
+  return order && toTimeField(order);
 }
 
 function calculateAll(fields: DifferenceFields, activeMask: RowMask, cache: ColumnCache, rowCount: number): Float64Array {
   const { direction, missingValue, order, parts: partFields } = fields;
   const orderFields = order === undefined ? [] : [order];
   const allFields = [...partFields, ...orderFields];
-  const share = allFields.length === 0 ? 1 : getRowMaskCount(activeMask) / rowCount;
+  const activeShare = allFields.length === 0 ? 1 : getRowMaskCount(activeMask) / rowCount;
+  const partOrderName = `order in ${partFields.length} parts`;
+  const isKnown = isDerived(cache, partOrderName, allFields) || orderFields.length > 0 && isDerived(cache, 'order', orderFields);
   // Rows without parts that are in order already need no sorting.
   const isOrdered = () => order === undefined || isInOrder(order);
-  if (share < FEW_ROWS || isFirstUse(partFields.length, allFields, cache) && share < MOST_ROWS && !(partFields.length === 0 && isOrdered())) {
+  if (activeShare < (isKnown ? FEW_ORDERED_ROWS : FEW_ROWS) ||
+    !isKnown && isFirstUse(partFields.length, allFields, cache) && activeShare < MOST_ROWS && !(partFields.length === 0 && isOrdered())) {
     return calculateOnce(fields, activeMask, cache, rowCount);
   }
+  const usesThreads = rowCount >= MIN_THREAD_ROWS && countWorkers() > 0;
   const codedParts = derive(cache, 'parts', partFields, () => findParts(partFields, cache, rowCount));
-  // A kernel needs the rows of many parts one part after the other.
-  const isGrouped = codedParts === null || codedParts.count > MAX_KERNEL_PARTS;
-  const { rows, ...parts } = isGrouped ? derive(cache, `order in ${partFields.length} parts`, allFields, () => orderParts(partFields, orderFields, cache, rowCount))
-    : { ...codedParts, rows: derive(cache, 'order', orderFields, () => isOrdered() ? null : sortByFields(orderFields, 0, cache, rowCount).rows) };
-  const { codes, count } = parts;
+  // A kernel needs the rows of many parts one part after the other, the loop only those without codes.
+  const hasMany = codedParts === null || codedParts.count > MAX_KERNEL_PARTS;
+  const isGrouped = codedParts === null || hasMany && usesThreads;
+  let parts = codedParts;
+  let rows: Uint32Array | null;
+  if (isGrouped) {
+    const known = derive(cache, partOrderName, allFields, () => orderParts(partFields, orderFields, cache, rowCount));
+    ({ parts, rows } = known);
+    // The next filters need a number for each part. Nobody knows yet whether there are any.
+    if (parts === null && !known.isUsed && !usesThreads) {
+      known.isUsed = true;
+      return subtractInOrder(fields, rowCount, known.keys, rows ?? createRowNumbers(rowCount), { mask: activeMask });
+    }
+    if (parts === null) [known.parts, known.keys] = [parts = numberParts(known, rowCount), []];
+  } else rows = derive(cache, 'order', orderFields, () => isOrdered() ? null : sortByFields(orderFields, 0, cache, rowCount).rows);
+  const { codes, count } = parts!;
   const isForward = direction === 'forward';
   const missing = missingValue === 'zero' ? 0 : NaN;
   const values = createSharedArray(Float64Array, rowCount);
-  const difference = rowCount < KERNEL_ROWS ? undefined : getDifferenceKernel(fields);
+  // On one core, a kernel takes longer for rows in another order than the loop.
+  const difference = rowCount < KERNEL_ROWS || !usesThreads && (rows !== null || hasMany && !isGrouped) ? undefined : getDifferenceKernel(fields);
   if (difference !== undefined && writeDifferences(
-    { difference, isForward, missing, parts: { ...parts, isGrouped }, rows: { mask: activeMask, op: 'mask' } }, rowCount, values, rows ?? undefined,
+    { difference, isForward, missing, parts: { ...parts!, isGrouped }, rows: { mask: activeMask, op: 'mask' } }, rowCount, values, rows ?? undefined,
   )) return values;
 
   const subtract = createSubtraction(fields, rowCount);
@@ -129,17 +160,26 @@ function calculateOnce(fields: DifferenceFields, activeMask: RowMask, cache: Col
     for (let index = 0; index < rows.length; index += 1) picked[index] = values[rows[index]!];
     return { kind: field.kind, values: picked };
   };
-  const { direction, missingValue, order, parts } = fields;
-  const missing = missingValue === 'zero' ? 0 : NaN;
+  const { order, parts } = fields;
   const isFew = rows.length < rowCount * FEW_ROWS;
   const allFields = [...parts, ...order === undefined ? [] : [order]];
   const { keys, rows: sorted } = isFew ? sortByFields(allFields.map(pick), parts.length, createColumnCache(), rows.length)
     : sortByFields(allFields, parts.length, cache, rowCount, rows.slice());
-  const subtract = createSubtraction(fields, rowCount, isFew);
+  return subtractInOrder(fields, rowCount, keys, sorted, isFew ? { picked: rows } : {});
+}
+
+/** The differences between sorted rows. The keys and the order can be those of some `picked` rows, or contain rows that the mask hides. */
+function subtractInOrder(
+  fields: DifferenceFields, rowCount: number, keys: readonly SortNumbers[], sorted: Uint32Array, { mask, picked }: { readonly mask?: RowMask; readonly picked?: Uint32Array },
+): Float64Array {
+  const { direction, missingValue } = fields;
+  const missing = missingValue === 'zero' ? 0 : NaN;
+  const subtract = createSubtraction(fields, rowCount, picked !== undefined);
   const values = createSharedArray(Float64Array, rowCount).fill(NaN);
   for (let index = 0, last = -1, previous = -1; index < sorted.length; index += 1) {
     const row = sorted[index]!;
-    const at = isFew ? rows[row]! : row;
+    if (mask !== undefined && (mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
+    const at = picked === undefined ? row : picked[row]!;
     let isPair = previous >= 0;
     for (let key = 0; key < keys.length && isPair; key += 1) isPair = isSameNumber(keys[key]![row]!, keys[key]![previous]!);
     const difference = isPair ? subtract(at, last) : NaN;
@@ -341,13 +381,17 @@ function getPartKey(value: ClientDataValue, kind: ClientDataField['kind']): Clie
   return key ?? canonicalValue(value);
 }
 
-/** All rows in the order of their parts and then of a field, null when they are in this order already. Rows that belong together have the same number. */
-function orderParts(
-  parts: readonly ClientDataField[], order: readonly ClientDataField[], cache: ColumnCache, rowCount: number,
-): RowParts & { readonly rows: Uint32Array | null } {
+/** All rows in the order of their parts and then of a field. */
+function orderParts(parts: readonly ClientDataField[], order: readonly ClientDataField[], cache: ColumnCache, rowCount: number): PartOrder {
   const { keys, rows } = sortByFields([...parts, ...order], parts.length, cache, rowCount);
-  const found = runNow(numberOnWorkers(rows, keys)) ?? numberRows(rows, keys);
-  return { ...found, rows: rows.every((row, index) => row === index) ? null : rows };
+  let sortedCount = 0;
+  while (sortedCount < rowCount && rows[sortedCount] === sortedCount) sortedCount += 1;
+  return { isUsed: false, keys, parts: null, rows: sortedCount === rowCount ? null : rows };
+}
+
+function numberParts({ keys, rows: order }: PartOrder, rowCount: number): RowParts {
+  const rows = order ?? createRowNumbers(rowCount);
+  return runNow(numberOnWorkers(rows, keys)) ?? numberRows(rows, keys);
 }
 
 /** Gives sorted rows with the same keys the same number. */

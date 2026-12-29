@@ -90,12 +90,13 @@ for (const rowCount of [700, KERNEL_ROWS * 3 + 99]) {
       const transformation: Difference = {
         direction: (index + input.length) % 2 === 0 ? 'backward' : 'forward', id: 'change', input, missingValue: index % 3 === 0 ? 'zero' : 'null', op: 'difference', output: 'change', ...options,
       };
-      // All rows, most of them, and a few. And the same with most of them twice, as only the second time orders all rows.
-      const steps = [[null, 'gt', 'eq'], ['gt', 'lt', 'eq']] as const;
+      // All rows, most of them, some and a few. And the same with most of them twice, as only the second time orders all rows.
+      const steps = [[null, 'gt', 'between', 'eq'], ['gt', 'lt', 'between', 'eq']] as const;
       for (const ops of rowCount > KERNEL_ROWS ? [steps[index % 2]!] : steps) {
         const view = createClientDataView({ dataset: { fields, rowCount }, state: { transformations: [transformation] } });
         for (const op of ops) {
-          if (op !== null) view.addFilter({ id: op, predicate: { field: 'group', op, value: { eq: 12, gt: 9, lt: 38 }[op] } });
+          if (op === 'between') view.addFilter({ id: op, predicate: { field: 'group', max: 19, min: 11, op } });
+          else if (op !== null) view.addFilter({ id: op, predicate: { field: 'group', op, value: { eq: 12, gt: 9, lt: 38 }[op] } });
           const { activeSourceIndices, fields: { change } } = view.evaluate();
           const expected = calculate(transformation, fields, Array.from(activeSourceIndices), rowCount);
           const at = expected.findIndex((value, row) => !Object.is(value + 0, (change!.values[row] as number) + 0));
@@ -164,7 +165,9 @@ for (const rowCount of [50, KERNEL_ROWS + 7]) {
       const values = times.map((time, row) => row % 11 === 5 && gaps.length > 0 ? gaps[row % gaps.length] : create(time, row));
       // Null has no clear place between bigints and texts.
       if (index === 3 && gaps.includes(null)) continue;
-      check({ group, input, order: { kind: 'datetime-ns', values } }, [{ orderBy: 'order' }, { orderBy: 'order', partitionBy: ['group'] }, { direction: 'forward', input: 'order', orderBy: 'order' }]);
+      check({ group, input, order: { kind: 'datetime-ns', values } }, [
+        { orderBy: 'order' }, { orderBy: 'order', partitionBy: ['group'] }, { direction: 'forward', input: 'order', orderBy: 'order' }, { partitionBy: ['order'] }, { direction: 'forward', partitionBy: ['order', 'group'] },
+      ]);
     }
   }
 }
