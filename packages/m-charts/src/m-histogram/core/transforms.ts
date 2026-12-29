@@ -1,5 +1,5 @@
 import { collectSourceIndices } from './sourceIndices.js';
-import { readHistogramBinRows } from './aggregation.js';
+import { listHistogramBins, readHistogramBinRows } from './aggregation.js';
 import { copyFields, once } from './lazyFields.js';
 import type {
   HistogramAggregationSet,
@@ -981,6 +981,7 @@ function createSelectionResult(input: {
   const binDescriptors = input.selectedBins.map(
     (selectedBin) => selectedBin.bin.descriptor,
   );
+  const binsBySubplot = new Map<HistogramSubplotBins, Set<number>>();
   let sourceIndicesAvailable = true;
   let pendingMembership = false;
   let selectedSourceCount = 0;
@@ -998,16 +999,14 @@ function createSelectionResult(input: {
       continue;
     }
 
-    if (materializeSourceIndices) {
-      const binSourceIndices = readHistogramBinRows(
-        selectedBin.subplot,
-        selectedBin.binIndex,
-        { isOrdered: false, limit: Infinity },
-      );
-      if (binSourceIndices.length < membership.count) {
-        sourceIndicesAvailable = false;
-      }
-      sourceIndices.push(binSourceIndices);
+    const bins = binsBySubplot.get(selectedBin.subplot) ?? new Set();
+    binsBySubplot.set(selectedBin.subplot, bins.add(selectedBin.binIndex));
+  }
+  if (materializeSourceIndices && sourceIndicesAvailable && !pendingMembership) {
+    for (const [subplot, bins] of binsBySubplot) {
+      const lists = listHistogramBins(subplot, bins);
+      if (lists === null) sourceIndicesAvailable = false;
+      else sourceIndices.push(...lists);
     }
   }
 

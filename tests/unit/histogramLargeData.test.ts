@@ -225,9 +225,9 @@ for (const size of [100, 60_000]) {
       const bins = new BinRows(column, { binCount: 3, firstBin: 0, last: 3, max: 3, min: 0, origin: 0, size: 1 }, { usesKernels });
       for (const limit of [5, 2_000, Infinity]) {
         looks = 0;
-        assert.deepEqual([...bins.read(2, mask, { isOrdered: true, limit })], sorted.slice(0, limit), `${name}, the first ${limit}`);
+        assert.deepEqual([...bins.read(new Set([2]), mask, { isOrdered: true, limit })], sorted.slice(0, limit), `${name}, the first ${limit}`);
         assert.ok(name !== 'equal' || limit === Infinity || looks < rowCount / 2, `${looks} looks for ${limit} rows`);
-        assert.deepEqual([...bins.read(2, mask, { isOrdered: false, limit })], rows.slice(0, limit), `${name}, any ${limit}`);
+        assert.deepEqual([...bins.read(new Set([2]), mask, { isOrdered: false, limit })], rows.slice(0, limit), `${name}, any ${limit}`);
       }
     }
   }

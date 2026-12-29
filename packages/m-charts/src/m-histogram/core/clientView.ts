@@ -90,7 +90,7 @@ export function evaluateHistogramClientView(
   // A filter makes new fields for formulas, but their numbers stay the same.
   const before = isSameSource && previous.mapping === mapping ? previous.result.columns : null;
   if (before !== null && Object.keys(valuesByParameter).every((key) => valuesByParameter[key] === before.valuesByParameter[key]) &&
-    describe(parameters) === describe(before.parameters)) ({ parameters, valuesByParameter } = before);
+    (parameters === before.parameters || describe(parameters) === describe(before.parameters))) ({ parameters, valuesByParameter } = before);
 
   const sourceStyleMode = binding.view.getState().sourceStyleMode ?? 'preserve';
   const fallback = JSON.stringify(defaultColor);

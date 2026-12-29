@@ -138,7 +138,9 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     const isLonger = !isSameData && known !== null && continues(columns, known.columns);
     const rows = isSameData ? known.rows : isLonger ? known.rows.extend(columns)
       : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
-    const schema = JSON.stringify(parameters);
+    // Times can have a text for each row. Another list of them only needs another state.
+    const schema = known?.parameters === parameters ? known.schema : JSON.stringify(parameters.map((parameter) => ({ ...parameter, epochNsValues: undefined })));
+    const hasSameTimes = known?.parameters.every(({ epochNsValues }, index) => epochNsValues === parameters[index]?.epochNsValues);
     if (!isSameData) {
       if (!isLonger) {
         this.clearCaches();
@@ -156,7 +158,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     this.setupMs = performance.now() - startedAt;
     return {
       columns, parameters, rows, schema,
-      state: isSameData && known.schema === schema ? known.state : prepareHistogramRows(rows, { parameters }),
+      state: isSameData && hasSameTimes && known.schema === schema ? known.state : prepareHistogramRows(rows, { parameters }),
     };
   }
 }

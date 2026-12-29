@@ -67,3 +67,31 @@ for (const rows of [64, KERNEL_ROWS + 640]) {
 }
 
 console.log('Selected bars keep their rows.');
+
+// The rows of all bars, by bar and value, stay the same list for another selection. Other filters pick from the same order.
+for (const rows of [200, 40_000]) {
+  const values = Float64Array.from({ length: rows }, (_, row) => row * 7919 % 1009 / 10);
+  const columns = { ids: { length: rows } as string[], sourceIndex: Uint32Array.from(values, (_, row) => row * 3), valuesByParameter: { y: values } };
+  const create = (activeMask?: Uint32Array) => mount(createElement() as HTMLElement, { columns: { ...columns, activeMask }, spec } as never);
+  const read = (plot: ReturnType<typeof create>) => plot.commands.getStateSnapshot().aggregation.subplots[0]!;
+  const plot = create();
+  const { bins, sourceIndices } = read(plot);
+  const list = Array.from(sourceIndices!, (id) => id / 3);
+  assert.equal(new Set(list).size, rows);
+  for (const [bin, { descriptor, membership: { count, offset } }] of bins.entries()) {
+    const own = list.slice(offset, offset + count);
+    assert.ok(own.every((row, index) => values[row]! >= descriptor.min! && (index === 0 || values[own[index - 1]!]! <= values[row]!)), `bar ${bin}`);
+  }
+  plot.commands.selectBins({ binIndices: [1], subplotId: 'a' });
+  assert.equal(read(plot).sourceIndices, sourceIndices);
+  for (const [part, divisor] of [2, 5, 3].entries()) {
+    const mask = createRowMask(Uint32Array.from({ length: Math.ceil(rows / divisor) }, (_, index) => index * divisor), rows);
+    plot.update({ columns: { ...columns, activeMask: mask } });
+    const expected = list.filter((row) => row % divisor === 0).map((row) => row * 3);
+    assert.deepEqual([...read(plot).sourceIndices!], expected, `${rows} rows, filter ${part}`);
+    const other = create(mask);
+    assert.deepEqual([...read(other).sourceIndices!], expected);
+    other.dispose();
+  }
+  plot.dispose();
+}

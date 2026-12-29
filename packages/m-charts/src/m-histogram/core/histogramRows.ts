@@ -16,6 +16,7 @@ import { encodeColors, isMany, reuseClasses, type EncodedColors, type ManyColors
 import { SelectedRows } from './selectedRows.js';
 import { getCollectedMask } from './sourceIndices.js';
 import type { HistogramColumns, HistogramPlotSpec, HistogramRange, HistogramValueColumn } from './types.js';
+import { ValueOrder } from './valueOrder.js';
 
 // Only projections of an immutable client view can share a sorted index
 // across column objects. A fresh raw object may wrap refilled buffers.
@@ -90,7 +91,7 @@ export class NumberRows {
   readonly byNumber: BinRows | null;
   readonly wide: WideBins;
 
-  constructor(readonly values: NumberColumn, private readonly means: CountMeans) {
+  constructor(readonly values: NumberColumn, private readonly means: CountMeans, readonly order = new ValueOrder(values, means)) {
     this.byNumber = createNumberBins(values, means);
     this.wide = new WideBins(values, means);
     const { counted, extent } = firstLooks.get(values) ?? {};
@@ -100,11 +101,14 @@ export class NumberRows {
 
   /** The same column with new rows at its end. */
   extend(values: NumberColumn): NumberRows {
-    const next = new NumberRows(values, this.means);
+    const next = new NumberRows(values, this.means, values === this.values ? this.order : undefined);
     if (this.byNumber !== null) next.byNumber?.extend(this.byNumber);
     next.wide.extend(this.wide);
     next.earlier = this.extent ? { ...this.extent, rowCount: this.values.length } : this.earlier;
-    if (values !== this.values) markAppended(values, this.values);
+    if (values !== this.values) {
+      markAppended(values, this.values);
+      this.order.stop();
+    }
     return next;
   }
 

@@ -51,7 +51,7 @@ import {
   type HistogramRendererOptions,
 } from '../core/index.js';
 import {
-  createBinSizeLookup, getPendingCounts, getReadyBins, getRequestedBinSize, readHistogramBinRows, selectHistogramBins, withBuildMs,
+  createBinSizeLookup, getPendingCounts, getReadyBins, getRequestedBinSize, listHistogramBins, readHistogramBinRows, selectHistogramBins, withBuildMs,
   type HistogramBuildRequest,
 } from '../core/aggregation.js';
 import { histogramIndexKey } from '../core/histogramRows.js';
@@ -1566,13 +1566,12 @@ export function createHistogramEngine(
     for (const subplot of new Set(selectedBins.map((match) => match.subplot))) {
       const matches = selectedBins.filter((match) => match.subplot === subplot);
       if (!matches.every(({ bin }) => bin.membership?.sourceIndicesAvailable)) return null;
-      const rows = selectHistogramBins(subplot, new Set(matches.map(({ binIndex }) => binIndex)));
+      const bins = new Set(matches.map(({ binIndex }) => binIndex));
+      const rows = selectHistogramBins(subplot, bins);
+      const found = rows === null ? listHistogramBins(subplot, bins) : [];
+      if (found === null) return null;
       if (rows !== null) selected = selected.merge(rows);
-      else for (const { bin, binIndex } of matches) {
-        const sourceIndices = readHistogramBinRows(subplot, binIndex, { isOrdered: false, limit: Infinity });
-        if (sourceIndices.length < bin.membership!.count) return null;
-        lists.push(sourceIndices);
-      }
+      lists.push(...found);
     }
     return lists.length === 0 ? selected : selected.merge(SelectedRows.fromList(collectSourceIndices(lists)));
   }

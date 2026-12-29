@@ -53,7 +53,8 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - **Selections** list their rows only when you read `sourceIndices`, also if your `sourceIndex` just numbers the rows. To mark
   15 of 20 million points takes a few milliseconds instead of 50 to 160. Among a million rows with numbers of your own in
   `sourceIndex`, 100,000 selected ones are found in 7 ms instead of 110.
-- **Histograms** count bars, colors and the selection in one pass. They need about 400 MB less memory with 100 million rows.
+- **Histograms** count bars, colors and the selection in one pass. They need about 400 MB less memory with 100 million rows. On
+  a page without threads, they still put the rows of a column in order, but only once more views of them follow.
 - **Parallel coordinates** count colored lines for each pair of axes on all cores or on the graphics card, and keep the counts
   of earlier zooms and orders of the axes. Axes with times start 5 times
   faster, are ready for filters 100 times faster, and need a fifth of the memory.

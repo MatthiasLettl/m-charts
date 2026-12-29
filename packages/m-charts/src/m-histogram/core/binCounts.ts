@@ -302,30 +302,73 @@ function* countInLoops(
   values: NumberColumn, grid: BinGrid, { colors, marks, mask }: CountedRows, classCount: number, parts: readonly RowPart[],
 ): RowWork<BinCounts> {
   const result = createCounts(grid, classCount, marks !== null);
-  const classes = new Uint32Array(classCount > 0 ? ROWS_PER_LOOP + 32 : 0);
-  for (const [start, end] of splitRows(parts, ROWS_PER_LOOP)) {
-    const firstClass = start - start % 32;
-    if (classCount > 0) colors!.classes!.read(firstClass, classes.subarray(0, end - firstClass));
-    for (let row = start; row < end; row += 1) {
-      if (!hasRow(mask, row)) continue;
-      const value = values[row]!;
-      const bin = classifyValue(grid, value);
-      if (bin < 0) {
-        if (bin !== OUTSIDE) result.dropped += 1;
-        continue;
+  const steps = splitRows(parts, ROWS_PER_LOOP);
+  const size = steps.reduce((most, [start, end]) => Math.max(most, end - start), 0);
+  const block = new Float64Array(size);
+  const places = new Int32Array(size);
+  const classes = new Uint32Array(classCount > 0 ? size + 32 : 0);
+  const [counts, marked] = [new Uint32Array(grid.binCount - OUTSIDE), new Uint32Array(grid.binCount - OUTSIDE)];
+  for (const [start, end] of steps) {
+    // The same loops for numbers of all kinds stay fast.
+    block.set(values.subarray(start, end));
+    findPlaces(block, grid, end - start, places);
+    countPlaces(places, mask, null, start, end, counts);
+    if (marks !== null) countPlaces(places, marks, mask, start, end, marked);
+    if (classCount > 0) {
+      const firstClass = start - start % 32;
+      colors!.classes!.read(firstClass, classes.subarray(0, end - firstClass));
+      for (let row = start; row < end; row += 1) {
+        const bin = places[row - start]! + OUTSIDE;
+        if (bin < 0 || !hasRow(mask, row)) continue;
+        const place = bin * classCount + classes[row - firstClass]!;
+        result.counts[place]! += 1;
+        setFirst(result, place, block[row - start]!, row);
       }
-      if (marks !== null && hasRow(marks, row)) result.marked![bin]! += 1;
-      if (classCount === 0) {
-        result.counts[bin]! += 1;
-        continue;
-      }
-      const place = bin * classCount + classes[row - firstClass]!;
-      result.counts[place]! += 1;
-      setFirst(result, place, value, row);
     }
     yield;
   }
+  if (classCount === 0) result.counts.set(counts.subarray(-OUTSIDE));
+  result.marked?.set(marked.subarray(-OUTSIDE));
+  result.dropped = counts[-1 - OUTSIDE]!;
   return result;
+}
+
+/** How far the result of `classifyValue` is from `OUTSIDE`, for the first values. */
+function findPlaces(values: Float64Array, { binCount, firstBin, last, max, min, origin, size }: BinGrid, count: number, places: Int32Array): void {
+  for (let index = 0; index < count; index += 1) {
+    const value = values[index]!;
+    const bin = value === last ? binCount - 1 : Math.floor((value - origin) / size) - firstBin;
+    places[index] = !(value >= min && value <= max) ? 0 : bin >= 0 && bin < binCount ? bin - OUTSIDE : -1 - OUTSIDE;
+  }
+}
+
+/** Marks the visible rows of some bins from `start` on, a multiple of 32, whose marks are zero and begin at the word `at`. */
+export function markInLoops(
+  values: NumberColumn, grid: BinGrid, bins: ReadonlySet<number>, mask: RowMask | null, start: number, end: number, marks: Uint32Array, at: number,
+): void {
+  const block = new Float64Array(Math.min(ROWS_PER_LOOP, end - start));
+  const places = new Int32Array(block.length);
+  const isMarked = Uint8Array.from({ length: grid.binCount - OUTSIDE }, (_, place) => Number(bins.has(place + OUTSIDE)));
+  for (const [first, last] of splitRows([[start, end]], ROWS_PER_LOOP)) {
+    block.set(values.subarray(first, last));
+    findPlaces(block, grid, last - first, places);
+    for (let row = first, word = at + (first - start) / 32; row < last; word += 1) {
+      const next = Math.min(last, row + 32);
+      let bits = 0;
+      for (let bit = 0; row < next; row += 1, bit += 1) bits |= isMarked[places[row - first]!]! << bit;
+      marks[word] = mask === null ? bits : bits & (mask[(row - 1) >>> 5] ?? 0);
+    }
+  }
+}
+
+/** Counts the rows that both masks have. Without branches, which would often be wrong. */
+function countPlaces(places: Int32Array, mask: RowMask | null, other: RowMask | null, start: number, end: number, counts: Uint32Array): void {
+  for (let row = start; row < end;) {
+    const next = Math.min(end, row - row % 32 + 32);
+    let bits = (mask === null ? -1 : mask[row >>> 5] ?? 0) & (other === null ? -1 : other[row >>> 5] ?? 0);
+    bits >>>= row % 32;
+    for (; row < next; row += 1, bits >>>= 1) counts[places[row - start]!]! += bits & 1;
+  }
 }
 
 /**

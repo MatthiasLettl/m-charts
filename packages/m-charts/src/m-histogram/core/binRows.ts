@@ -6,7 +6,7 @@ import { createRowCounter, createRowRunner, MIN_KERNEL_ROWS, type RowKernel } fr
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
-  addRows, assignBins, countBins, countBinsLater, followCounts, followMarks, hasRow, sumNumbers, toKernel,
+  addRows, countBins, countBinsLater, followCounts, followMarks, hasRow, markInLoops, sumNumbers, toKernel,
   type BinCounts, type CountedRows, type NumberColumn, type RowPart,
 } from './binCounts.js';
 import { classifyValue, createBinCells, createNumberGrid, type BinCells, type BinGrid } from './binGrid.js';
@@ -14,6 +14,7 @@ import { BinStack, type ColorCount } from './binStack.js';
 import { isMany, type ManyColors, type RowColors } from './colorClasses.js';
 import { SelectedRows } from './selectedRows.js';
 import type { HistogramRange } from './types.js';
+import { ValueOrder } from './valueOrder.js';
 
 /** Rows of one step, a multiple of those of a kernel. */
 const ROWS_PER_MARK = 1 << 20;
@@ -262,6 +263,7 @@ export class BinRows {
     readonly values: NumberColumn, readonly grid: BinGrid, private readonly means: CountMeans,
     private readonly measure: () => RowWork<unknown> = function* () {}, private readonly byNumber: BinRows | null = null,
     private readonly findShared: (grid: BinGrid) => SharedBins | null = () => null,
+    private readonly order = new ValueOrder(values, means),
   ) {}
 
   /** Goes on from the counts of the same bins with the first rows of the same column. */
@@ -285,7 +287,7 @@ export class BinRows {
   countOpenRows(request: BinRequest): number {
     if (this.followsStacks(request)) return 0;
     const rows = findKnownRows(request);
-    return rows !== null && this.isCounted(rows) ? 0
+    return rows !== null && (this.isCounted(rows) || this.order.canCount(rows)) ? 0
       : this.values.length - ((this.getSource(request) ?? this).findEarlier(request)?.rowCount ?? 0);
   }
 
@@ -323,7 +325,7 @@ export class BinRows {
     if (isMany(colors) && this.findStacks(colors, mask) === null) return counting;
     // Then there is nothing to count.
     const rows = this.isWholeAndCounted(request) ? null : findKnownRows(request);
-    if (rows === null ? this.isWholeAndCounted(request) : this.isCounted(rows)) counting.read();
+    if (rows === null ? this.isWholeAndCounted(request) : this.isCounted(rows) || this.order.canCount(rows)) counting.read();
     return counting;
   }
 
@@ -364,8 +366,10 @@ export class BinRows {
     // The graphics card would first need the class of every row.
     const [first, second] = rows.colors?.classes ? [countOnThreads, countElsewhere] : [countElsewhere, countOnThreads];
     const counted = await first() ?? await second();
-    if (counted !== null) this.keep(request, rows, counted);
-    return counted !== null;
+    if (counted === null) return false;
+    this.order.expect(rows.mask);
+    this.keep(request, rows, counted);
+    return true;
   }
 
   private *prepare(request: BinRequest): RowWork<CountedRows> {
@@ -455,13 +459,18 @@ export class BinRows {
     if (earlier !== null) return yield* addRows(values, grid, earlier.counted, earlier.rowCount, rows, usesKernels);
     const known = this.getKnown(rows);
     const isKnown = this.hasCounts(rows);
+    const ordered = isKnown ? null : this.order.count(grid, rows);
+    if (ordered !== null) return ordered;
     const counted = known === null ? null : isKnown ? known.counted : yield* followCounts(values, grid, known.counted, known.rows, rows);
-    if (counted === null) return yield* countBins(values, grid, rows, usesKernels);
+    if (counted === null) {
+      this.order.expect(rows.mask);
+      return yield* countBins(values, grid, rows, usesKernels);
+    }
     if (rows.marks === null) return { ...counted, marked: null };
     if (isKnown && known!.rows.marks === rows.marks) return counted;
     const marked = known!.rows.marks && (yield* followMarks(values, grid, known!.counted.marked!, known!.rows.marks, rows.marks));
     return {
-      ...counted, marked: marked ?? (yield* countBins(values, grid, { colors: null, marks: null, mask: rows.marks }, usesKernels)).counts,
+      ...counted, marked: marked ?? this.order.count(grid, rows)?.marked ?? (yield* countBins(values, grid, { colors: null, marks: null, mask: rows.marks }, usesKernels)).counts,
     };
   }
 
@@ -692,15 +701,16 @@ export class BinRows {
     /** Marks rows from `start` on, a multiple of 32, whose marks are zero and begin at the word `at`. */
     const mark = (start: number, end: number, rows: Uint32Array, at: number) => {
       if (runner !== null) runner.run(start, end, rows, at);
-      else for (let row = start; row < end; row += 1) if (hasRow(mask, row) && bins.has(classifyValue(grid, values[row]!))) rows[at + ((row - start) >>> 5)]! |= 1 << (row & 31);
+      else markInLoops(values, grid, bins, mask, start, end, rows, at);
     };
     return { mark, runner };
   }
 
-  /** Rows of a bin that the mask shows. */
-  read(bin: number, mask: RowMask | null, { isOrdered, limit }: ReadOptions): Uint32Array {
+  /** Rows of some bins that the mask shows. */
+  read(bins: ReadonlySet<number>, mask: RowMask | null, { isOrdered, limit }: ReadOptions): Uint32Array {
     const { values } = this;
-    const bins = new Set([bin]);
+    if (isOrdered && this.order.isKnown) return this.order.list(this.grid, mask, bins, limit);
+    if (isOrdered) this.order.expect(mask);
     let first: Uint32Array = new Uint32Array(0);
     let size = limit === Infinity ? values.length : MIN_ROWS_PER_READ;
     let search = this.search(bins, mask);
@@ -722,19 +732,8 @@ export class BinRows {
   }
 
   /** Rows of all bins, one bin after the other. */
-  readAll(mask: RowMask | null, counts: ArrayLike<number>): Uint32Array {
-    const next = new Uint32Array(counts.length + 1);
-    for (let bin = 0; bin < counts.length; bin += 1) next[bin + 1] = next[bin]! + counts[bin]!;
-    const starts = next.slice();
-    const result = new Uint32Array(starts[counts.length]!);
-    assignBins(this.values, this.grid, this.means.usesKernels, (bins, firstRow) => {
-      for (let index = 0; index < bins.length; index += 1) {
-        const bin = bins[index]!;
-        if (bin >= 0 && hasRow(mask, firstRow + index)) result[next[bin]!++] = firstRow + index;
-      }
-    });
-    for (let bin = 0; bin < counts.length; bin += 1) sortRows(result.subarray(starts[bin], starts[bin + 1]), this.values);
-    return result;
+  readAll(mask: RowMask | null): Uint32Array {
+    return this.order.list(this.grid, mask);
   }
 
   /** Visible rows with this value. */

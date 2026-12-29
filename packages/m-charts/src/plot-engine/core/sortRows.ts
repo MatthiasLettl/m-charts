@@ -44,10 +44,13 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
   if (range.isSorted) return;
 
   const { max, min } = range;
-  const passes = length < MANY ? 2 : 3;
+  const maxPasses = length < MANY ? 2 : 3;
+  // Whole numbers that are not too far apart are keys as they are. Categories only take one pass.
+  const isExact = isWholeColumn(values) && max - min < 2 ** (maxPasses * DIGIT);
+  const passes = isExact ? Math.max(1, Math.ceil(Math.log2(max - min + 1) / DIGIT)) : maxPasses;
   // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.
   const unit = max - min === Infinity ? 0.25 : max - min < 1e-290 ? 2 ** 300 : 1;
-  const scale = (2 ** Math.min(32, passes * DIGIT) - 1) / (max * unit - min * unit);
+  const scale = isExact ? 1 : (2 ** Math.min(32, passes * DIGIT) - 1) / (max * unit - min * unit);
   let keys: Uint32Array = new Uint32Array(length);
   const counts = new Uint32Array(DIGITS * passes);
   for (let start = 0; start < length; start += ROWS_PER_STEP) {
@@ -72,6 +75,7 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
     [keys, nextKeys] = [nextKeys, keys];
   }
   if (source !== rows) rows.set(source);
+  if (isExact) return;
 
   for (let start = 0, end = 1, pause = ROWS_PER_STEP; end <= length; end += 1) {
     if (end >= pause) {
@@ -84,6 +88,9 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
     start = end;
   }
 }
+
+const isWholeColumn = (values: ArrayLike<number>): boolean =>
+  ArrayBuffer.isView(values) && !(values instanceof Float32Array || values instanceof Float64Array);
 
 interface ValueRange {
   isSorted: boolean;

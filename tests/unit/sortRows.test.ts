@@ -12,6 +12,10 @@ const columns: Record<string, (length: number) => ArrayLike<number>> = {
   extreme: (length) => Float64Array.from({ length }, () => [0, -0, 5e-324, -1e-300, 1.7e308, -1.7e308][Math.floor(random() * 6)]!),
   floats: (length) => Float32Array.from({ length }, () => random() - 0.5),
   oneFar: (length) => Float64Array.from({ length }, (_, index) => index === 5 ? 1e200 : random()),
+  // Whole numbers that are their own keys, in one pass or in two, and some that are too far apart for that.
+  categories: (length) => Uint32Array.from({ length }, () => 4_294_967_295 - Math.floor(random() * 2048)),
+  numbers: (length) => Int32Array.from({ length }, () => Math.floor(random() * 4_000_000) - 2_000_000),
+  wide: (length) => Int32Array.from({ length }, () => Math.floor(random() * 2 ** 32) - 2 ** 31),
   repeated: (length) => Int16Array.from({ length }, () => Math.floor(random() * 9) - 4),
   // Less than one step of a 32-bit float apart.
   similar: (length) => Float64Array.from({ length }, () => 1 + Math.floor(random() * 50) * Number.EPSILON),
