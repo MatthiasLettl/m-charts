@@ -1,4 +1,6 @@
+import { OPAQUE } from '../../client-data-view/core/chartProjection.js';
 import { isSamePlace } from '../../client-data-view/core/renewedValues.js';
+import { isRowMarked, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { getPaintedRows } from '../../client-data-view/core/styles.js';
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
@@ -268,25 +270,28 @@ function isLonger(known: unknown, next: unknown): boolean {
   return keys.length === Object.keys(next).length && keys.every((key) => key === 'zones' || isLonger((known as Record<string, unknown>)[key], (next as Record<string, unknown>)[key]));
 }
 
-/** Whether a painting gives any row from `from` on another color than `color`. */
-export function hasOtherColor(painting: RowPainting, rowCount: number, color: number, from = 0): boolean {
+/** Whether a painting gives one of the rows from `from` on another color than `color`. With a mask, only its rows count. */
+export function hasOtherColor(painting: RowPainting, rowCount: number, color: number, from = 0, mask?: RowMask): boolean {
+  const { base, fade, paints } = painting;
+  const changed = [...paints, ...fade?.paints ?? []].filter((paint) => !(paint.op === 'constant' && fade?.paints.includes(paint) && paint.value === OPAQUE));
+  const isPlain = base === color && (fade === undefined || fade.base === OPAQUE);
+  // Only looks at colors where a rule changes a row.
+  const runner = createRowRunner({ args: [
+    mask === undefined ? { op: 'all' } : { mask, op: 'mask' },
+    !isPlain ? { op: 'all' } : changed.length === 0 ? { op: 'none' } : { args: changed.map(getPaintedRows), op: 'or' },
+  ], op: 'and' });
   const painter = createRowPainter(painting)!;
-  const block = new Uint32Array(Math.min(rowCount, 1 << 15));
-  for (let start = from - from % 32; start < rowCount; start += block.length) {
-    const colors = block.subarray(0, Math.min(block.length, rowCount - start));
-    painter.paint(start, start + colors.length, colors, 0);
-    if (colors.some((found) => found !== color)) return true;
-  }
-  return false;
-}
-
-/** Whether a rule changes one of the rows of `mask`, from the row `from` on. True where no kernel can tell. */
-export function paintsAnyRow({ fade, paints }: RowPainting, mask: Uint32Array, rowCount: number, from = 0): boolean {
-  const painted = { args: [...paints, ...fade?.paints ?? []].map(getPaintedRows), op: 'or' } as const;
-  const runner = createRowRunner({ args: [{ mask, op: 'mask' }, painted], op: 'and' });
-  if (runner === null) return true;
-  for (let start = from - from % 32; start < rowCount; start += ROWS_PER_ENCODING) {
-    if (runner.run(start, Math.min(rowCount, start + ROWS_PER_ENCODING)).markedCount > 0) return true;
+  const block = new Uint32Array(Math.min(rowCount, KERNEL_ROWS));
+  const first = from - from % 32;
+  for (let start = first, end; start < rowCount; start = end) {
+    // Mostly, one of the first rows has a color.
+    end = Math.min(rowCount, start + (start === first ? KERNEL_ROWS : ROWS_PER_ENCODING));
+    if (runner?.run(start, end).markedCount === 0) continue;
+    for (let at = start; at < end; at += block.length) {
+      const colors = block.subarray(0, Math.min(block.length, end - at));
+      painter.paint(at, at + colors.length, colors, 0);
+      if (colors.some((found, index) => found !== color && (mask === undefined || isRowMarked(mask, at + index)))) return true;
+    }
   }
   return false;
 }

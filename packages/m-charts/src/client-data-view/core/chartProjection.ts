@@ -79,7 +79,7 @@ export function createClientRowPainting(
     // Few colors only need another palette.
     const faded = opacity.constant === undefined || typeof base !== 'number' ? undefined : paints.map((paint) => fadePaint(paint, opacity.constant!));
     return faded === undefined || faded.includes(null)
-      ? { ...painting, fade: { base: ONE, paints: opacities } }
+      ? { ...painting, fade: { base: OPAQUE, paints: opacities } }
       : { ...painting, base: fadeColor(base as number, opacity.constant!), paints: faded as readonly RowPaint[] };
   }
   // The colors of the source have its opacity already, which an opacity of the view replaces. A color of the view gets it.
@@ -89,13 +89,13 @@ export function createClientRowPainting(
   const colored = { args: paints.map(getPaintedRows), op: 'or' } as const;
   const replaced = { args: [{ args: opacities.map(getPaintedRows), op: 'or' }, { arg: colored, op: 'not' }], op: 'and' } as const;
   return { ...painting, fade: {
-    base: ONE, paints: [...paintSource(colored), ...opacities],
-    ...(source !== undefined && opacities.length > 0 && { known: { base: ONE, paints: paintSource(replaced) } }),
+    base: OPAQUE, paints: [...paintSource(colored), ...opacities],
+    ...(source !== undefined && opacities.length > 0 && { known: { base: OPAQUE, paints: paintSource(replaced) } }),
   } };
 }
 
-/** The bits of a 32-bit float. */
-const ONE = 0x3f80_0000;
+/** An opacity of one, as the bits of a 32-bit float. */
+export const OPAQUE = 0x3f80_0000;
 
 /** One word for each color, or null when only a loop can read them. */
 function toWords(colors: ArrayLike<number>, packed: boolean, rowCount: number): Uint32Array | null {
