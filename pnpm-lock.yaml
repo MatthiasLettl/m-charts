@@ -118,9 +118,9 @@ importers:
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@8.4.5(@types/node@22.19.21)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))
-      '@versatiles/versatiles-rs':
-        specifier: 5.21.0
-        version: 5.21.0
+      '@versatiles/container':
+        specifier: 2.4.0
+        version: 2.4.0
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5
@@ -1626,61 +1626,9 @@ packages:
   '@ungap/structured-clone@1.4.0':
     resolution: {integrity: sha512-1mEZtMKPM09vDmQt5y7YvmN2+DFTP7Tg0EWXdic8/C6VRnpb33e4ghisCIE3WZjsE2N8mf+QV1Zqh7ZFYLWInQ==}
 
-  '@versatiles/versatiles-rs-darwin-arm64@5.21.0':
-    resolution: {integrity: sha512-PP/rBjD4qMhTs4FAUNVjBHyX6fb8QkOnuLI/ayI2vp39Lg8nqXlRcdinyur5HgyrvA0SO8wTOH6W44vVoFocaA==}
-    engines: {node: '>= 22'}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@versatiles/versatiles-rs-darwin-x64@5.21.0':
-    resolution: {integrity: sha512-HGKj1XOFeo7sfSnsWTQy6qTg2tA8NL7aCpjzfEIqfAiZmG2xCvOrd1KQRqTGb3WfLH+Ba0d2/BEeESM9lUSzWg==}
-    engines: {node: '>= 22'}
-    cpu: [x64]
-    os: [darwin]
-
-  '@versatiles/versatiles-rs-linux-arm64-gnu@5.21.0':
-    resolution: {integrity: sha512-pCxDdNdxUE5dDivcTgF79qPJWo2IPjuVUj3BzKTnc5VRcextDJV2w0EdwNaX9LmzKRx+fmlj4EZiwHTgMDk51Q==}
-    engines: {node: '>= 22'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [glibc]
-
-  '@versatiles/versatiles-rs-linux-arm64-musl@5.21.0':
-    resolution: {integrity: sha512-vzEIbSzKjloh8xvjAEmgGEYJSlge1b6P8oq0oF7drwT3zVujFDmYNRx58gbnfn3OTdS0QpBpTopVWxOyh35AOA==}
-    engines: {node: '>= 22'}
-    cpu: [arm64]
-    os: [linux]
-    libc: [musl]
-
-  '@versatiles/versatiles-rs-linux-x64-gnu@5.21.0':
-    resolution: {integrity: sha512-QK+Cn5wGwBd8+WcfL3jTl8DS8Jm/IJctczaDEh7w0tIYzrlAZOYTBCnTqqu3F0kuA9NReVFH285LCCLbuHr/1Q==}
-    engines: {node: '>= 22'}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@versatiles/versatiles-rs-linux-x64-musl@5.21.0':
-    resolution: {integrity: sha512-iNS/mhlczJJN8mBU68F2Zt4PefNXo3GG64T2smYUjLNNCx8DUzQ24t1aP1u9d0cm4/5KAfYnFKGWx32h1WNjpg==}
-    engines: {node: '>= 22'}
-    cpu: [x64]
-    os: [linux]
-    libc: [musl]
-
-  '@versatiles/versatiles-rs-win32-arm64-msvc@5.21.0':
-    resolution: {integrity: sha512-u7ecqHSq4J5hqkN0klr3xOlKAL66Gyze1e0JSB68cta8YtRaH085+70PlMqQSLW/YoOl8EenlFF/Cn5+Cqh4mw==}
-    engines: {node: '>= 22'}
-    cpu: [arm64]
-    os: [win32]
-
-  '@versatiles/versatiles-rs-win32-x64-msvc@5.21.0':
-    resolution: {integrity: sha512-58/PZucvYMRuFX74rzeZOIz+KItE2Ynz6IGFFd2GHjH/wA5iBda/aq+LUGTzVdX44ERo/l55e1vaz01bDaKrmA==}
-    engines: {node: '>= 22'}
-    cpu: [x64]
-    os: [win32]
-
-  '@versatiles/versatiles-rs@5.21.0':
-    resolution: {integrity: sha512-9N4yB15YLrz+cW81nQaMy4aW1KDJHEesq4sRJT2vrlY3aHjk2QAZ6gFBvAKCbJ8WEwqoJpfhjwFcCMhCjsAcjA==}
-    engines: {node: '>= 22'}
+  '@versatiles/container@2.4.0':
+    resolution: {integrity: sha512-iXPZN6d1KiaV8koqmOEBlRtddNmj/lkl2io23CEXW5RgRmcjinzv/3XmGUzyIbwvBGwxgNKdDQYpmBJ/On3qaw==}
+    engines: {node: '>= 22.15'}
 
   '@vitejs/plugin-react@6.0.3':
     resolution: {integrity: sha512-vmFvco5/QuC2f9Oj+wTk0+9XeDFkHxSamwZKYc7MxYwKICfvUvlMhqKI0VuICPltGqh1neqBKDvO4kes1ya8vg==}
@@ -1769,6 +1717,9 @@ packages:
   brace-expansion@5.0.6:
     resolution: {integrity: sha512-kLpxurY4Z4r9sgMsyG0Z9uzsBlgiU/EFKhj/h91/8yHu0edo7XuixOIH3VcJ8kkxs6/jPzoI6U9Vj3WqbMQ94g==}
     engines: {node: 18 || 20 || >=22}
+
+  brotli-dec-wasm@2.3.2:
+    resolution: {integrity: sha512-5H+k8eVLIJY6B4olN2HP9QzJAxcplf0jV7mWnkpxvOSeUE9Npg3dQ2pgLn30a9MUFHNro1iSmtdu6VNdlb+TIw==}
 
   browserslist@4.28.2:
     resolution: {integrity: sha512-48xSriZYYg+8qXna9kwqjIVzuQxi+KYWp2+5nCYnYKPTr0LvD89Jqk2Or5ogxz0NUMfIjhh2lIUX/LyX9B4oIg==}
@@ -4483,40 +4434,9 @@ snapshots:
 
   '@ungap/structured-clone@1.4.0': {}
 
-  '@versatiles/versatiles-rs-darwin-arm64@5.21.0':
-    optional: true
-
-  '@versatiles/versatiles-rs-darwin-x64@5.21.0':
-    optional: true
-
-  '@versatiles/versatiles-rs-linux-arm64-gnu@5.21.0':
-    optional: true
-
-  '@versatiles/versatiles-rs-linux-arm64-musl@5.21.0':
-    optional: true
-
-  '@versatiles/versatiles-rs-linux-x64-gnu@5.21.0':
-    optional: true
-
-  '@versatiles/versatiles-rs-linux-x64-musl@5.21.0':
-    optional: true
-
-  '@versatiles/versatiles-rs-win32-arm64-msvc@5.21.0':
-    optional: true
-
-  '@versatiles/versatiles-rs-win32-x64-msvc@5.21.0':
-    optional: true
-
-  '@versatiles/versatiles-rs@5.21.0':
-    optionalDependencies:
-      '@versatiles/versatiles-rs-darwin-arm64': 5.21.0
-      '@versatiles/versatiles-rs-darwin-x64': 5.21.0
-      '@versatiles/versatiles-rs-linux-arm64-gnu': 5.21.0
-      '@versatiles/versatiles-rs-linux-arm64-musl': 5.21.0
-      '@versatiles/versatiles-rs-linux-x64-gnu': 5.21.0
-      '@versatiles/versatiles-rs-linux-x64-musl': 5.21.0
-      '@versatiles/versatiles-rs-win32-arm64-msvc': 5.21.0
-      '@versatiles/versatiles-rs-win32-x64-msvc': 5.21.0
+  '@versatiles/container@2.4.0':
+    dependencies:
+      brotli-dec-wasm: 2.3.2
 
   '@vitejs/plugin-react@6.0.3(vite@8.1.3(@types/node@22.19.21)(esbuild@0.28.1)(jiti@2.7.0)(tsx@4.22.4)(yaml@2.9.1))':
     dependencies:
@@ -4670,6 +4590,8 @@ snapshots:
   brace-expansion@5.0.6:
     dependencies:
       balanced-match: 4.0.4
+
+  brotli-dec-wasm@2.3.2: {}
 
   browserslist@4.28.2:
     dependencies:

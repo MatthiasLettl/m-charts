@@ -1,5 +1,4 @@
 import { readFile } from 'node:fs/promises';
-import { gzipSync } from 'node:zlib';
 
 import { expect, test, type Page, type Response } from '@playwright/test';
 
@@ -179,10 +178,10 @@ for (const renderer of renderers) {
   });
 }
 
-/** Change only the short gzip metadata in a copy of an example. */
+/** Replace only the uncompressed metadata in a copy of an example. */
 function withMetadata(data: Buffer, metadata: object) {
   const copy = Buffer.from(data);
-  const bytes = gzipSync(JSON.stringify(metadata));
+  const bytes = Buffer.from(JSON.stringify(metadata));
   const offset = Number(copy.readBigUInt64LE(24));
   expect(bytes.length).toBeLessThan(Number(copy.readBigUInt64LE(32)));
   copy.writeBigUInt64LE(BigInt(bytes.length), 32);

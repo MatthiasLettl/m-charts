@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { TileCoord } from '@versatiles/versatiles-rs';
-import { VPL } from '@versatiles/versatiles-rs/vpl';
-import { FileSource, PMTiles } from 'pmtiles';
+import { Container } from '@versatiles/container';
+import { Compression, FileSource, PMTiles, TileType, zxyToTileId } from 'pmtiles';
 
 import { ZURICH, ZURICH_BOUNDS as bbox, ZURICH_MIN_ZOOM as minZoom, type ArchiveKind } from '../src/routes/map/zurich.ts';
 
@@ -14,17 +13,17 @@ const inputs = {
   map: {
     url: 'https://build.protomaps.com/20260811.pmtiles',
     attribution: 'Protomaps · © OpenStreetMap contributors · https://www.openstreetmap.org/copyright',
-    sha256: '7f1655ae65c6b8875c77002ffbf7f048422ea028fe31526e98a338f23b03a3d9',
+    sha256: 'dc9d5528236eec112f6746b9dbc2e8e69597ecec10cdbe1c37fe74ce9eb858f2',
   },
   aerial: {
     url: 'https://download.versatiles.org/satellite-raster/satellite-raster.versatiles',
     attribution: 'VersaTiles · ©swisstopo · Includes material © (2016-2018) Planet. All rights reserved.',
-    sha256: '9b14a0e87e69c97c3a3c29eb473ef8d15032b793901cb0c7a163cddac7afbc57',
+    sha256: '2d471d9aad462c6ebeaf62e486861b4652ce73f715a22fd6bdf940f75e95adbf',
   },
   terrain: {
     url: 'https://download.mapterhorn.com/planet.pmtiles',
     attribution: 'Mapterhorn · Kanton Zürich · ©swisstopo · Copernicus WorldDEM-30',
-    sha256: '42a36518c9e22a5a13e36c1164bfad55c3b9dc442ae5a141263313cc20157498',
+    sha256: '7b6205466f555aa80ce02bbe455131ebc03a629af618d41a97ea37a0eb33a75a',
   },
 };
 
@@ -33,63 +32,103 @@ const cache = '../../node_modules/.cache/m-charts';
 const notice = (await readFile('public/zurich-sources.txt', 'utf8')).replaceAll('\r\n', '\n');
 const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 
+type Tile = { id: number; bytes: Uint8Array };
+const center = [8.55, 47.385, 12] as const;
+
 /**
- * Read only the few leaf directories covering Zürich. Opening a planet
- * PMTiles with the converter alone can read hundreds of MB of indexes.
- * The PMTiles cache inflates directories. Keep the actual tiles as-is.
- * https://pmtiles.io/typedoc/classes/PMTiles.html
+ * PMTiles v3, sections 3–5. These small extracts fit in one root directory.
+ * Each tile follows the previous one in Hilbert order, with no duplicates.
+ * Leave the directory and JSON uncompressed so builds agree across platforms.
+ * https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md
  */
-async function extract(kind: 'map' | 'terrain', folder: string, maxZoom: number) {
-  const { url } = inputs[kind];
-  const archive = new PMTiles(url, undefined, async (bytes) => bytes);
-  const suffix = kind === 'map' ? 'pbf.gz' : 'webp';
-  for (let z = minZoom; z <= maxZoom; z++) {
-    const first = TileCoord.fromGeo(bbox[0], bbox[3], z);
-    const last = TileCoord.fromGeo(bbox[2], bbox[1], z);
-    for (let x = first.x; x <= last.x; x++) {
-      const column = join(folder, String(z), String(x));
-      await mkdir(column, { recursive: true });
-      await Promise.all(Array.from({ length: last.y - first.y + 1 }, async (_, i) => {
-        const y = first.y + i;
-        const tile = await archive.getZxy(z, x, y);
-        if (!tile) throw new Error(`Missing ${kind} tile ${z}/${x}/${y}.`);
-        await writeFile(join(column, `${y}.${suffix}`), new Uint8Array(tile.data));
-      }));
+function pack(kind: ArchiveKind, tiles: Tile[], fields: object) {
+  const { maxZoom } = ZURICH[kind];
+  const count = tiles.length;
+  const vector = kind === 'map';
+  tiles.sort((a, b) => a.id - b.id);
+
+  const root: number[] = [];
+  const varint = (value: number) => {
+    while (value >= 128) {
+      root.push(128 + value % 128);
+      value = Math.floor(value / 128);
     }
-  }
-  if (kind === 'terrain') return { encoding: 'terrarium', tile_size: 512 };
-  const { vector_layers, version } = await new PMTiles(url).getMetadata() as { vector_layers: unknown; version: string };
-  return { vector_layers, version };
+    root.push(value);
+  };
+  varint(count);
+  tiles.forEach(({ id }, i) => varint(id - (tiles[i - 1]?.id ?? 0)));
+  tiles.forEach(() => varint(1)); // One tile per entry.
+  tiles.forEach(({ bytes }) => varint(bytes.length));
+  tiles.forEach((_, i) => varint(i === 0 ? 1 : 0)); // Offset 0, then contiguous.
+
+  const header = Buffer.alloc(127);
+  const metadataOffset = header.length + root.length;
+  if (!count || metadataOffset > 16_384) throw new Error('Expected a single PMTiles directory.');
+  const metadata = Buffer.from(JSON.stringify({
+    name: `Zürich · ${kind}`, description: notice, attribution: inputs[kind].attribution,
+    bounds: bbox, center, minzoom: minZoom, maxzoom: maxZoom, 'm-charts:zurich': kind, ...fields,
+  }));
+  const dataOffset = metadataOffset + metadata.length;
+  const dataLength = tiles.reduce((size, tile) => size + tile.bytes.length, 0);
+  header.write('PMTiles\x03');
+  // Section offsets and lengths (no leaves), then the three tile counts.
+  const layout = [header.length, root.length, metadataOffset, metadata.length, dataOffset, 0, dataOffset, dataLength, count, count, count];
+  layout.forEach((value, i) => header.writeBigUInt64LE(BigInt(value), 8 + 8 * i));
+  header.set([1, Compression.None, vector ? Compression.Gzip : Compression.None, vector ? TileType.Mvt : TileType.Webp, minZoom, maxZoom], 96);
+  bbox.forEach((value, i) => header.writeInt32LE(Math.round(value * 1e7), 102 + 4 * i));
+  header[118] = center[2];
+  header.writeInt32LE(Math.round(center[0] * 1e7), 119);
+  header.writeInt32LE(Math.round(center[1] * 1e7), 123);
+  return Buffer.concat([header, Buffer.from(root), metadata, ...tiles.map((tile) => tile.bytes)]);
 }
 
-/** https://docs.versatiles.org/guides/download_tiles.html */
-async function createArchive(kind: ArchiveKind, folder: string) {
-  const { attribution, url } = inputs[kind];
-  const { maxZoom } = ZURICH[kind];
-  const filename = kind === 'aerial' ? url : join(folder, 'tiles');
-  const metadata = kind === 'aerial' ? { tile_size: 512 } : await extract(kind, filename, maxZoom);
-  const source = await VPL.fromContainer({ filename })
-    .filter({ bbox, levelMin: minZoom, levelMax: maxZoom })
-    .metaUpdate({
-      attribution, bounds: bbox, center: [8.55, 47.385, 12], name: `Zürich · ${kind}`,
-      description: notice, tilejsonUpdate: JSON.stringify({ ...metadata, 'm-charts:zurich': kind }),
-      ...(kind === 'terrain' && { schema: 'dem/terrarium' }),
-    }).fromPath();
-  const path = join(folder, basename(ZURICH[kind].path));
-  await source.convertTo(path);
-  return readFile(path);
+// XYZ tile numbers: https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames
+function tileAt(lon: number, lat: number, z: number) {
+  const scale = 2 ** z;
+  return {
+    x: Math.floor((lon + 180) / 360 * scale),
+    y: Math.floor((1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * scale),
+  };
+}
+
+async function extract(kind: ArchiveKind) {
+  const { url } = inputs[kind];
+  // Read only the required indexes and tiles over HTTP. Keep gzip on the MVTs.
+  // https://github.com/versatiles-org/node-versatiles-container
+  // https://pmtiles.io/typedoc/classes/PMTiles.html
+  const images = kind === 'aerial' ? new Container(url) : undefined;
+  const archive = images ? undefined : new PMTiles(url, undefined, async (bytes) => bytes);
+  const tiles: Tile[] = [];
+  try {
+    for (let z = minZoom; z <= ZURICH[kind].maxZoom; z++) {
+      const first = tileAt(bbox[0], bbox[3], z);
+      const last = tileAt(bbox[2], bbox[1], z);
+      for (let x = first.x; x <= last.x; x++) {
+        const column = await Promise.all(Array.from({ length: last.y - first.y + 1 }, async (_, i) => {
+          const y = first.y + i;
+          const data = images ? await images.getTileUncompressed(z, x, y) : (await archive!.getZxy(z, x, y))?.data;
+          if (!data?.byteLength) throw new Error(`Missing ${kind} tile ${z}/${x}/${y}.`);
+          return { id: zxyToTileId(z, x, y), bytes: new Uint8Array(data) };
+        }));
+        tiles.push(...column);
+      }
+    }
+  } finally {
+    await images?.close();
+  }
+  if (kind === 'aerial') return pack(kind, tiles, { tile_size: 512, tile_schema: 'rgb' });
+  if (kind === 'terrain') return pack(kind, tiles, { tile_size: 512, encoding: 'terrarium', tile_schema: 'dem/terrarium' });
+  const { vector_layers, version } = await new PMTiles(url).getMetadata() as { vector_layers: unknown; version: string };
+  return pack(kind, tiles, { vector_layers, version });
 }
 
 async function download(kind: ArchiveKind) {
   for (let attempt = 1; ; attempt++) {
-    const folder = await mkdtemp(join(cache, 'zurich-'));
     try {
-      return await createArchive(kind, folder);
+      return await extract(kind);
     } catch (error) {
       if (attempt === 3) throw error;
       await delay(1000 * attempt);
-    } finally {
-      await rm(folder, { force: true, recursive: true });
     }
   }
 }

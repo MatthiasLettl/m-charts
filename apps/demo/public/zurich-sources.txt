@@ -75,5 +75,7 @@ styles written for this demo (MIT), using local text and geometric symbols.
 No external sprites or glyph service. Geist by The Geist Project Authors
 (SIL Open Font License 1.1) is bundled with the app, with system fallback.
 See /licenses.md in the deployed demo for Geist, Lucide, MapLibre GL JS,
-pmtiles and other bundled software. The build uses the VersaTiles converter
-(@versatiles/versatiles-rs, MIT). Neither styles nor fonts are in the tiles.
+pmtiles and other bundled software. The build reads the imagery with the
+VersaTiles container reader (@versatiles/container, Unlicense).
+https://github.com/versatiles-org/node-versatiles-container
+Neither styles nor fonts are in the tiles.

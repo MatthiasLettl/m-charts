@@ -216,12 +216,12 @@ already installed. Once a verified copy is available, rerun just
 
 | PMTiles file | Zoom | Tiles | Bytes |
 | --- | --- | ---: | ---: |
-| `zurich-map.pmtiles` | 11–13 | 51 | 3,051,991 |
-| `zurich-aerial.pmtiles` | 11–13 | 51 | 2,926,442 |
-| `zurich-terrain.pmtiles` | 11–12 | 16 | 1,366,487 |
+| `zurich-map.pmtiles` | 11–13 | 51 | 3,045,357 |
+| `zurich-aerial.pmtiles` | 11–13 | 51 | 2,913,102 |
+| `zurich-terrain.pmtiles` | 11–12 | 16 | 1,352,945 |
 
 The box from the airport to the lake fits the 3D approach. The files take
-7,344,920 bytes of the 20 MB demo budget. Serve them as static files with byte ranges.
+7,311,404 bytes of the 20 MB demo budget. Serve them as static files with byte ranges.
 In the browser, check for `206 Partial Content` and `Content-Range` in the
 network panel. A full file download is a separate action. Requests and bytes
 count towards the site's [Hobby allowances](https://vercel.com/docs/plans/hobby)
@@ -229,7 +229,12 @@ of 1 million CDN requests, 100 GB of data transfer and 10 GB of origin transfer
 per month. The [CLI upload limit](https://vercel.com/docs/limits) applies to
 source files. Vercel builds these archives after checkout.
 
-To update the data, see [prepare-maps.ts](../apps/demo/scripts/prepare-maps.ts).
+[prepare-maps.ts](../apps/demo/scripts/prepare-maps.ts) reads the original
+tile bytes with [PMTiles](https://pmtiles.io/typedoc/classes/PMTiles.html)
+and the [VersaTiles container reader](https://github.com/versatiles-org/node-versatiles-container).
+It writes one small [PMTiles v3 directory](https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md)
+per archive. The build needs no native converter.
+
 [Protomaps](https://docs.protomaps.com/basemaps/downloads) retains the last
 build of each patch. [VersaTiles](https://docs.versatiles.org/guides/download_tiles.html)
 and [Mapterhorn](https://mapterhorn.com/data-access/) can replace their files in

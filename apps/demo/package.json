@@ -28,7 +28,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.5",
-    "@versatiles/versatiles-rs": "5.21.0",
+    "@versatiles/container": "2.4.0",
     "tailwindcss": "^4.3.5"
   }
 }
