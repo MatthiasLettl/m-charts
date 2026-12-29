@@ -135,7 +135,7 @@ export class PathTable {
     let [low, high] = [starts[path]!, starts[path + 1]!];
     const end = high;
     while (low < high) {
-      const middle = (low + high) >>> 1;
+      const middle = low + ((high - low) >>> 1);
       if (order[middle]! < row) low = middle + 1;
       else high = middle;
     }

@@ -86,6 +86,18 @@ for (const mask of masks) {
   assert.ok(Buffer.from(listed.buffer).equals(Buffer.from(Uint32Array.from(rows).buffer)), `${rows.length} listed rows`);
 }
 
+// More rows than half of a number with 32 bits has room for. Each one has its own number as value.
+for (const length of [2 ** 31 + 1, 3e9]) {
+  let reads = 0;
+  const read = (row: number) => {
+    assert.ok((reads += 1) < 6 * 2 * 33, 'the search ends');
+    return row;
+  };
+  const numbers = new Proxy({ length }, { get: (target, key) => key === 'length' ? target.length : read(Number(key)) }) as unknown as Uint32Array;
+  const order = Object.assign(new ValueOrder(numbers, { usesKernels: false }), { rows: numbers }) as unknown as { findCells(cells: { starts: Float64Array }): number[] };
+  assert.deepEqual(order.findCells({ starts: Float64Array.of(0, 7, 2 ** 30, length - 2, length - 1, length) }), [0, 7, 2 ** 30, length - 2, length - 1, length]);
+}
+
 // A chart that has gone, or a column with more rows, needs no order of the last ones.
 for (const end of ['dispose', 'extend'] as const) {
   const means = { isDisposed: false, usesKernels: true };

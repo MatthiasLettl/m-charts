@@ -123,7 +123,8 @@ export class ValueOrder {
       let low = 0;
       let high = rows.length;
       while (low < high) {
-        const middle = (low + high) >>> 1;
+        // The sum of both can have more than 32 bits.
+        const middle = low + ((high - low) >>> 1);
         if (values[rows[middle]!]! < start) low = middle + 1;
         else high = middle;
       }

@@ -435,7 +435,7 @@ export class CullJob extends LevelJob {
     const { count } = isHorizon(source) ? source[0]! : source;
     let [low, high] = [0, count];
     while (low < high) {
-      const middle = (low + high) >>> 1;
+      const middle = low + ((high - low) >>> 1);
       if (this.getPath(middle) < path) low = middle + 1;
       else high = middle;
     }
