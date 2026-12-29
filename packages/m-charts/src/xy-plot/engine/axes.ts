@@ -1,4 +1,5 @@
 import { toDisposable, type Disposable } from '../../plot-engine/core/index.js';
+import { fitTitle } from '../../plot-engine/core/titles.js';
 import {
   axisToPixel,
   createXyAxisTicks,
@@ -135,7 +136,7 @@ export function createXyAxesModel(
         pixel: axisToPixel(tick.value, yRange, rect.yCssPx + rect.heightCssPx, rect.yCssPx),
       }))),
       yTitle,
-      yTitleLength: yTitle === null ? undefined : getYTitleLength(yTitle, rect),
+      yTitleLength: yTitle === null ? undefined : fitTitle(yTitle, rect.heightCssPx - Y_TITLE_VERTICAL_PADDING_CSS_PX * 2),
     });
   });
   return models;
@@ -408,11 +409,6 @@ function dropRepeatedInteriorTicks(ticks: TickModel[]): TickModel[] {
 
 function setText(element: Element, content: string): void {
   if (element.textContent !== content) element.textContent = content;
-}
-
-function getYTitleLength(label: string, rect: XyPlotRect): number | undefined {
-  const available = rect.heightCssPx - Y_TITLE_VERTICAL_PADDING_CSS_PX * 2;
-  return available < 24 ? undefined : Math.min(available, Math.max(24, label.length * 6.6));
 }
 
 function line(

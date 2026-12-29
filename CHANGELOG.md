@@ -167,6 +167,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - A live chart with categories on X lost the space beside the first and the last one when later batches came without `axisByColumn`.
 - A map kept the ends of its rays in memory for every `length` that your app had tried.
 - With WebGL2, parallel coordinates show rows that your app writes into the same array of visible rows, as they did with WebGPU.
+- With WebGL2, a scatter plot or map still showed points behind the end of an `activeMask` that is shorter than the one before.
 - In Firefox with WebGL2, parallel coordinates no longer write a warning to the console for each draw.
 - With WebGL2, a histogram could draw the wrong number of bars when a `metrics` listener changed it during an upload.
 - Paths on a map had patches of coarser lines next to busy places, if they had more rows than fit into a frame.
@@ -180,6 +181,7 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - With WebGPU and more than 200,000 bubbles, the ones of new places only appeared at the end of a drag.
 - With WebGL2, the density view of a scatter plot left out points exactly on the lower and left edge of the view.
 - Charts notice that the processor draws also where the browser hides the name of the graphics card.
+- The letters of Y titles were stretched, although the title had enough room.
 - With the gesture `move: 'inspect'`, scatter plots, lines and histograms kept showing details after the pointer had left the chart.
 
 ### Demo

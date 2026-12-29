@@ -1,4 +1,5 @@
 import type { Disposable } from '../../plot-engine/core/index.js';
+import { fitTitle } from '../../plot-engine/core/titles.js';
 import {
   createHistogramAxisTicks,
   createHistogramCountTicks,
@@ -279,7 +280,7 @@ function drawSubplot(
   title!.removeAttribute('display');
   const x = rect.xCssPx - Y_TITLE_X_OFFSET;
   const y = rect.yCssPx + rect.heightCssPx / 2;
-  const textLength = resolveTitleLength(titleText, rect);
+  const textLength = fitTitle(titleText, rect.heightCssPx - Y_TITLE_VERTICAL_PADDING * 2);
   setAttributes(title!, { transform: `rotate(-90 ${x} ${y})`, x, y });
   if (textLength === undefined) {
     title!.removeAttribute('textLength');
@@ -301,11 +302,6 @@ function resolveTitle(options: DefaultHistogramAxesOptions, subplot: DefaultHist
   if (typeof title === 'function') return title(subplot);
   if (title !== undefined) return title;
   return formatHistogramCountAxisTitle(subplot.parameter, subplot.parameterKey);
-}
-
-function resolveTitleLength(title: string, rect: HistogramPlotRect): number | undefined {
-  const available = rect.heightCssPx - Y_TITLE_VERTICAL_PADDING * 2;
-  return available < 24 ? undefined : Math.min(available, Math.max(24, title.length * 6.6));
 }
 
 /** Reuse `<g><line/><text/></g>` tick nodes so pans do not rebuild the DOM. */

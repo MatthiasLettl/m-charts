@@ -153,6 +153,12 @@ assert.equal(model[0]!.xTitle, null);
 assert.equal(model[1]!.showXLabels, true);
 assert.equal(model[1]!.xTitle, 'Time');
 assert.deepEqual(model.map((plotModel) => plotModel.yTitle), ['Signal A', 'Signal B']);
+// Letters keep their shape, unless the title is too long for its plot.
+assert.deepEqual(model.map((plotModel) => plotModel.yTitleLength), [undefined, undefined]);
+const height = layout.plotRects[0]!.heightCssPx;
+for (const yTitle of ['A title that is much longer than its plot is high', '\u6e29\u5ea6'.repeat(9)]) {
+  assert.equal(createScatterAxesModel(layout, viewport, { yTitle })[0]!.yTitleLength, height - 24);
+}
 
 const custom = createScatterAxesModel(layout, viewport, {
   formatTick: ({ axis, label, value }) => axis === 'x' ? `${value}s` : label,

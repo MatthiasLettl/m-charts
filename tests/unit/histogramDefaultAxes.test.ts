@@ -189,6 +189,11 @@ assert.equal(subplot('temperature').querySelectorAll('histogram-fast-overlay-x-l
 assert.equal(svg.querySelectorAll('histogram-fast-overlay-axis-title')[0]!.getAttribute('display'), 'none');
 axes.update({ title: ({ subplotId }) => `Count of ${subplotId}` });
 assert.deepEqual(texts(svg, 'histogram-fast-overlay-axis-title'), ['Count of temperature', 'Count of active']);
+// Letters keep their shape, unless the title is too long for its plot.
+const getTitleLengths = () => svg.querySelectorAll('histogram-fast-overlay-axis-title').map((title) => title.getAttribute('textLength'));
+axes.update({ title: ({ subplotId }) => (subplotId === 'active' ? 'Count of active' : 'Count') });
+assert.ok(getTitleLengths()[0] == null && Number(getTitleLengths()[1]) > 24);
+axes.update({ title: ({ subplotId }) => `Count of ${subplotId}` });
 
 // A coarse formatTick cannot show a label twice: repeated interior ticks drop out.
 plot.commands.setViewport({
