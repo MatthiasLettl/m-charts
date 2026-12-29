@@ -310,7 +310,8 @@ for (const mode of ['bubble', 'heatmap'] as const) {
       for (const { selectedCounts } of step.value.subplots) assert.equal(selectedCounts.reduce((sum, count) => sum + count, 0), 5_000);
       break;
     }
-    assert.equal(total, expectedReads);
+    // The first one also tells that the rows have other numbers.
+    assert.ok(total >= expectedReads && total <= expectedReads + 1, `${total} reads`);
   }
 }
 

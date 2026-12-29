@@ -16,6 +16,7 @@ export function isCounting(values: Uint32Array, from: number, to: number): boole
 
 /** Whether a source index only has the numbers of the rows. */
 export function hasRowNumbers(sourceIndex: Uint32Array): boolean {
+  if (sourceIndex.length > 0 && sourceIndex[0] !== 0) return false;
   for (let row = 0; row < sourceIndex.length; row += ROWS_AT_ONCE) {
     if (!isCounting(sourceIndex, row, Math.min(sourceIndex.length, row + ROWS_AT_ONCE))) return false;
   }
