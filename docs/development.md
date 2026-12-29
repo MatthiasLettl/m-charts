@@ -199,13 +199,20 @@ The extractor looks for the expected SHA-256 digests in
 the three downloads from a verified build in either directory for offline use.
 For a fresh build you can also set `M_CHARTS_MAP_ORIGIN` to an HTTP(S) origin
 serving those exact files under `/data/`, for example a running preview of
-that build. This is a build setting only. No mirror is contacted by default.
-For each missing or mismatched file, the extractor requests the indexes and
-selected tiles from the original providers over HTTPS using byte ranges.
-It never downloads the planet files. A wrong digest or outdated source
-notice prevents publication. If this last setup step fails, the dependencies
-and other demo data are already installed. Once a verified copy is available,
-rerun just `pnpm --filter @m-charts/demo prepare:maps`.
+that build. This is a build setting only. For each file still missing, the
+extractor requests the indexes and selected tiles from the original providers
+over HTTPS using byte ranges. It never downloads the planet files.
+
+If extraction fails or the result has changed, a Vercel production build can
+recover that file from the last published demo. This requires the
+[system variables](https://vercel.com/docs/environment-variables/system-environment-variables)
+`VERCEL_ENV=production` and `VERCEL_PROJECT_PRODUCTION_URL`. Local builds and
+PR previews have no automatic fallback to production. Every copy must match
+the expected size, SHA-256 and embedded notices. Until the first release,
+only local copies, an explicit mirror and the original providers are available.
+If this last setup step fails, the dependencies and other demo data are
+already installed. Once a verified copy is available, rerun just
+`pnpm --filter @m-charts/demo prepare:maps`.
 
 | PMTiles file | Zoom | Tiles | Bytes |
 | --- | --- | ---: | ---: |
@@ -226,8 +233,8 @@ To update the data, see [prepare-maps.ts](../apps/demo/scripts/prepare-maps.ts).
 [Protomaps](https://docs.protomaps.com/basemaps/downloads) retains the last
 build of each patch. [VersaTiles](https://docs.versatiles.org/guides/download_tiles.html)
 and [Mapterhorn](https://mapterhorn.com/data-access/) can replace their files in
-place. A changed extract fails the build. Before updating hashes in the
-extractor and sizes in `zurich.ts`, check the imagery sources at each zoom and the
+place. Review any changed extract before publication. Before updating hashes
+in the extractor and sizes in `zurich.ts`, check the imagery at each zoom and the
 [Mapterhorn coverage index](https://mapterhorn.com/attribution/) for every
 tile, including the edges. Review redistribution rights and update the
 visible credits and [notices](../apps/demo/public/zurich-sources.txt).

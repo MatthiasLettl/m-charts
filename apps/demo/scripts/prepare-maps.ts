@@ -29,7 +29,6 @@ const inputs = {
 };
 
 const output = process.argv[2] ?? 'public/data';
-const mirror = process.env.M_CHARTS_MAP_ORIGIN;
 const cache = '../../node_modules/.cache/m-charts';
 const notice = (await readFile('public/zurich-sources.txt', 'utf8')).replaceAll('\r\n', '\n');
 const digest = (data: Buffer) => createHash('sha256').update(data).digest('hex');
@@ -102,18 +101,39 @@ async function readCached(path: string, hash: string) {
 
 // A mirror of an approved build can serve the exact bytes even when a
 // provider has since replaced its planet file. Never publish an unpinned copy.
-async function readMirror(path: string, hash: string) {
-  if (!mirror) return;
+async function readMirror(origin: string | undefined, path: string, hash: string) {
+  if (!origin) return;
   try {
-    const response = await fetch(new URL(path, mirror), { signal: AbortSignal.timeout(20_000) });
+    const response = await fetch(new URL(path, origin), { signal: AbortSignal.timeout(20_000) });
     if (response.ok) {
       const data = Buffer.from(await response.arrayBuffer());
       if (digest(data) === hash) return data;
     }
   } catch {
-    // The original sources can still be available.
+    // Report unavailable and mismatched copies alike.
   }
-  console.warn(`No matching mirror copy of ${path}. Rebuilding from the providers.`);
+  console.warn(`No matching mirror copy of ${path}.`);
+}
+
+async function extractOrRestore(kind: ArchiveKind) {
+  const { path } = ZURICH[kind];
+  const { sha256 } = inputs[kind];
+  try {
+    const data = await download(kind);
+    const hash = digest(data);
+    if (hash === sha256) return data;
+    throw new Error(`${path} changed (${data.length} bytes, ${hash}). Restore a verified copy with M_CHARTS_MAP_ORIGIN or check coverage and licences before updating.`);
+  } catch (error) {
+    // Only the production build may recover from the last published release.
+    // Vercel also sets the production domain on previews.
+    // https://vercel.com/docs/environment-variables/system-environment-variables
+    const { VERCEL_ENV, VERCEL_PROJECT_PRODUCTION_URL: domain } = process.env;
+    if (VERCEL_ENV !== 'production' || !domain) throw error;
+    const copy = await readMirror(`https://${domain}`, path, sha256);
+    if (!copy) throw error;
+    console.warn(`Using the verified copy of ${path} from the previous release.`, error);
+    return copy;
+  }
 }
 
 await mkdir(cache, { recursive: true });
@@ -125,10 +145,8 @@ for (const kind of Object.keys(inputs) as ArchiveKind[]) {
   const cached = join(cache, file);
   const saved = await readCached(cached, sha256);
   const data = saved ?? await readCached(join('public/data', file), sha256)
-    ?? await readMirror(path, sha256) ?? await download(kind);
-  if (data.length !== bytes || digest(data) !== sha256) {
-    throw new Error(`${path} changed (${data.length} bytes, ${digest(data)}). Restore a verified copy with M_CHARTS_MAP_ORIGIN or check coverage and licences before updating.`);
-  }
+    ?? await readMirror(process.env.M_CHARTS_MAP_ORIGIN, path, sha256) ?? await extractOrRestore(kind);
+  if (data.length !== bytes) throw new Error(`Expected ${bytes} bytes in ${file}, got ${data.length}.`);
   const archive = new PMTiles(new FileSource(new File([data], file)));
   const metadata = await archive.getMetadata() as { description?: string };
   if (metadata.description !== notice) throw new Error(`Outdated source notices in ${file}. Regenerate the archives and update the hashes.`);
