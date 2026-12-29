@@ -149,8 +149,17 @@ for (const renderer of renderers) {
         await expect.poll(() => imageColours(page)).toBeGreaterThan(2000);
       }
     }
+    // Keep an active DEM and its attribution across a change of background.
+    await page.getByTestId('archive-basemap').getByRole('button', { name: 'Protomaps' }).click();
+    await terrain.check();
+    await expect.poll(elevation).toBeGreaterThan(400);
     await page.getByTestId('map-approach').click();
     await expect.poll(() => view.evaluate(({ map }) => Math.round(map!.getPitch()))).toBe(51);
+    await expect(credits(page)).toContainText('Mapterhorn');
+    await expect(credits(page)).toContainText('VersaTiles');
+    const newDem = withMetadata(downloads.get('terrain')!, { encoding: 'terrarium', attribution: 'My elevation' });
+    await page.getByTestId('local-terrain').setInputFiles({ buffer: newDem, mimeType: 'application/octet-stream', name: privateName });
+    await expect(credits(page)).toContainText('My elevation');
     await expect.poll(elevation).toBeGreaterThan(400);
     await page.getByRole('button', { name: 'Zoom in' }).click();
     await expect.poll(() => view.evaluate(({ map }) => map!.getZoom())).toBeGreaterThan(13.5);

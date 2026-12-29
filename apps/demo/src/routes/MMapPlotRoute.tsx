@@ -30,7 +30,7 @@ import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { DataPage } from './DataPage.tsx';
 import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
 import { ArchiveControls, Downloads, ExampleSources } from './map/ArchiveControls.tsx';
-import { archiveView, EXAMPLES, intersect, zurichApproach, type Archives, type Coverage, type MapSource } from './map/archives.ts';
+import { archiveView, EXAMPLES, intersect, zurichApproach, type Archive, type Archives, type Coverage, type MapSource } from './map/archives.ts';
 import { createBasemapMap, prepareBasemapMap, showStyle } from './map/basemaps.ts';
 import { MapOverlays } from './map/MapOverlays.tsx';
 import { DEFAULT_LOOK, MAP_LAYERS, readLook, readView, writeLook, writeView, type MapHeights, type MapLayerName, type MapLook } from './map/mapUrl.ts';
@@ -170,7 +170,7 @@ export function MMapPlotRoute() {
 function Flights({ files, localView, onFile }: {
   files: Archives;
   localView: RefObject<MapViewport | null>;
-  onFile: (kind: ArchiveKind, value: Archives[ArchiveKind]) => void;
+  onFile: (kind: ArchiveKind, value: Archive | undefined) => void;
 }) {
   const t = useTexts(getMapTexts);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -199,7 +199,9 @@ function Flights({ files, localView, onFile }: {
     // A stream cannot show a layer later.
     return isStream && start.layers.length === 0 ? { ...start, layers: DEFAULT_LOOK.layers } : start;
   });
-  const previousMap = useRef<{ map: MapLibreMap; source: MapSource; bounds?: string; retry: number } | null>(null);
+  const previousMap = useRef<{
+    map: MapLibreMap; source: MapSource; bounds?: string; base?: Archive; ground?: Archive; retry: number;
+  } | null>(null);
   const [markers, setMarkers] = useState<readonly MapMarker[]>([]);
   const [selected, setSelected] = useState<RowMask | null>(null);
   const [selectedCount, setSelectedCount] = useState(0);
@@ -397,7 +399,7 @@ function Flights({ files, localView, onFile }: {
     const previous = previousMap.current;
     const bounds = region && [...region.bounds, region.minZoom, region.maxZoom].join();
     const switched = previous?.map === map && (previous.source !== source || previous.bounds !== bounds);
-    previousMap.current = { map, source, bounds, retry };
+    previousMap.current = { map, source, bounds, base, ground, retry };
     if (switched || (!online && previous?.map !== map)) {
       showStyle(map, { name: 'none', projection, terrain: false, themeMode });
       map.setMaxBounds(null);
@@ -422,8 +424,10 @@ function Flights({ files, localView, onFile }: {
       return;
     }
     if (!base) return;
-    // Keep already visible tiles when toggling the terrain or the theme.
-    const diff = !switched && previous?.retry === retry && map.isStyleLoaded() === true;
+    // Keep tiles when toggling terrain or the theme. Replacing a source
+    // under an active DEM needs a new style to rebind the terrain and its credit.
+    const diff = !switched && previous?.base === base && previous.retry === retry
+      && (!ground || !previous.ground || previous.ground === ground) && map.isStyleLoaded() === true;
     let active = true;
     let release: (() => void) | undefined;
     void import('./map/archiveStyle.ts').then(({ showArchive }) => {
