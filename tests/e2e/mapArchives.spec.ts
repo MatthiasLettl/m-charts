@@ -157,7 +157,7 @@ for (const renderer of renderers) {
     await expect.poll(() => view.evaluate(({ map }) => Math.round(map!.getPitch()))).toBe(51);
     await expect(credits(page)).toContainText('Mapterhorn');
     await expect(credits(page)).toContainText('VersaTiles');
-    const newDem = withMetadata(downloads.get('terrain')!, { encoding: 'terrarium', attribution: 'My elevation' });
+    const newDem = withMetadata(downloads.get('terrain')!, { tile_schema: 'rgba', attribution: 'My elevation · Mapterhorn' });
     await page.getByTestId('local-terrain').setInputFiles({ buffer: newDem, mimeType: 'application/octet-stream', name: privateName });
     await expect(credits(page)).toContainText('My elevation');
     await expect.poll(elevation).toBeGreaterThan(400);
@@ -184,6 +184,13 @@ function withMetadata(data: Buffer, metadata: object) {
 }
 
 const example = (kind: ArchiveKind) => readFile(`apps/demo/public${ZURICH[kind].path}`);
+
+function outsideZurich(data: Buffer) {
+  const copy = Buffer.from(data);
+  copy.writeInt32LE(-1230000000, 102); // west and east, in 10⁻⁷ degrees
+  copy.writeInt32LE(-1220000000, 110);
+  return copy;
+}
 
 test.describe('local files on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
@@ -212,12 +219,19 @@ test.describe('local files on a phone', () => {
     await expect(credits(page)).toContainText('OpenStreetMap');
     await set('map', vector);
     await expect(page.getByRole('alert')).toHaveCount(0);
+    // The Zurich flight only applies while the selected map covers Zurich.
+    await set('aerial', aerial);
+    await set('terrain', terrain);
+    await expect(page.getByTestId('map-approach')).toBeVisible();
+    await set('map', outsideZurich(vector));
+    await expect(page.getByTestId('map-approach')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Datei entfernen für Luftbild' }).click();
+    await set('map', vector);
     await set('terrain', aerial);
     await expect(page.getByRole('alert')).toContainText('Terrarium');
-    const otherArea = Buffer.from(terrain);
-    otherArea.writeInt32LE(-1230000000, 102);
-    otherArea.writeInt32LE(-1220000000, 110);
-    await set('terrain', otherArea);
+    await set('terrain', withMetadata(terrain, { tile_schema: 'dem/mapbox', attribution: 'Mapterhorn' }));
+    await expect(page.getByRole('alert')).toContainText('Terrarium');
+    await set('terrain', outsideZurich(terrain));
     await expect(page.getByRole('alert')).toContainText('unterschiedliche Gebiete');
     await expect(page.getByRole('checkbox', { name: /Gelände/u })).toBeDisabled();
     await set('terrain', terrain);

@@ -632,7 +632,7 @@ function Flights({ files, localView, onFile }: {
               ) : null}
               {base && archives.terrain && !overlap ? <p className="compact-note" role="alert">{t('The map and elevation files cover different areas.')}</p> : null}
               <div className="route-viewport-controls">
-                {online || (archives.aerial?.sample && archives.terrain?.sample) ? (
+                {online || (base?.sample && archives.aerial?.sample && archives.terrain?.sample) ? (
                   <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null || isStream} onClick={showApproach} type="button">
                     {t('Show the approach to Zurich in 3D')}
                   </button>

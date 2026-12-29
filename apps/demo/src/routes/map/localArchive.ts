@@ -65,7 +65,10 @@ export async function openArchive(file: File, kind: ArchiveKind): Promise<Archiv
       // The colour channels encode numbers. A lossy image corrupts them.
       const lossless = h.tileType === TileType.Png ||
         (h.tileType === TileType.Webp && new TextDecoder().decode(tile.slice(12, 16)) === 'VP8L');
-      if (!lossless || !(terrarium || (encoding === undefined && mapterhorn))) return null;
+      // Some extractors label Mapterhorn's raw channels as RGB(A). That
+      // says nothing about the height encoding. Respect explicit DEM tags.
+      const channelsOnly = meta.encoding === undefined && (encoding === undefined || encoding === 'rgb' || encoding === 'rgba');
+      if (!lossless || !(terrarium || (channelsOnly && mapterhorn))) return null;
     } else if (terrarium || mapterhorn || meta.encoding !== undefined || String(encoding).startsWith('dem/')) return null;
     const image = await createImageBitmap(new Blob([tile]));
     tileSize = image.width;
