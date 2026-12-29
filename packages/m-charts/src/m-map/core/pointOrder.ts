@@ -1,4 +1,4 @@
-import { countBits, countRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countBits, countMaskedRows, listMaskedRows, resizeRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { keepArrays } from '../../plot-engine/core/sortThreads.js';
@@ -574,7 +574,7 @@ export class PointOrder {
     if (first === order.rowCount) return true;
     if (!this.isSorted) return false;
     const word = first >>> 5;
-    const added = rowMaskToIndices(mask.subarray(word)).map((row) => row + word * 32).filter((row) => row >= first);
+    const added = listMaskedRows(mask.subarray(word), word).filter((row) => row >= first);
     const { count } = this.known!;
     const [rows, x, y] = [known, this.known!.x, this.known!.y].map((values) => extendColumn(values as Uint32Array, count + added.length)) as [Uint32Array, Uint32Array, Uint32Array];
     const next = addPositions(order.readPositions(added), added, { count, rows, x, y });
@@ -626,10 +626,10 @@ export class PointOrder {
       return sparse;
     }
     sparse = null;
-    const size = this.count > MAX_DIRECT_ROWS ? countRowMask(mask) : Infinity;
+    const size = this.count > MAX_DIRECT_ROWS ? countMaskedRows(mask, this.rowCount) : Infinity;
     if (size <= this.count * SPARSE_SHARE) {
       sparse = new PointOrder({ count: size, valid: null, x: new Uint32Array(size), y: new Uint32Array(size) });
-      sparse.origin = { order: this, rowCount: this.rowCount, rows: rowMaskToIndices(mask) };
+      sparse.origin = { order: this, rowCount: this.rowCount, rows: rowMaskToIndices(resizeRowMask(mask, this.rowCount)) };
       if (size <= MAX_DIRECT_ROWS) sparse.finish();
       else this.pending = [sparse, ...this.pending].slice(0, MAX_PENDING_MASKS);
       sparse.start();
@@ -711,7 +711,7 @@ export class PointOrder {
     const { columns, known, mask, rowCount } = this;
     const valid = columns === null ? known!.valid : null;
     const getWord = mask === undefined && valid === null ? null
-      : (index: number) => (mask?.[index] ?? 0xffff_ffff) & (valid?.[index] ?? 0xffff_ffff) &
+      : (index: number) => (mask === undefined ? -1 : mask[index]!) & (valid === null ? -1 : valid[index]!) &
         (index === rowCount >>> 5 ? (1 << (rowCount & 31)) - 1 : 0xffff_ffff);
     const words = Math.ceil(rowCount / 32);
     let count = rowCount;

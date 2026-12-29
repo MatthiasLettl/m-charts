@@ -1,5 +1,5 @@
 import { createAllTest, createAnyTest, createBlockReader, createRangeTest, createRowReader, runBlocks, type BlockTest } from '../../client-data-view/core/columnScan.js';
-import { countRowMask, createRowMask, getRowMaskIndices, rowMaskLength, rowMaskToIndices, setRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countRowMask, createRowMask, getRowMaskIndices, listMaskedRows, rowMaskLength, setRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import {
@@ -154,7 +154,7 @@ export function addBrushedRows(
     // Finding a few rows in the whole mask would take longer than adding them.
     list = new Uint32Array(count);
     list.set(rows.rows);
-    list.set(rowMaskToIndices(added, first), rows.count);
+    list.set(listMaskedRows(added, first), rows.count);
   }
   const known = rows.mask ?? createRowMask(rows.rows, rowCount);
   added[0]! |= known[first] ?? 0;

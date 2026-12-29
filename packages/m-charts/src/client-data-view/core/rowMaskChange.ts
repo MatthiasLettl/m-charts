@@ -1,5 +1,5 @@
 import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
-import { combineRowMasks, countBits, countRowMask, rowMaskToIndices, type RowMask } from './rowMask.js';
+import { combineRowMasks, countBits, countRowMask, listMaskedRows, type RowMask } from './rowMask.js';
 
 /** Rows that only one of two masks shows. They are listed in ascending order when something reads them. */
 export interface RowMaskChange {
@@ -64,8 +64,8 @@ function findChange(previous: RowMask, next: RowMask): RowMaskChange | null {
   const lists: { added?: Uint32Array; removed?: Uint32Array } = {};
   return {
     count,
-    get added() { return lists.added ??= rowMaskToIndices(added.mask(), first); },
-    get removed() { return lists.removed ??= rowMaskToIndices(removed.mask(), first); },
+    get added() { return lists.added ??= listMaskedRows(added.mask(), first); },
+    get removed() { return lists.removed ??= listMaskedRows(removed.mask(), first); },
   };
 }
 

@@ -81,7 +81,7 @@ function visitMarkedRows(
 ): void {
   const end = Math.min(left.length, right.length, start + SCAN_WORDS);
   for (let index = start; index < end; index += 1) {
-    let word = left[index]! & right[index]! & (activeMask?.[index] ?? -1);
+    let word = left[index]! & right[index]! & (activeMask === undefined ? -1 : activeMask[index]!);
     for (; word !== 0; word &= word - 1) visit(index * 32 + 31 - Math.clz32(word & -word));
   }
 }

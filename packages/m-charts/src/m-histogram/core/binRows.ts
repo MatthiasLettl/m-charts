@@ -1,4 +1,4 @@
-import { getCombinedRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getCombinedRowMask, listMaskedRows, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { getNext, roundUp } from '../../plot-engine/core/numberSteps.js';
 import { createRowGrouper, type GroupedColumn, type GroupedRows, type KnownGroups, type RowGrouper } from '../../plot-engine/core/rowGroups.js';
@@ -708,7 +708,7 @@ export class BinRows {
       const end = Math.min(values.length, start + size);
       const marks = new Uint32Array(Math.ceil((end - start) / 32));
       search.mark(start, end, marks, 0);
-      const found = rowMaskToIndices(marks, start / 32);
+      const found = listMaskedRows(marks, start / 32);
       if (found.length === 0) continue;
       const rows = first.length === 0 ? found : joinRows(first, found);
       first = isOrdered ? sortRows(rows, values) : rows;

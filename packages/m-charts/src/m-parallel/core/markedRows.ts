@@ -86,7 +86,7 @@ export function intersectRows(mask: RowMask, activeMask: RowMask | undefined, ro
     const count = runner.run(0, rowCount, both).markedCount;
     return { count, mask: setRowMaskCount(both, count) };
   }
-  for (let word = 0; word < both.length; word++) both[word] = mask[word]! & (activeMask?.[word] ?? -1);
+  for (let word = 0; word < both.length; word++) both[word] = mask[word]! & (activeMask === undefined ? -1 : activeMask[word]!);
   if (rowCount % 32 !== 0) both[both.length - 1]! &= 0xffff_ffff >>> (32 - rowCount % 32);
   return { count: getRowMaskCount(both), mask: both };
 }

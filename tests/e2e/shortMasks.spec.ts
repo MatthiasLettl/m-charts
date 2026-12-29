@@ -16,7 +16,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       page.on('pageerror', (error) => messages.push(String(error)));
       await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
       await page.exposeFunction('capture', async () => (await page.locator('#host').screenshot()).toString('base64'));
-      for (const [rowCount, words] of [[3_000, 40], [100_000, 1_500]] as const) {
+      // From 262,144 rows on, a map shows a sample until its rows are in order.
+      for (const [rowCount, words] of [[3_000, 40], [100_000, 1_500], ...name === 'map' ? [[300_000, 4_000] as const] : []] as const) {
         const { colors, first, later } = await page.evaluate(async ({ fixture, options, rowCount, words }) =>
           (await import(fixture)).compareShortMask(options.chart, rowCount, words, options), { fixture, options: { ...options, renderer }, rowCount, words });
         expect({ hasMarks: colors > 2, isFirstSame: first < 1e-3, isLaterSame: later < 1e-3 }, `${rowCount} rows: ${first}, ${later}`)

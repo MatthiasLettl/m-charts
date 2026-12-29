@@ -1,4 +1,4 @@
-import { countBits, countRowMask, isKnownFullRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countBits, countMaskedRows, countRowMask, isKnownFullRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { countMaskBlocks, createRowRunner, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
@@ -221,7 +221,7 @@ export function* filterOrder(sorted: Uint32Array | null, mask: RowMask | null, r
   }
   const kept = yield* keepOnWorkers(sorted, mask);
   if (kept !== undefined) return createListedOrder(kept);
-  const rows = new Uint32Array(countRowMask(mask));
+  const rows = new Uint32Array(countMaskedRows(mask, rowCount));
   let count = 0;
   for (let start = 0; start < sorted.length; start += ROWS_PER_STEP) {
     count = keepRows(sorted, mask, rows, start, Math.min(sorted.length, start + ROWS_PER_STEP), count);

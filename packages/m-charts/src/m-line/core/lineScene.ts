@@ -1246,7 +1246,7 @@ export class LineScene {
     for (const own of listRows(selected)) {
       const row = sourceIndex === undefined ? own : findRow(sourceIndex, own);
       if (isLarge) {
-        if (row >= 0 && row < x.length) bits[row >>> 5]! |= (activeMask?.[row >>> 5] ?? 0xffff_ffff) & (1 << (row & 31));
+        if (row >= 0 && row < x.length) bits[row >>> 5]! |= (activeMask === undefined ? -1 : activeMask[row >>> 5]!) & (1 << (row & 31));
         continue;
       }
       // Few rows are found faster than all of them are sorted.
