@@ -544,7 +544,6 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     const shape = toShape(request);
     // A shape on the screen belongs to the view of this moment.
     const { camera } = renderer.scene;
-    const filter = createFilter(shape, tool, camera);
     // Data that changes meanwhile needs a new pass. The blocking command ends
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
@@ -566,7 +565,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       if (visibleRows === null || !isCurrent()) return null;
       if (optionsState.columns !== current || optionsState.spec !== spec) continue;
       return commitSelection({
-        durationMs: performance.now() - startedAt, filter, kind: request.kind ?? 'replace', mode: 'asynchronous',
+        durationMs: performance.now() - startedAt, filter: createFilter(shape, tool, camera), kind: request.kind ?? 'replace', mode: 'asynchronous',
         rows: visibleRows, shapeRows: rows, tool,
       });
     }

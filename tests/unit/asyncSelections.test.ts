@@ -26,7 +26,7 @@ type Count = { readonly selectedCount: number } | null;
 interface Chart {
   /** Counts of all events. */
   readonly counts: number[];
-  readonly plot: { readonly commands: { clearSelection(): unknown }; dispose(): void };
+  readonly plot: { readonly commands: { clearSelection(): unknown }; dispose(): void; on(name: 'selectionchange', listener: (event: { readonly filters?: unknown }) => void): unknown };
   select(): Count;
   selectLater(signal: AbortSignal): Promise<Count>;
 }
@@ -34,11 +34,11 @@ interface Chart {
 const places = { x: Float64Array.of(-2, 2, 0), y: Float64Array.of(0, 0, 3) };
 
 function openMap(type: 'line' | 'point'): Chart & { setLayer(type: 'line' | 'point'): void; splitSeries(): void } {
-  const createSpec = (kind: 'line' | 'point') => resolveMapSpec({ layers: [{ type: kind, yKey: 'y' }] });
+  const createSpec = (kind: 'line' | 'point') => resolveMapSpec({ layers: [{ type: kind, yKey: kind === type ? 'y' : 'copy' }] });
   const spec = createSpec(type);
   const viewport = { center: { x: 0, y: 0 }, zoom: 3 };
-  const columns = { ids: [], series: Uint8Array.of(0, 0, 1), x: places.x, y: { y: places.y } };
-  const fields = { series: { kind: 'numeric', values: columns.series }, x: { kind: 'numeric', values: places.x }, y: { kind: 'numeric', values: places.y } } as const;
+  const columns = { ids: [], series: Uint8Array.of(0, 0, 1), x: places.x, y: { copy: places.y, y: places.y } };
+  const fields = { copy: { kind: 'numeric', values: places.y }, series: { kind: 'numeric', values: columns.series }, x: { kind: 'numeric', values: places.x }, y: { kind: 'numeric', values: places.y } } as const;
   const view = createClientDataView({ dataset: { fields, rowCount: 3 }, state: { filters: [{ id: 'low', predicate: { field: 'y', op: 'lt', value: 10 } }] } });
   const options = { clientView: { view }, columns, spec, viewport } as unknown as MapPlotOptions;
   const binding = prepareMapBinding(options);
@@ -117,9 +117,13 @@ for (const [name, act] of Object.entries({
 })) {
   for (const turns of TURNS) {
     const chart = openMap('line');
+    let filters: unknown;
+    chart.plot.on('selectionchange', (event) => { ({ filters } = event); });
     const { found, wasDone } = await selectAnd(chart, () => { act(chart); }, turns);
+    const late = filters;
     const now = chart.select()!.selectedCount;
     if (!wasDone) assert.equal(found!.selectedCount, now, `${name} after ${turns} turns`);
+    if (!wasDone) assert.deepEqual(late, filters, `${name} after ${turns} turns`);
   }
 }
 
