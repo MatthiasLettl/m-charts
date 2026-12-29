@@ -833,7 +833,9 @@ plot.commands.setViewport({
 appear under several ids in `sourceIndicesByYAxis`. The chart highlights the
 whole row. When you append selections from different subplots, hits on axes
 with the same id share one list. Each filter keeps the subplot id, the axis id
-and the shape in that axis's units. Brush events expose these
+and the shape in that axis's units. If you drag a lasso outside the subplot,
+`points` keeps the original outline and `ranges` limits the search to the
+visible part. Apply both when replaying the filter. Brush events expose these
 projections in `range.yAxes`. Hover values and `getLines()` also carry `yAxisId`.
 
 The selection commands take coordinates of the primary axis. Give a `yAxisId`

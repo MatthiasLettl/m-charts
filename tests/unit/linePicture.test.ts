@@ -424,17 +424,20 @@ for (const prepared of [false, true]) {
 // not start one per series, and completed draws must not keep those grids alive.
 {
   const count = 24;
+  const viewport = (start: number, span: number) => ({
+    x: range(start, span), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } },
+  });
   const scene = new LineScene({
     columns: createColumns(count, 3500, (i) => 4 + 3 * Math.sin(i % count + i / 2000)), navigatorCssPx: 0,
     spec: resolveLineSpec({
       plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], yKey: 'a' }],
       series: Array.from({ length: count }, (_, i) => ({ opacity: 0.7, yAxisId: i % 2 ? 'b' : 'a' })), xLabel: 'X',
     }),
-    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } } },
+    viewport: viewport(0, 10),
   });
   scene.resize(800, 400, 800);
   scene.getFrame();
-  scene.update({ viewport: { x: range(1, 7), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } } } });
+  scene.update({ viewport: viewport(1, 7) });
   scene.getFrame(0, true);
   const pending = [...scene['pictures'].values()].filter(({ next }) => next?.isPreparing);
   assert.ok(pending.length <= 2);
@@ -442,6 +445,33 @@ for (const prepared of [false, true]) {
   assert.equal(scene.isCoarse, false);
   assert.equal(draws.filter(({ kind }) => kind === 'line').length, count);
   for (const { points } of draws) assert.equal(points['cover'], null);
+
+  // An interrupted margin can be outside the visible area. It must not occupy a slot while
+  // selections or a pan in the other direction need visible strips.
+  const settle = (lineCount: number) => {
+    let frame = scene.getFrame(0, true);
+    for (let i = 0; scene.isCoarse && i < 60; i++) frame = scene.getFrame(performance.now() + 100);
+    assert.equal(scene.isCoarse, false);
+    assert.ok(frame.draws.filter(({ kind }) => kind === 'line').length >= lineCount);
+    for (const { shown } of scene['pictures'].values()) assert.ok(!shown?.isPreparing);
+  };
+  assert.equal(scene.prepareMargins(0), false);
+  scene.update({ selectedSourceIndices: Uint32Array.from(scene.columns.x, (_, i) => i) });
+  settle(2 * count);
+  scene.update({ viewport: viewport(2, 7) });
+  scene.getFrame(0, true);
+  scene.update({ viewport: viewport(0, 7) });
+  settle(2 * count);
+
+  // Even when every viewport is already outdated as its picture finishes, later series get a turn.
+  scene.update({ selectedSourceIndices: new Uint32Array(0) });
+  scene.getFrame();
+  const before = [...scene['pictures'].values()].map((pictures) => ({ pictures, shown: pictures.shown }));
+  for (let frame = 0; frame < 120; frame++) {
+    scene.update({ viewport: viewport(0, 2 + frame / 24) });
+    scene.getFrame(0, true);
+  }
+  assert.ok(before.every(({ pictures, shown }) => pictures.shown !== shown));
   scene.dispose();
 }
 
@@ -578,6 +608,9 @@ for (const [name, isTransparent] of [
   const color = Uint32Array.from(series!, (own) => (own * 7_919 << 8 | (isTransparent(own) ? 100 : 255)) >>> 0);
   const [inSteps, atOnce] = [true, false].map((hasSteps) => {
     const scene = createScene({ color, ids, series: series!, x, y }, { areaOpacity: 1, visualizationMode });
+    // The first picture has an extra time budget and may finish at once on a fast machine.
+    // Start with a smaller picture so the resize really exercises a multi-frame build.
+    if (hasSteps) scene.getFrame();
     scene.resize(1_600, 900, 1_600);
     for (let frame = 0; hasSteps && (frame === 0 || scene.isCoarse); frame += 1) scene.getFrame(performance.now(), true);
     const draws = scene.getFrame().draws.slice(1);

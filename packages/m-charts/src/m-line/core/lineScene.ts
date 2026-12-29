@@ -114,6 +114,8 @@ interface LineEntryGroup {
 
 /** Pictures of one part of a subplot. */
 interface LinePictures {
+  /** Zero before the first frame, -1 while a visible picture is unfinished. */
+  lastReady: number;
   /** Whether the last one took more than a frame. */
   isLate: boolean;
   /** Whether the next one had to start again since the last one was ready. */
@@ -646,15 +648,7 @@ export class LineScene {
       parts = ['lines'];
     } else this.outdatedSince = null;
     points.reset();
-    let pictureCount = areas.filter(({ area }) => area !== null).length * parts.length;
-    // Reserve room for work left over from the previous view, even on a later scale.
-    const pending = isPrepared && split && deadline !== Infinity ? new Map<string, number>() : null;
-    const started = (p: LinePictures) => p.next !== null || p.shown?.isPreparing === true;
-    if (pending) {
-      for (const { id, plotId } of areas) for (const part of parts) {
-        if (started(this.getPictures(part, id))) pending.set(plotId, (pending.get(plotId) ?? 0) + 1);
-      }
-    }
+    if (isPrepared) this.preparePictures(areas, parts, startedAt, deadline, isMoving);
     let contents: LineContent[] = [];
     let otherAreas: LineArea[] = [];
     for (const run of areas) {
@@ -678,18 +672,6 @@ export class LineScene {
         const out = split && part === 'selection' ? selection : draws;
         if (isPrepared) {
           const pictures = this.getPictures(part, id);
-          // Each unfinished picture holds a full coverage grid. Share time across subplots while
-          // letting at most two runs per subplot keep working past this frame.
-          const others = pending ? (pending.get(plotId) ?? 0) - Number(started(pictures)) : 0;
-          if (others < 2) {
-            const now = performance.now();
-            const end = pictures.shown === null && pictures.next === null && part === 'lines' ? Math.max(deadline, startedAt + FIRST_PICTURE_MS) : deadline;
-            const slots = Math.min(pictureCount, 2 * (this.options.spec.plots.length - views.length + 1));
-            const ready = this.preparePicture(part, run, pictures, area, now + (end - now) / slots, isMoving);
-            pending?.set(plotId, others + Number(!ready));
-            if (!ready) this.isIncomplete = true;
-          } else this.isIncomplete = true;
-          pictureCount -= 1;
           out.push(...this.getPictureDraws(pictures, area, baselinePx));
           continue;
         }
@@ -791,12 +773,41 @@ export class LineScene {
   private getPictures(part: LinePart, id: string): LinePictures {
     const key = `${part}:${id}`;
     let pictures = this.pictures.get(key);
-    if (pictures === undefined) this.pictures.set(key, pictures = { isLate: false, isRestarted: false, next: null, shown: null, wide: null });
+    if (pictures === undefined) this.pictures.set(key, pictures = { lastReady: 0, isLate: false, isRestarted: false, next: null, shown: null, wide: null });
     return pictures;
   }
 
+  /** Prepare visible scales in turn, independently of the order in which the GPU blends their colors. */
+  private preparePictures(
+    areas: ReturnType<LineScene['getAreas']>, parts: readonly LinePart[], startedAt: number, deadline: number, isMoving: boolean,
+  ): void {
+    const jobs = areas.flatMap((run) => run.area === null ? [] :
+      parts.map((part) => ({ run, part, pictures: this.getPictures(part, run.id) })));
+    const limited = areas.length > this.options.spec.plots.length && deadline !== Infinity;
+    // Resume unfinished visible work first, then refresh the oldest scales. A partial strip
+    // prepared beside the viewport has no claim on the time for visible work.
+    if (limited) jobs.sort((a, b) => a.pictures.lastReady - b.pictures.lastReady);
+    const pending = new Map<string, number>();
+    let left = jobs.length;
+    for (const { run, part, pictures } of jobs) {
+      // Each unfinished picture holds a full coverage grid. Share the time between subplots.
+      const count = pending.get(run.plotId) ?? 0;
+      if (count >= 2) continue;
+      const now = performance.now();
+      const end = pictures.shown === null && pictures.next === null && part === 'lines' ? Math.max(deadline, startedAt + FIRST_PICTURE_MS) : deadline;
+      const share = (end - now) / Math.min(left, this.options.spec.plots.length * 2);
+      left--;
+      const ready = this.preparePicture(part, run, pictures, run.area!, now + share, isMoving, limited);
+      pictures.lastReady = ready ? now : -1;
+      if (!ready) {
+        this.isIncomplete = true;
+        pending.set(run.plotId, count + 1);
+      }
+    }
+  }
+
   /** Brings the pictures of a subplot closer to what the view should show. Returns false when time is up. */
-  private preparePicture(part: LinePart, run: LineRun, pictures: LinePictures, area: LineArea, deadline: number, isMoving: boolean): boolean {
+  private preparePicture(part: LinePart, run: LineRun, pictures: LinePictures, area: LineArea, deadline: number, isMoving: boolean, limited: boolean): boolean {
     const key = `${part}:${run.id}`;
     // The next rows of a stream wait until the ones before are there.
     const current = pictures.next ?? pictures.shown;
@@ -831,6 +842,11 @@ export class LineScene {
       }
       pictures.isLate = !isNew;
       this.showNext(pictures);
+      // A moving viewport may already need another picture. Give the other scales a turn first.
+      if (limited && isMoving && !isNew && !next.isExactFor(area)) {
+        this.isIncomplete = true;
+        return true;
+      }
     }
   }
 

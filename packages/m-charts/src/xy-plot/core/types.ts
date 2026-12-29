@@ -205,6 +205,7 @@ export interface XySelectionFilter {
     readonly y: XyRange;
   };
   readonly shape: Extract<XySelectionTool, 'lasso' | 'rectangle'>;
+  /** Original lasso outline. Apply it together with `ranges`, which can limit a pointer selection to the subplot. */
   readonly points?: readonly { readonly x: number; readonly y: number }[];
   readonly source?: XySelectionSource;
   readonly yKey: string;

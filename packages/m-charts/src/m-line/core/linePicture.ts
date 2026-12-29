@@ -146,6 +146,8 @@ export class LinePicture {
   /** Prepares what an area shows with some room on both sides. Returns false when time is up. */
   prepare(area: LineArea, roomPx: number, deadline: number): boolean {
     const [start, end] = this.getColumns(area, roomPx);
+    // Do not keep the coverage grid of an abandoned pan or margin.
+    this.trimStrips(start, end, true);
     for (;;) {
       const strip = this.replacement ??
         this.strips.find((other) => !other.isComplete && other.start < end && other.end > start) ?? this.addStrip(start, end);
@@ -167,10 +169,13 @@ export class LinePicture {
 
   /** Forgets strips that are further away than the width of the area. */
   trim(area: LineArea): void {
-    const [start, end] = this.getColumns(area, area.right - area.left);
+    this.trimStrips(...this.getColumns(area, area.right - area.left), false);
+  }
+
+  private trimStrips(start: number, end: number, onlyUnfinished: boolean): void {
     for (let index = this.strips.length - 1; index >= 0; index -= 1) {
       const strip = this.strips[index]!;
-      if (strip.start < end && strip.end > start) continue;
+      if ((onlyUnfinished && strip.isComplete) || (strip.start < end && strip.end > start)) continue;
       strip.release();
       this.strips.splice(index, 1);
     }

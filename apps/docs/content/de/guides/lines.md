@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Zeichne Zeitreihen mit Millionen Zeilen, mehrere Linien pro Diagramm, Lücken, Strichmuster und gefüllte Flächen.
-source: 888a815ee7d2
+source: 919122bea3f9
 ---
 
 `createLinePlot` zeichnet Linien über einer gemeinsamen X-Achse. Spalten, Gesten, Befehle und
@@ -66,7 +66,10 @@ einmal. In `sourceIndicesByYAxis` kann dieselbe Zeile unter mehreren Achsen-IDs
 stehen. Das Diagramm hebt die ganze Zeile hervor. Erweiterst du die Auswahl in
 einem anderen Teildiagramm, landen Treffer auf Achsen mit derselben ID in der
 gleichen Liste. Jeder Filter enthält die IDs von Teildiagramm und Achse sowie die
-Form in den Einheiten dieser Achse. Beim Ziehen findest du die umgerechneten Formen
+Form in den Einheiten dieser Achse. Ziehst du ein Lasso über den Rand des
+Teildiagramms, bleibt der ursprüngliche Umriss in `points` erhalten. `ranges`
+begrenzt die Suche auf den sichtbaren Teil. Wende beides an, wenn du den
+Filter erneut ausführst. Beim Ziehen findest du die umgerechneten Formen
 in `range.yAxes` der Brush-Ereignisse. Auch die Hover-Werte und `getLines()`
 enthalten die `yAxisId`.
 
