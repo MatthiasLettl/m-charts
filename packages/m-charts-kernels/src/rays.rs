@@ -8,6 +8,9 @@ const DEGREES: f64 = PI / 180.0;
 /// How close to a pole or to the line behind it, in radians, rounding errors decide on which side of the world a ray ends.
 const POLE_ERROR: f64 = 1e-9;
 const LINE_ERROR: f64 = 1e-12;
+/// Rows go up to this longitude. Close to it, rounding errors decide as well.
+const EDGE: f64 = 540.0;
+const EDGE_ERROR: f64 = 1e-9;
 
 /// `square` times the sum of one over each of these numbers: over the first one, over the next one times `square`, and so on.
 macro_rules! series {
@@ -156,10 +159,12 @@ pub unsafe fn find_ends(
         let x = f64x2_sqrt(f64x2_add(f64x2_mul(up, up), f64x2_mul(east, east)));
         let latitude = direction(y, x);
         let longitude = f64x2_add(read(rays.longitudes), direction(east, up));
-        // Rows go up to 540 degrees, and a ray from there can end beyond.
+        // A ray from the last rows can end beyond the edge.
         let turns = f64x2_div(f64x2_add(longitude, f64x2_splat(180.0)), f64x2_splat(360.0));
         let near = f64x2_sub(longitude, f64x2_mul(f64x2_floor(turns), f64x2_splat(360.0)));
-        let is_far = f64x2_gt(f64x2_abs(longitude), f64x2_splat(540.0));
+        let beyond = f64x2_sub(f64x2_abs(longitude), f64x2_splat(EDGE));
+        let is_far = f64x2_gt(beyond, f64x2_splat(0.0));
+        let is_at_edge = f64x2_lt(f64x2_abs(beyond), f64x2_splat(EDGE_ERROR));
         let longitude = v128_bitselect(near, longitude, is_far);
         let write = |out: *mut f64, value: v128| unsafe {
             let value = v128_bitselect(value, f64x2_splat(f64::NAN), is_ray);
@@ -172,6 +177,7 @@ pub unsafe fn find_ends(
             f64x2_lt(f64x2_abs(east), f64x2_splat(LINE_ERROR)),
         );
         let is_close = v128_or(is_behind, f64x2_lt(x, f64x2_splat(POLE_ERROR)));
+        let is_close = v128_or(is_close, is_at_edge);
         let mut left = i64x2_bitmask(v128_and(is_close, is_ray));
         while left != 0 {
             let row = two * 2 + left.trailing_zeros() as usize;

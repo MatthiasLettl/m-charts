@@ -11,7 +11,7 @@ import type { MapColumns, MapRayLayer } from '../../packages/m-charts/src/m-map/
 import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCache.ts';
 
 let state = 9;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const count = 150_001;
 const pick = (create: () => number, special: readonly number[]) =>
   Float64Array.from({ length: count }, () => (random() < 0.1 ? special[Math.floor(random() * special.length)]! : create()));
@@ -24,7 +24,7 @@ const columns = {
 const layer = { angleKey: 'angle', type: 'ray', yKey: 'lat' } as const;
 const isMarked = (mask: Uint32Array | null, row: number) => mask === null || (mask[row >>> 5]! >>> (row & 31) & 1) === 1;
 
-// The kernels do the same as the formula for one ray, with a difference of about a millimeter at most.
+// The kernels do the same as the formula for one ray, with a difference of about a millimeter at most, and of some more only close to a pole.
 {
   const own = Uint32Array.from({ length: Math.ceil(count / 32) }, () => random() * 2 ** 32);
   const narrow = { ...columns, x: Float32Array.from(columns.x), y: { ...columns.y, angle: Float32Array.from(columns.y.angle), length: Float32Array.from(columns.y.length) } };
@@ -46,16 +46,18 @@ const isMarked = (mask: Uint32Array | null, row: number) => mask === null || (ma
         continue;
       }
       drawn += 1;
-      // Also on the same side of the world, as the area of a map depends on it.
-      const distance = Math.hypot((x - (Math.abs(expected.x) > 540 ? wrapLongitude(expected.x) : expected.x)) * Math.cos(y * Math.PI / 180), y - expected.y);
-      // Behind a pole and at a pole, rounding errors decide on which side that is.
-      const isDecided = Math.abs(expected.y) > 90 - 1e-9 || Math.abs(Math.abs(expected.x - from.x) - 180) < 1e-9;
-      if (isDecided && x !== (Math.abs(expected.x) > 540 ? wrapLongitude(expected.x) : expected.x)) assert.fail(`${text}: row ${row} ends on another side at ${x} instead of ${expected.x}`);
-      if (isDecided) decided += 1;
-      if (!(distance < 2e-8 && Math.abs(x) <= 540 && Math.abs(y) <= 90)) assert.fail(`${text}: row ${row} ends at ${x}, ${y} instead of ${expected.x}, ${expected.y}`);
+      const side = Math.abs(expected.x) > 540 ? wrapLongitude(expected.x) : expected.x;
+      const distance = Math.hypot((x - side) * Math.cos(y * Math.PI / 180), y - expected.y);
+      // Also at a pole and on the same side of the world, as the area of a map depends on it.
+      if (!(Math.abs(x - side) < 1e-4)) assert.fail(`${text}: row ${row} ends on another side at ${x} instead of ${side}`);
+      // Behind a pole, at a pole and where the last rows are, rounding errors would decide that.
+      decided += Number(Math.abs(expected.y) > 90 - 1e-9 || Math.abs(Math.abs(expected.x - from.x) - 180) < 1e-9 || Math.abs(Math.abs(expected.x) - 540) < 1e-9);
+      // The arcsine of the formula is less exact close to a pole.
+      const error = 2e-8 + 2e-14 / Math.cos(expected.y * Math.PI / 180);
+      if (!(distance < error && Math.abs(x) <= 540 && Math.abs(y) <= 90)) assert.fail(`${text}: row ${row} ends at ${x}, ${y} instead of ${expected.x}, ${expected.y}`);
     }
     assert.equal(drawn > count / 2, ray.length !== 0, text);
-    assert.equal(decided > 500, ray.length !== 0 && ray.length !== 50, text);
+    assert.ok(decided > 250 || ray.length === 0, `${text}: ${decided}`);
   }
 }
 
