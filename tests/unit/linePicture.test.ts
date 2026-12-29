@@ -427,13 +427,14 @@ for (const prepared of [false, true]) {
   const viewport = (start: number, span: number) => ({
     x: range(start, span), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } },
   });
+  const spec = (runLength: number) => resolveLineSpec({
+    plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], yKey: 'a' }],
+    series: Array.from({ length: count }, (_, i) => ({ opacity: 0.7, yAxisId: Math.floor(i / runLength) % 2 ? 'b' : 'a' })),
+    xLabel: 'X',
+  });
   const scene = new LineScene({
     columns: createColumns(count, 3500, (i) => 4 + 3 * Math.sin(i % count + i / 2000)), navigatorCssPx: 0,
-    spec: resolveLineSpec({
-      plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], yKey: 'a' }],
-      series: Array.from({ length: count }, (_, i) => ({ opacity: 0.7, yAxisId: i % 2 ? 'b' : 'a' })), xLabel: 'X',
-    }),
-    viewport: viewport(0, 10),
+    spec: spec(1), viewport: viewport(0, 10),
   });
   scene.resize(800, 400, 800);
   scene.getFrame();
@@ -456,35 +457,52 @@ for (const prepared of [false, true]) {
     for (const { shown } of scene['pictures'].values()) assert.ok(!shown?.isPreparing);
   };
   assert.equal(scene.prepareMargins(0), false);
-  scene.update({ selectedSourceIndices: Uint32Array.from(scene.columns.x, (_, i) => i) });
+  const all = Uint32Array.from(scene.columns.x, (_, i) => i);
+  scene.update({ selectedSourceIndices: all });
   settle(2 * count);
   scene.update({ viewport: viewport(2, 7) });
   scene.getFrame(0, true);
   scene.update({ viewport: viewport(0, 7) });
   settle(2 * count);
 
-  // Fast panning keeps uncovering new columns. Each series and its highlight must get a turn.
-  scene.update({ viewport: viewport(8, 0.25) });
+  // A linked brush can change the selection every frame without moving the viewport.
+  scene.update({ viewport: viewport(0, 4) });
   scene.getFrame();
-  const waiting = new Set(scene['pictures'].values());
-  const start = performance.now();
+  const highlights = [...scene['pictures']].filter(([key]) => key.startsWith('selection:'))
+    .map(([, pictures]) => ({ pictures, shown: pictures.shown }));
+  assert.equal(highlights.length, count);
   for (let frame = 1; frame <= 120; frame++) {
-    scene.update({ viewport: viewport(8 - frame * 0.06, 0.25) });
-    scene.getFrame(0, true);
-    for (const pictures of waiting) if (pictures.lastReady >= start) waiting.delete(pictures);
+    scene.update({ selectedSourceIndices: all.subarray(frame) });
+    scene.getFrame(0);
   }
-  assert.equal(waiting.size, 0);
+  assert.ok(highlights.every(({ pictures, shown }) => pictures.shown !== shown));
 
-  // The same holds for a continuous zoom by gestures or commands.
-  for (const isMoving of [true, false]) {
-    scene.update({ selectedSourceIndices: new Uint32Array(0), viewport: viewport(0, 10) });
+  // With several series per picture a strip may leave the viewport before it is finished.
+  for (const runLength of [1, 6]) {
+    scene.update({ spec: spec(runLength), selectedSourceIndices: all, viewport: viewport(8, 0.25) });
     scene.getFrame();
-    const before = [...scene['pictures'].values()].map((pictures) => ({ pictures, shown: pictures.shown }));
-    for (let frame = 0; frame < 120; frame++) {
-      scene.update({ viewport: viewport(0, 2 + frame / 24) });
-      scene.getFrame(0, isMoving);
+    const waiting = new Map([...scene['pictures'].values()].map(({ shown }) => [shown!, new Set(shown!.strips)]));
+    for (let frame = 1; frame <= 120; frame++) {
+      scene.update({ viewport: viewport(8 - frame * 0.06, 0.25) });
+      scene.getFrame(0, true);
+      for (const [picture, previous] of waiting) {
+        if (picture.strips.some((strip) => !previous.has(strip) && strip.pointCount > 0)) waiting.delete(picture);
+      }
     }
-    assert.ok(before.every(({ pictures, shown }) => pictures.shown !== shown));
+    assert.equal(waiting.size, 0);
+
+    // A zoom out adds columns on both sides. Every picture must advance during the zoom.
+    for (const isMoving of [true, false]) {
+      scene.update({ selectedSourceIndices: new Uint32Array(0), viewport: viewport(4.5, 1) });
+      scene.getFrame();
+      const before = [...scene['pictures'].values()].map((pictures) => ({ pictures, shown: pictures.shown }));
+      for (let frame = 1; frame <= 120; frame++) {
+        scene.update({ viewport: viewport(4.5 - frame * 0.03, 1 + frame * 0.06) });
+        scene.getFrame(0, isMoving);
+      }
+      assert.ok(before.every(({ pictures, shown }) => pictures.shown !== shown));
+    }
+    settle(count / runLength);
   }
   scene.dispose();
 }

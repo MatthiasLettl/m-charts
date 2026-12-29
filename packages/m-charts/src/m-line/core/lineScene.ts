@@ -826,19 +826,22 @@ export class LineScene {
     if (part === 'selection' && !this.contents.has(key) && !this.findSelected(deadline)) return false;
     const content = this.getContent(part, run);
     this.extendPictures(key, pictures, content, area);
+    const finishStarted = isMoving || limited;
+    const outdated = (picture: LinePicture) => picture.content !== content || !picture.isExactFor(area);
     for (;;) {
       const { shown } = pictures;
-      if (shown !== null && shown.content === content && shown.isExactFor(area)) {
+      if (shown !== null && !outdated(shown)) {
         pictures.next?.release();
         pictures.next = null;
+        const ready = shown.prepare(area, 0, deadline, limited && pictures.lastReady < 0);
         shown.trim(area);
-        if (shown.prepare(area, 0, deadline, limited)) return true;
+        if (ready) return true;
         // Between strips the view still needs another frame, but the slot is free.
         this.isIncomplete = true;
         return !shown.isPreparing;
       }
       // Views that change faster than they can be prepared still have to show something new from time to time.
-      if (pictures.next !== null && !isMoving && !pictures.isRestarted && (pictures.next.content !== content || !pictures.next.isExactFor(area))) {
+      if (pictures.next !== null && !finishStarted && !pictures.isRestarted && outdated(pictures.next)) {
         pictures.next.release();
         pictures.next = null;
         pictures.isRestarted = true;
@@ -846,15 +849,15 @@ export class LineScene {
       const isNew = pictures.next === null;
       const next = pictures.next ??= new LinePicture(content, area, this.getDashLooks(content, area));
       // Following a view that gets wider and wider could take forever, so a picture only covers the one that it was made for.
-      const isReady = isMoving && !isNew ? next.prepare(next.area, 0, deadline) : next.prepare(area, isMoving ? this.getRoom(pictures, area) : 0, deadline);
+      const isReady = finishStarted && !isNew ? next.prepare(next.area, 0, deadline) : next.prepare(area, isMoving ? this.getRoom(pictures, area) : 0, deadline);
       if (!isReady) {
         pictures.isLate = true;
         return false;
       }
       pictures.isLate = !isNew;
       this.showNext(pictures);
-      // A moving viewport may already need another picture. Give the other scales a turn first.
-      if (limited && !isNew && !next.isExactFor(area)) {
+      // A linked selection or zoom can change every frame. Give the other scales a turn first.
+      if (limited && !isNew && outdated(next)) {
         this.isIncomplete = true;
         return true;
       }

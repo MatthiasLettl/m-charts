@@ -143,20 +143,24 @@ export class LinePicture {
     return first >= last || (offset + this.windowTop <= first + SAME_SCALE_PX && offset + this.windowBottom >= last - SAME_SCALE_PX);
   }
 
-  /** Prepares what an area shows with some room on both sides. Returns false when time is up. */
+  /** Prepares an area with room on both sides. Returns false if work remains for a later frame. */
   prepare(area: LineArea, roomPx: number, deadline: number, yieldBetweenStrips = false): boolean {
     const [start, end] = this.getColumns(area, roomPx);
     // Do not keep the coverage grid of an abandoned pan or margin.
+    const previousCount = this.strips.length;
     this.trimStrips(start, end, true);
-    for (;;) {
+    // If a fast pan abandoned the strip we were working on, give other pictures a turn.
+    let pause = yieldBetweenStrips && previousCount !== this.strips.length;
+    while (!pause) {
       const strip = this.replacement ??
         this.strips.find((other) => !other.isComplete && other.start < end && other.end > start) ?? this.addStrip(start, end);
       if (strip === null) return true;
       if (!strip.build(deadline)) return false;
       if (strip === this.replacement) this.replace(strip);
       // A pan can uncover more columns every frame. Leave the next strip for a later turn.
-      if (yieldBetweenStrips && performance.now() >= deadline) return this.findMissing(start, end) === null;
+      pause = yieldBetweenStrips && performance.now() >= deadline;
     }
+    return this.findMissing(start, end) === null;
   }
 
   /** Width of all strips in data coordinates. */
