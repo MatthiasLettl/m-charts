@@ -123,6 +123,15 @@ const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7ff
       assert.deepEqual([0, 1, 2].map((row) => Math.round(readNumber(row) * 1_000_000)), [0, 2, 1]);
       for (const scale of [1, -2, 0]) assert.deepEqual(runNow(sortRows([{ isDescending, source: createTimes(values, [], scale) }], 3)), isDescending ? Uint32Array.of(1, 2, 0) : Uint32Array.of(0, 2, 1));
     }
+    // The same for whole numbers of 64 bits with an encoding. Equal ones keep their order.
+    for (const values of [[1n, 3n, 2n], [1n, 3n, 2n, null], BigInt64Array.of(1n, 3n, 2n), BigUint64Array.of(1n, 3n, 2n)]) {
+      const sort = (encodedScale: number) => {
+        const axis = { columnKey: 'n', encodedOffset: 1, encodedScale, kind: 'numeric' as const, parameterName: 'n', title: 'N' };
+        const order = runNow(sortRows([{ isDescending, source: createColumnSource(values, values.length, axis) }], values.length));
+        return Array.from(order ?? values.keys()).slice(0, 3);
+      };
+      assert.deepEqual([sort(1), sort(-2), sort(0)], isDescending ? [[1, 2, 0], [0, 2, 1], [0, 1, 2]] : [[0, 2, 1], [1, 2, 0], [0, 1, 2]]);
+    }
   }
 }
 

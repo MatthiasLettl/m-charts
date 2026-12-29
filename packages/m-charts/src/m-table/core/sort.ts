@@ -315,6 +315,9 @@ function keepsDistances(values: NumberArray, scale: number, offset: number): boo
   return !(values instanceof Float64Array) && size > (size * 2 ** 32 + Math.abs(offset)) * 2 ** -50;
 }
 
+const hasEncoding = ({ axis }: TableColumnSource): boolean =>
+  axis?.kind === 'numeric' && ((axis.encodedScale ?? 1) !== 1 || (axis.encodedOffset ?? 0) !== 0);
+
 export function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: string): RowWork<SortKeys> {
   const { kind } = source;
   if (kind === 'categorical') yield* rankManyTexts(source, locale);
@@ -326,7 +329,8 @@ export function* createSortKeys(source: TableColumnSource, rowCount: number, loc
   }
   if (numbers !== null) return { ...yield* createArrayKeys(numbers.values, rowCount), isReversed: numbers.isReversed };
   if (kind === 'categorical') return yield* createTextKeys(source, rowCount, locale);
-  if (kind === 'numeric' || kind === 'datetime-ns') {
+  // An encoding can turn the order around, or give all whole numbers the same value.
+  if (kind === 'datetime-ns' || kind === 'numeric' && !hasEncoding(source)) {
     const keys = yield* createBigIntKeys(source, rowCount);
     if (keys !== null) return keys;
   }
