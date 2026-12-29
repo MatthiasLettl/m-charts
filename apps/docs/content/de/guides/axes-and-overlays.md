@@ -1,7 +1,7 @@
 ---
 title: Achsen, Tooltips und Linien
 description: Nutze die Standardachsen, formatiere ihre Werte, zeig Zeiten und Kategorien, und zeichne Tooltips und Linien darüber.
-source: c56ab996f947
+source: fc80cbd1e992
 ---
 
 Die Bibliothek zeichnet die Daten und bietet Achsen an, die du ersetzen kannst. Tooltips, Legenden und
@@ -22,7 +22,8 @@ Achsen.
 
 Die Achsen nehmen die Textfarbe der Seite. Um Teile zu ändern, nutz in deinem CSS die Klassennamen, etwa
 `scatter-fast-overlay-grid-line` oder `line-plot-overlay-x-label`. Die Referenz listet sie auf. Jede deiner
-Regeln geht den Standards vor.
+Regeln geht den Standards vor. Das Beispiel zum Liniendiagramm zeigt, wie du
+[die Titel auf einer Seite drehst und eine einzelne Y-Achse gestaltest](/guides/lines/#titel-der-y-achsen-gestalten).
 
 Für eigene Achsen lässt du die vorgegebenen weg. `plot.commands.getLayout()` liefert, wo jedes
 Teildiagramm liegt. Zeichne neu bei `layoutchange` und wenn sich der sichtbare Bereich ändert:

@@ -47,10 +47,7 @@ export function createXyViewportWithSharedX(
   viewport: XyViewport,
   x: XyRange,
 ): XyViewport {
-  return {
-    x,
-    yByPlot: viewport.yByPlot,
-  };
+  return { ...viewport, x };
 }
 
 export function areXyRangesEqual(

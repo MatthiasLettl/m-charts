@@ -117,6 +117,25 @@ function readLines({ draws }: LineFrame, kind: 'line' | 'mark' = 'line', viewpor
   assert.equal(scene.lookup({ pointerCssX: peakX + 1, pointerCssY: scissor.y + 30, source: 'shift-hover' })?.point.sourceIndex, 123_456);
 }
 
+// Hiding every line in one subplot leaves its background and the other subplot's scales intact.
+for (const length of [10, 10_000]) {
+  const x = Float64Array.from({ length }, (_, i) => 10 * i / length);
+  const scale = range(0, 10);
+  const scene = createScene({ x, y: { a: x, b: x.map((v) => 10 - v) } }, {
+    selectedSourceIndices: Uint32Array.from(x, (_, i) => i),
+    spec: { xLabel: 'X', plots: [
+      { id: 'empty', label: 'Empty', yKey: 'a', lines: [] },
+      { id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], lines: [{ yKey: 'a' }, { yKey: 'b', yAxisId: 'b' }] },
+    ] },
+    viewport: { x: scale, yByPlot: { empty: scale, p: scale }, yByAxis: { p: { b: scale } } },
+  });
+  const { draws, views } = scene.getFrame();
+  assert.deepEqual(views.map(({ id }) => id), ['empty', 'p']);
+  assert.equal(draws.filter(({ kind }) => kind === 'area').length, 2);
+  assert.ok(draws.filter(({ kind }) => kind === 'line').length >= 4);
+  scene.dispose();
+}
+
 // A gap stays open where many rows share a pixel column.
 {
   const count = 200_000;
@@ -216,6 +235,56 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
   assert.equal(scene.getFrame().hoverDraws.length, 2);
   scene.update({ hoverSourceIndex: null });
   assert.equal(scene.getFrame().hoverDraws.length, 0);
+}
+
+// The pointer, the legend and the line itself share the projected position and report the original values.
+{
+  const scene = createScene({
+    x: Float64Array.of(1, 5, 9), y: { a: Float64Array.of(2, 2, 2), b: Float64Array.of(170, 180, 190) },
+  }, {
+    spec: { ...spec, plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'small' }, { id: 'large' }], lines: [{ yKey: 'a' }, { yKey: 'b', yAxisId: 'large' }] }] },
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { large: range(100, 200) } } },
+  });
+  const frame = scene.getFrame();
+  assert.deepEqual(readLines(frame).map(({ points }) => points), [[[1, 2], [5, 2], [9, 2]], [[1, 7], [5, 8], [9, 9]]]);
+  assert.deepEqual(scene.getLines().map(({ yAxisId }) => yAxisId), ['small', 'large']);
+  const { height, width, x, y } = frame.draws[0]!.scissor;
+  for (const [index, fraction] of [0.8, 0.2].entries()) {
+    const pointerCssY = y + height * fraction;
+    const hover = scene.lookup({ pointerCssX: x + width / 2, pointerCssY, source: 'shift-hover' })!;
+    assert.deepEqual(hover.values.map(({ y, yAxisId }) => [yAxisId, y]), [['small', 2], ['large', 180]]);
+    assert.equal(hover.point.yAxisId, ['small', 'large'][index]);
+    assert.equal(hover.line.yAxisId, hover.point.yAxisId);
+    assert.ok(Math.abs(hover.line.canvasPoint.canvasY - pointerCssY) < 1);
+  }
+  scene.update({ visualizationMode: 'area', areaBaseline: 0 });
+  const areas = scene.getFrame().draws.map(({ kind }) => kind);
+  // One background, followed by both fills and finally the strokes.
+  assert.deepEqual(areas, ['area', 'area', 'area', 'line', 'line']);
+  // Both axes draw into one depth buffer. All lines precede the selected lines and their halos.
+  scene.update({ selectedSourceIndices: Uint32Array.of(0, 1, 2) });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ style }) => style >>> 16), [1, 2, 3, 4, 5, 6]);
+}
+
+// Two series can share a source row. Highlight all of its visible occurrences, for sparse and dense selections.
+for (const count of [4, 100]) {
+  const scene = createScene({
+    x: Float64Array.from({ length: count }, (_, i) => (i + 1) / count * 10),
+    series: Uint8Array.from({ length: count }, (_, i) => i % 2),
+    y: { a: Float64Array.from({ length: count }, (_, i) => i % 2 ? 175 : 3) },
+    sourceIndex: Uint32Array.from({ length: count }, (_, i) => Math.floor(i / 2)),
+  }, {
+    spec: { ...spec, plots: [{ id: 'p', label: 'P', yKey: 'a', yAxes: [{ id: 'a' }, { id: 'b' }] }], series: [{}, { yAxisId: 'b' }] },
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(100, 200) } } },
+    selectedSourceIndices: Uint32Array.of(0),
+  });
+  assert.deepEqual(readLines(scene.getFrame(), 'mark').map(({ points }) => points[0]![1]), [3, 3, 7.5, 7.5]);
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  const hover = scene.lookup({ pointerCssX: x + width * 2 / count, pointerCssY: y + height / 4, source: 'shift-hover' })!;
+  assert.equal(hover.point.yAxisId, 'b');
+  scene.update({ hoverSourceIndex: hover.point.sourceIndex });
+  assert.ok(Math.abs(scene.getFrame().hoverDraws[0]!.points.floats[0]! - hover.canvasPoint.canvasX) < 1);
+  scene.dispose();
 }
 
 // A line without a row close to the hovered one has no value there.

@@ -38,7 +38,7 @@ export {
 } from '../m-line/core/index.js';
 export type {
   LineClientViewBinding, LineColor, LineColumns, LineDash, LineHoverEvent, LineHoverValue, LineLegendItem, LinePlotSpec,
-  LineSeriesSpec, LineSpec, LineSubplotSpec, LineTheme, LineViewport, LineVisualizationMode,
+  LineSeriesSpec, LineSpec, LineSubplotSpec, LineTheme, LineViewport, LineVisualizationMode, LineYAxisSpec,
 } from '../m-line/core/index.js';
 
 export { createDefaultMapBindings, createDefaultMapOverlays, createMapMeasurement, MAP_GESTURES } from '../m-map/engine/index.js';

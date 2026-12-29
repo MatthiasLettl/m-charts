@@ -35,6 +35,53 @@ async function drag(page: Page, plot: 0 | 1 | 2, from: readonly [number, number]
 const look = async (page: Page) => (await chart(page).locator('canvas').first().screenshot()).toString('base64');
 
 for (const renderer of RENDERERS) {
+  test(`${renderer} combines wind and power with independent ticks, selections and saved views`, async ({ page }) => {
+    test.setTimeout(75_000);
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await open(page, `renderer=${renderer}`);
+    const buttons = page.getByTestId('line-axes');
+    await buttons.getByRole('button', { name: 'Two Y axes' }).click();
+    const frame = page.locator('.line-plot-overlay-plot-frame');
+    await expect(frame).toHaveCount(2);
+    const title = (id: string) => chart(page).locator(`text[data-y-axis-id="${id}"]`);
+    await expect(title('power')).toHaveText('Power (kW)');
+    await expect(title('wind')).toHaveText('Wind (m/s)');
+    const box = (await frame.first().boundingBox())!;
+    expect((await title('power').boundingBox())!.x).toBeLessThan(box.x);
+    expect((await title('wind').boundingBox())!.x).toBeGreaterThan(box.x + box.width);
+    const ticks = (id: string) => chart(page).locator(`g[data-y-axis-id="${id}"] text`).allTextContents();
+    const [power, wind] = await Promise.all(['power', 'wind'].map(ticks));
+    expect(wind).not.toEqual(power);
+    await page.keyboard.down('Shift');
+    await page.mouse.move(...await at(page, 0, 0.3, 0.5));
+    await page.mouse.move(...await at(page, 0, 0.31, 0.5), { steps: 3 });
+    await expect(page.getByTestId('line-tooltip')).toContainText(/Power.*kW.*Wind speed.*m\/s/u);
+    await page.keyboard.up('Shift');
+    await page.mouse.move(2, 2);
+    await drag(page, 0, [0.2, 0.05], [0.4, 0.95], 'right');
+    await expect.poll(() => selected(page)).toBeGreaterThan(100_000);
+    const count = await selected(page);
+    expect(count).toBeLessThan(210_000);
+    await drag(page, 0, [0.5, 0.2], [0.51, 0.8], 'left');
+    await expect.poll(() => param(page, 'y.wind')).not.toBeNull();
+    const [zoomPower, zoomWind] = await Promise.all(['power', 'wind'].map(ticks));
+    expect(zoomPower).not.toEqual(power);
+    expect(zoomWind).not.toEqual(wind);
+    await buttons.getByRole('button', { name: 'Two charts' }).click();
+    await expect(frame).toHaveCount(3);
+    await expect(title('wind')).toHaveCount(0);
+    expect(await selected(page)).toBe(count);
+    await buttons.getByRole('button', { name: 'Two Y axes' }).click();
+    await expect.poll(() => ticks('wind')).toEqual(zoomWind);
+    await expect.poll(() => param(page, 'axes')).toBe('dual');
+    await page.reload();
+    await expect.poll(() => ticks('wind'), { timeout: 30_000 }).toEqual(zoomWind);
+    expect(await ticks('power')).toEqual(zoomPower);
+    await page.getByTestId('line-reset-viewport').click();
+    await expect.poll(() => ticks('wind')).toEqual(wind);
+    expect(await ticks('power')).toEqual(power);
+  });
+
   test(`${renderer} zooms, selects, hides and restyles the lines of a million rows`, async ({ page }) => {
     test.setTimeout(90_000);
     await page.setViewportSize({ height: 900, width: 1440 });
@@ -268,6 +315,17 @@ for (const renderer of RENDERERS) {
 
 test.describe('on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
+
+  test('two scales leave the touch target free and the legend interactive', async ({ page }) => {
+    await open(page, 'renderer=webgl2&axes=dual&theme=dark');
+    await expect(page.getByTestId('line-legend-row')).toBeVisible();
+    const button = page.getByTestId('line-legend-row').getByRole('button', { name: 'Power' });
+    await button.tap();
+    await expect(button).toHaveAttribute('aria-pressed', 'false');
+    await page.touchscreen.tap(...await at(page, 0, 0.6, 0.6));
+    await expect(page.getByTestId('line-tooltip')).toContainText('m/s');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  });
 
   test('the page fits and a tap shows the values', async ({ page }) => {
     await open(page, 'renderer=webgl2&theme=dark');

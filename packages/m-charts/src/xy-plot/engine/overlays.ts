@@ -66,6 +66,7 @@ export interface XyCommittedSelectionOverlay extends XyOverlayBase {
 
 export interface XyHoverGuideOverlay extends XyOverlayBase {
   kind: 'hover-guide';
+  yAxisId?: string;
   anchor: XyCssPoint;
   sourceIndex?: number;
 }
@@ -78,6 +79,7 @@ export interface XyMeasurementGuideOverlay extends XyOverlayBase {
 
 export interface XyCursorTooltipOverlay extends XyOverlayBase {
   kind: 'cursor-tooltip';
+  yAxisId?: string;
   anchor: XyCssPoint;
   sourceIndex?: number;
 }
@@ -103,6 +105,7 @@ export interface XyOutOfRangeMarkersOverlay extends XyOverlayBase {
 
 export interface XyPointMarkerOverlay extends XyOverlayBase {
   kind: 'point-marker';
+  yAxisId?: string;
   label: string;
   line: {
     xCssPx: number;

@@ -390,6 +390,261 @@ for (const isFollowing of [false, true]) {
   }
 }
 
+// On identical scales, alternating between axes must not change which translucent layers blend at a pixel.
+for (const prepared of [false, true]) {
+  const columns = createColumns(3, 500, (row) => [5.4, 5, 5.2][row % 3]! + Math.sin(row / 150 + row % 3));
+  const create = (ids: string[]) => {
+    const scene = new LineScene({
+      columns, navigatorCssPx: 0, visualizationMode: 'area', areaOpacity: 0.4,
+      lineWidthScale: 4, theme: { selectedOverlayColor: [0.98, 0.72, 0.08, 0.35] },
+      spec: resolveLineSpec({
+        plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], yKey: 'a' }],
+        series: ids.map((yAxisId) => ({ opacity: 0.7, yAxisId })), xLabel: 'X',
+      }),
+      viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } } },
+    });
+    scene.resize(widthPx, heightPx, widthPx);
+    Object.assign(scene, { countPoints: () => prepared ? Infinity : 0 });
+    scene.getFrame();
+    return scene;
+  };
+  const expected = create(['a', 'a', 'a']);
+  const split = create(['b', 'a', 'b']);
+  assertSamePixels(split, expected, `overlapping fills, prepared=${prepared}`, { maxDifference: 1 });
+  for (const scene of [expected, split]) {
+    scene.update({ selectedSourceIndices: Uint32Array.from({ length: 1400 }, (_, i) => i + 50) });
+    scene.getFrame();
+  }
+  assertSamePixels(split, expected, `translucent selection, prepared=${prepared}`, { maxDifference: 1 });
+  expected.dispose();
+  split.dispose();
+}
+
+// Each pending strip holds a coverage grid proportional to the size of the plot. A zoom must
+// not start one per series, and completed draws must not keep those grids alive.
+{
+  const count = 24;
+  const viewport = (start: number, span: number) => ({
+    x: range(start, span), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(0, 10) } },
+  });
+  const spec = (runLength: number) => resolveLineSpec({
+    plots: [{ id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }], yKey: 'a' }],
+    series: Array.from({ length: count }, (_, i) => ({ opacity: 0.7, yAxisId: Math.floor(i / runLength) % 2 ? 'b' : 'a' })),
+    xLabel: 'X',
+  });
+  const columns = createColumns(count, 3500, (i) => 4 + 3 * Math.sin(i % count + i / 2000));
+  // The left edge of an area strip can be several views before the original picture.
+  const filled = { columns, navigatorCssPx: 0, spec: spec(12), visualizationMode: 'area' } as const;
+  const panned = new LineScene({ ...filled, viewport: viewport(8, 1) });
+  const fresh = new LineScene({ ...filled, viewport: viewport(1, 1) });
+  for (const own of [panned, fresh]) own.resize(widthPx, heightPx, widthPx);
+  panned.getFrame();
+  panned.update({ viewport: viewport(1, 1) });
+  panned.getFrame();
+  assertSamePixels(panned, fresh, 'area fills after panning left', { maxDifference: 1 });
+  for (const own of [panned, fresh]) own.dispose();
+
+  const scene = new LineScene({ columns, navigatorCssPx: 0, spec: spec(1), viewport: viewport(0, 10) });
+  scene.resize(800, 400, 800);
+  scene.getFrame();
+  scene.update({ viewport: viewport(1, 7) });
+  scene.getFrame(0, true);
+  const pending = [...scene['pictures'].values()].filter(({ next }) => next?.isPreparing);
+  assert.ok(pending.length <= 2);
+  const { draws } = scene.getFrame();
+  assert.equal(scene.isCoarse, false);
+  assert.equal(draws.filter(({ kind }) => kind === 'line').length, count);
+  for (const { points } of draws) assert.equal(points['cover'], null);
+
+  // An interrupted margin can be outside the visible area. It must not occupy a slot while
+  // selections or a pan in the other direction need visible strips.
+  const settle = (lineCount: number) => {
+    let frame = scene.getFrame(0, true);
+    for (let i = 0; scene.isCoarse && i < 60; i++) frame = scene.getFrame(performance.now() + 100);
+    assert.equal(scene.isCoarse, false);
+    assert.ok(frame.draws.filter(({ kind }) => kind === 'line').length >= lineCount);
+    for (const { shown } of scene['pictures'].values()) assert.ok(!shown?.isPreparing);
+  };
+  assert.equal(scene.prepareMargins(0), false);
+  const all = Uint32Array.from(scene.columns.x, (_, i) => i);
+  scene.update({ selectedSourceIndices: all });
+  settle(2 * count);
+  scene.update({ viewport: viewport(2, 7) });
+  scene.getFrame(0, true);
+  scene.update({ viewport: viewport(0, 7) });
+  settle(2 * count);
+
+  // A linked brush can change the selection every frame without moving the viewport.
+  scene.update({ viewport: viewport(0, 4) });
+  scene.getFrame();
+  const highlights = [...scene['pictures']].filter(([key]) => key.startsWith('selection:'))
+    .map(([, pictures]) => ({ pictures, shown: pictures.shown }));
+  assert.equal(highlights.length, count);
+  for (let frame = 1; frame <= 120; frame++) {
+    scene.update({ selectedSourceIndices: all.subarray(frame) });
+    scene.getFrame(0);
+  }
+  assert.ok(highlights.every(({ pictures, shown }) => pictures.shown !== shown));
+
+  // With several series per picture a strip may leave the viewport before it is finished.
+  for (const runLength of [1, 6]) {
+    scene.update({ spec: spec(runLength), selectedSourceIndices: all, viewport: viewport(8, 0.25) });
+    scene.getFrame();
+    const waiting = new Map([...scene['pictures'].values()].map(({ shown }) => [shown!, new Set(shown!.strips)]));
+    for (let frame = 1; frame <= 120; frame++) {
+      scene.update({ viewport: viewport(8 - frame * 0.06, 0.25) });
+      scene.getFrame(0, true);
+      for (const [picture, previous] of waiting) {
+        if (picture.strips.some((strip) => !previous.has(strip) && strip.pointCount > 0)) waiting.delete(picture);
+      }
+    }
+    assert.equal(waiting.size, 0);
+
+    // A zoom out adds columns on both sides. Every picture must advance during the zoom.
+    for (const isMoving of [true, false]) {
+      scene.update({ selectedSourceIndices: new Uint32Array(0), viewport: viewport(4.5, 1) });
+      scene.getFrame();
+      const before = [...scene['pictures'].values()].map((pictures) => ({ pictures, shown: pictures.shown }));
+      for (let frame = 1; frame <= 120; frame++) {
+        scene.update({ viewport: viewport(4.5 - frame * 0.03, 1 + frame * 0.06) });
+        scene.getFrame(0, isMoving);
+      }
+      assert.ok(before.every(({ pictures, shown }) => pictures.shown !== shown));
+    }
+    settle(count / runLength);
+  }
+  scene.dispose();
+
+  // Two groups can both abandon their strips on every jump. Even without a cached
+  // wider view they should start on the newly visible lines in that same frame.
+  const jumping = new LineScene({ columns, navigatorCssPx: 0, spec: spec(12), viewport: viewport(0, 0.5) });
+  jumping.resize(800, 400, 800);
+  jumping.getFrame();
+  for (let frame = 1; frame <= 12; frame++) {
+    jumping.update({ viewport: viewport(frame * 0.75, 0.5) });
+    const { draws } = jumping.getFrame(0, true);
+    assert.ok(draws.some(({ kind }) => kind === 'line'), `no line at jump ${frame}`);
+  }
+  jumping.dispose();
+
+  const rows = 20_000;
+  const indices = Uint32Array.from({ length: count * rows }, (_, i) => i);
+  // Jump during a zoom. A pending picture for the old range cannot draw any of
+  // the new range and must not keep the only preparation slot.
+  const dense = createColumns(count, rows, (i) => 4.5 + 4 * Math.sin(i * 0.19));
+  for (const selectedSourceIndices of [new Uint32Array(0), indices]) {
+    const zoom = new LineScene({ columns: dense, navigatorCssPx: 0, selectedSourceIndices, spec: spec(12), viewport: viewport(0, 0.5) });
+    zoom.resize(1440, 900, 1440);
+    zoom.getFrame();
+    zoom.update({ viewport: viewport(1, 1.5) });
+    zoom.getFrame(0, true);
+    zoom.update({ viewport: viewport(6, 1.5) });
+    assert.ok(zoom.getFrame(0, true).draws.some(({ kind }) => kind === 'line'), 'no line after jumping during a zoom');
+
+    // At a fixed scale a jump can also leave no visible strips. Simulate slow
+    // batches so that preparing one dense line takes several steps.
+    zoom.getFrame();
+    zoom.update({ viewport: viewport(2, 1.5), selectedSourceIndices: selectedSourceIndices.subarray(1) });
+    const now = performance.now;
+    let time = 1000;
+    try {
+      performance.now = () => time += 0.25;
+      assert.ok(zoom.getFrame(0, true).draws.some(({ kind }) => kind === 'line'), 'no line after jumping at a fixed scale');
+    } finally { performance.now = now; }
+    zoom.dispose();
+  }
+
+  // Finding the ends of a middle slice spans several frames. New selections must
+  // leave time for the base lines and let every group display a fresh highlight.
+  const moving = new LineScene({
+    columns: createColumns(count, rows, (i) => 4 + 3 * Math.sin(i % count + i / 2000)), navigatorCssPx: 0,
+    spec: spec(6), selectedSourceIndices: indices, viewport: viewport(0, 1),
+  });
+  moving.resize(800, 400, 800);
+  moving.getFrame();
+  const pictures = [...moving['pictures']];
+  const groups = pictures.filter(([key]) => key.startsWith('selection:')).map(([, group]) => group);
+  assert.equal(groups.length, 4);
+  let visible = true;
+  for (let frame = 1; frame <= 180; frame++) {
+    const selectedSourceIndices = indices.subarray(indices.length / 4 + frame, 3 * indices.length / 4 + frame);
+    if (frame % 10 === 0) {
+      assert.ok(visible, `the selection search blocked the base lines before frame ${frame}`);
+      visible = false;
+      moving.update({ viewport: viewport(frame === 10 ? 4 : frame % 20 ? 2.8 : 5.7, 1) });
+    }
+    moving.update({ selectedSourceIndices });
+    const { draws } = moving.getFrame(0, true);
+    visible ||= draws.some(({ kind }) => kind === 'line');
+    for (const prefix of ['lines:', 'selection:']) {
+      const active = pictures.filter(([key]) => key.startsWith(prefix)).flatMap(([, { next, shown }]) => [next, shown]);
+      assert.ok(active.filter((picture) => picture?.isPreparing).length <= 1);
+    }
+  }
+  for (const { shown } of groups) {
+    const { levels, seriesStart } = shown!.content.layers[0]!;
+    assert.ok(!levels.isActive(seriesStart) && levels.isActive(seriesStart + rows / 2));
+  }
+  // When the brush stops, a later frame must pick up the final update on its own.
+  moving.update({ selectedSourceIndices: indices.subarray(indices.length * 3 / 4) });
+  moving.getFrame(0);
+  for (let frame = 0; moving.isCoarse && frame < 60; frame++) moving.getFrame(performance.now() + 100);
+  assert.equal(moving.isCoarse, false);
+  for (const { shown } of groups) {
+    const { levels, seriesStart, seriesEnd } = shown!.content.layers[0]!;
+    assert.ok(!levels.isActive(seriesStart + rows / 2) && levels.isActive(seriesEnd - 1));
+  }
+  // Ignore any unfinished snapshot when an exact frame is requested.
+  moving.update({ selectedSourceIndices: indices.subarray(indices.length / 4, indices.length * 3 / 4) });
+  moving.getFrame(0);
+  moving.update({ selectedSourceIndices: indices.subarray(0, indices.length / 4) });
+  moving.getFrame();
+  assert.equal(moving.isCoarse, false);
+  for (const { shown } of groups) {
+    const { levels, seriesStart } = shown!.content.layers[0]!;
+    assert.ok(levels.isActive(seriesStart) && !levels.isActive(seriesStart + rows / 2));
+  }
+  moving.update({ selectedSourceIndices: indices.subarray(indices.length / 4, indices.length * 3 / 4) });
+  moving.getFrame(0);
+  // A spec update invalidates an unfinished selection. Use the latest rows on the very next frame.
+  moving.update({ spec: spec(6) });
+  const latest = indices.subarray(indices.length / 2);
+  moving.update({ selectedSourceIndices: latest });
+  moving.getFrame(0);
+  assert.ok(moving['selectedRows'] === latest);
+  moving.update({ selectedSourceIndices: new Uint32Array(0) });
+  moving.getFrame(0);
+  assert.equal([...moving['pictures'].keys()].some((key) => key.startsWith('selection:')), false);
+  moving.dispose();
+}
+
+// Panning only the second scale or replacing the selection must invalidate the right pictures.
+{
+  const first = createColumns(80, 100, (row) => 4 + 2 * Math.sin(row / 240 + row % 80 / 64));
+  const columns = { ...first, y: { ...first.y, b: Float64Array.from(first.y.a!, (value) => 200 - 10 * value) } };
+  const options = {
+    columns, navigatorCssPx: 0,
+    spec: resolveLineSpec({ plots: [{
+      id: 'p', label: 'P', yAxes: [{ id: 'a' }, { id: 'b' }],
+      lines: [{ yKey: 'a' }, { yKey: 'b', yAxisId: 'b' }],
+    }], xLabel: 'X' }),
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) }, yByAxis: { p: { b: range(100, 100) } } },
+  };
+  const scene = new LineScene(options);
+  scene.resize(widthPx, heightPx, widthPx);
+  for (const [step, min] of [100, 125, 125, 100].entries()) {
+    const viewport = { ...options.viewport, yByAxis: { p: { b: range(min, 100) } } };
+    const selectedSourceIndices = Uint32Array.from({ length: step === 0 ? 0 : 160 }, (_, i) => step * 1600 + i);
+    scene.update({ selectedSourceIndices, viewport });
+    const reference = Object.assign(new LineScene({ ...options, selectedSourceIndices, viewport }), { countPoints: () => 0 }) as LineScene;
+    reference.resize(widthPx, heightPx, widthPx);
+    scene.getFrame();
+    assertSamePixels(scene, reference, `two axes, step ${step}`, { maxDifference: 1 });
+    reference.dispose();
+  }
+  scene.dispose();
+}
+
 // Whatever changes, a scene shows the same as a new one with these options.
 {
   const { series, x, y: { a } } = createColumns(250, 100, noise);
@@ -496,6 +751,9 @@ for (const [name, isTransparent] of [
   const color = Uint32Array.from(series!, (own) => (own * 7_919 << 8 | (isTransparent(own) ? 100 : 255)) >>> 0);
   const [inSteps, atOnce] = [true, false].map((hasSteps) => {
     const scene = createScene({ color, ids, series: series!, x, y }, { areaOpacity: 1, visualizationMode });
+    // The first picture has an extra time budget and may finish at once on a fast machine.
+    // Start with a smaller picture so the resize really exercises a multi-frame build.
+    if (hasSteps) scene.getFrame();
     scene.resize(1_600, 900, 1_600);
     for (let frame = 0; hasSteps && (frame === 0 || scene.isCoarse); frame += 1) scene.getFrame(performance.now(), true);
     const draws = scene.getFrame().draws.slice(1);

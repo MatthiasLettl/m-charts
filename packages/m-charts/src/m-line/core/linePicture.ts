@@ -143,16 +143,26 @@ export class LinePicture {
     return first >= last || (offset + this.windowTop <= first + SAME_SCALE_PX && offset + this.windowBottom >= last - SAME_SCALE_PX);
   }
 
-  /** Prepares what an area shows with some room on both sides. Returns false when time is up. */
-  prepare(area: LineArea, roomPx: number, deadline: number): boolean {
+  /** Prepares an area with room on both sides. Returns false if work remains for a later frame. */
+  prepare(area: LineArea, roomPx: number, deadline: number, yieldBetweenStrips = false): boolean {
     const [start, end] = this.getColumns(area, roomPx);
+    // Do not keep the coverage grid of an abandoned pan or margin.
+    this.trimStrips(start, end, true);
     for (;;) {
       const strip = this.replacement ??
         this.strips.find((other) => !other.isComplete && other.start < end && other.end > start) ?? this.addStrip(start, end);
       if (strip === null) return true;
       if (!strip.build(deadline)) return false;
       if (strip === this.replacement) this.replace(strip);
+      // A pan can uncover more columns every frame. Leave the next strip for a later turn.
+      if (yieldBetweenStrips && performance.now() >= deadline) break;
     }
+    return this.findMissing(start, end) === null;
+  }
+
+  /** Whether a strip can contribute a pixel to this viewport. */
+  overlaps(area: LineArea): boolean {
+    return this.strips.some(({ start, end }) => this.toPixel(start, area) < area.right && this.toPixel(end, area) > area.left);
   }
 
   /** Width of all strips in data coordinates. */
@@ -162,25 +172,28 @@ export class LinePicture {
 
   /** Device pixel of the left edge of a column in an area. */
   toPixel(column: number, { left, xMin, xScale }: LineArea): number {
-    return left + (this.origin - xMin) * xScale + column * xScale / this.area.xScale;
+    return Math.round(left + (this.origin - xMin) * xScale + column * xScale / this.area.xScale);
   }
 
-  /** Forgets strips that are further away than the width of the area. */
-  trim(area: LineArea): void {
-    const [start, end] = this.getColumns(area, area.right - area.left);
+  /** Keep completed strips one view beyond the edges, or drop just the unfinished work outside the view. */
+  trim(area: LineArea, unfinished = false): void {
+    this.trimStrips(...this.getColumns(area, unfinished ? 0 : area.right - area.left), unfinished);
+  }
+
+  private trimStrips(start: number, end: number, onlyUnfinished: boolean): void {
     for (let index = this.strips.length - 1; index >= 0; index -= 1) {
       const strip = this.strips[index]!;
-      if (strip.start < end && strip.end > start) continue;
+      if ((onlyUnfinished && strip.isComplete) || (strip.start < end && strip.end > start)) continue;
       strip.release();
       this.strips.splice(index, 1);
     }
   }
 
-  release(): void {
-    for (const strip of this.strips) strip.release();
+  /** A superseded picture can still supply its completed strips while the next one is drawn. */
+  release(onlyUnfinished = false): void {
+    this.trimStrips(Infinity, -Infinity, onlyUnfinished);
     this.replacement?.release();
     this.replacement = null;
-    this.strips.length = 0;
   }
 
   private setDataRange(): void {
@@ -364,7 +377,7 @@ export class LineStrip {
     const isFinal = this.isComplete || (step.value === true && areas.count + lines.count + marks.count >= MIN_CHUNK_POINTS);
     lists.forEach((points, index) => {
       if (isFinal || points.count !== counts[index]) points.version += 1;
-      points.isFinal = isFinal;
+      if (isFinal) points.finishChunk();
     });
     if (this.isComplete) this.releaseCover();
     return this.isComplete;

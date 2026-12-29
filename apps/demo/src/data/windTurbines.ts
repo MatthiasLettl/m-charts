@@ -220,6 +220,7 @@ const FLEET_NOTES = ['gearbox runs hot', 'low output', 'long standstill'] as con
 /** Lines whose names are in `hidden` are left out. The others keep their colors. */
 export function createTurbineSpec(
   t: LineTexts, turbines: number, colors: readonly LineColor[], neutral: LineColor, hidden: ReadonlySet<string> = new Set(),
+  combined = false,
 ): LinePlotSpec {
   const xLabel = t('Time (UTC)');
   const lineColor = (index: number) => colors[index % colors.length]!;
@@ -238,7 +239,7 @@ export function createTurbineSpec(
       xLabel,
     };
   }
-  const plots = [
+  const [wind, power, temperature] = [
     { id: 'wind', label: t('Wind (m/s)'), lines: [{ color: lineColor(0), label: t('Wind speed'), yKey: 'wind' }] },
     {
       id: 'power', label: t('Power (kW)'),
@@ -254,7 +255,12 @@ export function createTurbineSpec(
         { color: lineColor(3), label: t('Outside'), yKey: 'outside' },
       ],
     },
-  ];
+  ] as const;
+  const plots = combined ? [{
+    id: 'power', label: t('Wind and power'),
+    yAxes: [{ id: 'power', label: power.label }, { id: 'wind', label: wind.label, side: 'right' as const }],
+    lines: [...power.lines, { ...wind.lines[0], yAxisId: 'wind' }],
+  }, temperature] : [wind, power, temperature];
   return {
     plots: plots.map((plot) => ({ ...plot, lines: plot.lines.filter(({ yKey }) => !hidden.has(yKey)) })).filter(({ lines }) => lines.length > 0), xLabel,
   };

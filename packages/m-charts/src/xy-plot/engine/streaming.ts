@@ -9,6 +9,7 @@ import {
 import type { XyEncodedAxis } from '../core/encodedAxis.js';
 import { createDefaultXyViewport, type XyDataDomain } from '../core/transforms.js';
 import type { XyColumns, XyPlotSpec, XyViewport } from '../core/types.js';
+import { createYRanges, getYRange } from '../core/yAxes.js';
 import { appendXyEngineData, finishXyEngineData } from './createXyEngine.js';
 import { getOptionalColumns, XyStreamStorage } from './streamColumns.js';
 import { StreamDomain } from './streamDomain.js';
@@ -242,9 +243,10 @@ export async function mountXyStream<
       previousBounds = fit ? bounds : undefined;
       plot.commands.setViewport(fit ? fitted : {
         x: domain.expandRange(null, current.x, fitted.x),
-        yByPlot: Object.fromEntries(Object.entries(fitted.yByPlot).map(([id, range]) => [
-          id, domain.expandRange(id, current.yByPlot[id] ?? range, range),
-        ])),
+        ...createYRanges(dataSource.spec.plots, (plot, axis) => {
+          const range = getYRange(fitted, plot.id, axis?.id)!;
+          return domain.expandRange(axis ?? plot.id, getYRange(current, plot.id, axis?.id) ?? range, range);
+        }),
       }, reason);
     },
   });
@@ -464,10 +466,13 @@ function growStreamPointCapacity(
 }
 
 function equalXyBounds(a: XyViewport, b: XyViewport): boolean {
+  const equalRanges = (first: XyViewport['yByPlot'], second: XyViewport['yByPlot']) =>
+    Object.keys(first).length === Object.keys(second).length && Object.entries(first).every(([id, range]) =>
+      range.min === second[id]?.min && range.max === second[id]?.max);
   return a.x.min === b.x.min && a.x.max === b.x.max &&
-    Object.keys(a.yByPlot).length === Object.keys(b.yByPlot).length &&
-    Object.entries(a.yByPlot).every(([id, range]) =>
-      range.min === b.yByPlot[id]?.min && range.max === b.yByPlot[id]?.max);
+    equalRanges(a.yByPlot, b.yByPlot) &&
+    (a.yByAxis === b.yByAxis || (Object.keys(a.yByAxis ?? {}).length === Object.keys(b.yByAxis ?? {}).length &&
+      Object.entries(a.yByAxis ?? {}).every(([id, ranges]) => equalRanges(ranges, b.yByAxis?.[id] ?? {}))));
 }
 
 /** @internal */

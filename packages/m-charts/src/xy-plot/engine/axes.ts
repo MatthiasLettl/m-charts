@@ -9,6 +9,7 @@ import {
   type XyRange,
   type XyViewport,
 } from '../core/index.js';
+import { getYRange, type XyYAxis } from '../core/yAxes.js';
 import type { XyLayoutSnapshot } from './events.js';
 import type { XyPlotInstance } from './types.js';
 
@@ -25,6 +26,8 @@ const Y_TITLE_VERTICAL_PADDING_CSS_PX = 12;
 
 export interface DefaultXyAxesTickContext {
   axis: 'x' | 'y';
+  /** Named Y scale of this tick, when the subplot declares axes. */
+  yAxisId?: string;
   /** Column the axis reads, when known. */
   columnKey?: string;
   /** Encoded axis metadata for numeric, datetime or categorical columns. */
@@ -47,9 +50,9 @@ export interface DefaultXyAxesOptions {
   xTickCount?: number;
   /** X axis title. Defaults to `spec.xLabel`; `false` hides it. */
   xTitle?: string | false;
-  /** Y ticks per subplot. Defaults to 3. */
+  /** Ticks on each Y axis. Defaults to 3. */
   yTickCount?: number;
-  /** Y axis title for every subplot. Defaults to each plot's label; `false` hides it. */
+  /** Primary Y title of every subplot. Defaults to the axis or subplot label. `false` hides all Y titles. */
   yTitle?: string | false;
 }
 
@@ -60,7 +63,8 @@ interface TickModel {
 }
 
 /** @internal Geometry for one subplot, kept separate from the DOM for tests. */
-export interface XyAxesPlotModel {
+export interface XyAxesPlotModel extends YAxisModel {
+  yAxes: YAxisModel[];
   plotId: string;
   plotIndex: number;
   rect: XyPlotRect;
@@ -68,6 +72,14 @@ export interface XyAxesPlotModel {
   xRange: XyRange;
   xTicks: TickModel[];
   xTitle: string | null;
+}
+
+interface YAxisModel {
+  id?: string;
+  primary: boolean;
+  side: 'left' | 'right';
+  offset: number;
+  slot?: number;
   yKey: string;
   yRange: XyRange;
   yTicks: TickModel[];
@@ -88,24 +100,12 @@ export function createXyAxesModel(
     const plot = spec.plots.find((candidate) => candidate.id === rect.id) ?? spec.plots[plotIndex];
     const yRange = plot === undefined ? undefined : viewport.yByPlot[plot.id];
     if (plot === undefined || yRange === undefined) return;
-    const yAxis = axisByColumn?.[plot.yKey];
-    const format = (axis: 'x' | 'y', value: number, label: string) =>
-      options.formatTick?.({
-        axis,
-        columnKey: axis === 'x' ? xKey : plot.yKey,
-        encodedAxis: axis === 'x' ? xAxis : yAxis,
-        label,
-        plotId: plot.id,
-        value,
-      }) ?? label;
-
     const xCount = options.xTickCount ??
       (rect.widthCssPx < NARROW_PLOT_WIDTH_CSS_PX ? NARROW_X_TICK_COUNT : DEFAULT_X_TICK_COUNT);
     const yCount = rect.heightCssPx < SHORT_PLOT_HEIGHT_CSS_PX
       ? Math.min(DEFAULT_Y_TICK_COUNT, options.yTickCount ?? DEFAULT_Y_TICK_COUNT)
       : options.yTickCount ?? DEFAULT_Y_TICK_COUNT;
     const xTicks = createXyAxisTicks(xAxis, { count: xCount, range: viewport.x });
-    const yTicks = createXyAxisTicks(yAxis, { count: yCount, range: yRange });
     const showXLabels = plotIndex === plotRects.length - 1;
 
     let xTitle: string | null = null;
@@ -114,7 +114,29 @@ export function createXyAxesModel(
       const { sharedDateLabel } = createXyDatetimeTickContext(xAxis, { count: xCount, range: viewport.x });
       xTitle = sharedDateLabel === undefined ? base : `${base} - ${sharedDateLabel}`;
     }
-    const yTitle = options.yTitle === false ? null : options.yTitle ?? plot.label;
+    const slots = { left: 0, right: 0 };
+    const axes = (plot.yAxes ?? [undefined]).map((axis: XyYAxis | undefined): YAxisModel => {
+      const primary = axis?.id === plot.primaryYAxisId;
+      const side = axis?.side ?? 'left';
+      const slot = layout.yAxisWidthCssPx;
+      const range = getYRange(viewport, plot.id, axis?.id)!;
+      const columnKey = axis ? axis.yKeys[0] : plot.yKey;
+      const encodedAxis = columnKey === undefined ? undefined : axisByColumn?.[columnKey];
+      const yTitle = options.yTitle === false ? null : (primary ? options.yTitle : undefined) ?? axis?.label ?? plot.label;
+      const ticks = createXyAxisTicks(encodedAxis, { count: yCount, range });
+      return {
+        id: axis?.id, primary, side, slot, offset: slots[side]++ * (slot ?? 0),
+        yKey: columnKey ?? plot.yKey, yRange: range, yTitle,
+        yTitleLength: yTitle === null ? undefined : fitTitle(yTitle, rect.heightCssPx - Y_TITLE_VERTICAL_PADDING_CSS_PX * 2),
+        yTicks: dropRepeatedInteriorTicks(ticks.map(({ label, value }) => ({
+          anchor: side === 'left' ? 'end' as const : 'start' as const,
+          label: options.formatTick?.({
+            axis: 'y', columnKey, encodedAxis, label, plotId: plot.id, value, ...(axis && { yAxisId: axis.id }),
+          }) ?? label,
+          pixel: axisToPixel(value, range, rect.yCssPx + rect.heightCssPx, rect.yCssPx),
+        }))),
+      };
+    });
 
     models.push({
       plotId: plot.id,
@@ -124,19 +146,14 @@ export function createXyAxesModel(
       xRange: viewport.x,
       xTicks: dropRepeatedInteriorTicks(xTicks.map((tick, index) => ({
         anchor: index === 0 ? 'start' : index === xTicks.length - 1 ? 'end' : 'middle',
-        label: format('x', tick.value, tick.label),
+        label: options.formatTick?.({
+          axis: 'x', columnKey: xKey, encodedAxis: xAxis, label: tick.label, plotId: plot.id, value: tick.value,
+        }) ?? tick.label,
         pixel: axisToPixel(tick.value, viewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx),
       }))),
       xTitle,
-      yKey: plot.yKey,
-      yRange,
-      yTicks: dropRepeatedInteriorTicks(yTicks.map((tick) => ({
-        anchor: 'end' as const,
-        label: format('y', tick.value, tick.label),
-        pixel: axisToPixel(tick.value, yRange, rect.yCssPx + rect.heightCssPx, rect.yCssPx),
-      }))),
-      yTitle,
-      yTitleLength: yTitle === null ? undefined : fitTitle(yTitle, rect.heightCssPx - Y_TITLE_VERTICAL_PADDING_CSS_PX * 2),
+      ...axes.find(({ primary }) => primary)!,
+      yAxes: axes,
     });
   });
   return models;
@@ -275,9 +292,13 @@ interface PlotNodes {
   xAxisLine: SVGLineElement;
   xTicks: SVGGElement;
   xTitle: SVGTextElement;
-  yAxisLine: SVGLineElement;
-  yTicks: SVGGElement;
-  yTitle: SVGTextElement;
+  axes: YNodes[];
+}
+
+interface YNodes {
+  line: SVGLineElement;
+  ticks: SVGGElement;
+  title: SVGTextElement;
 }
 
 function createPlotNodes(document: Document, plotId: string, prefix: string): PlotNodes {
@@ -298,9 +319,15 @@ function createPlotNodes(document: Document, plotId: string, prefix: string): Pl
       'data-testid': `${prefix}-overlay-x-title`,
       'text-anchor': 'middle',
     }),
-    yAxisLine: line(document, prefix, 'axis-line', 0, 0, 0, 0),
-    yTicks: createSvg(document, 'g', {}),
-    yTitle: text(document, '', {
+    axes: [],
+  };
+}
+
+function createYNodes(document: Document, prefix: string): YNodes {
+  return {
+    line: line(document, prefix, 'axis-line', 0, 0, 0, 0),
+    ticks: createSvg(document, 'g', {}),
+    title: text(document, '', {
       class: `${prefix}-overlay-axis-title ${prefix}-overlay-y-title`,
       'data-testid': `${prefix}-overlay-y-title`,
       'dominant-baseline': 'middle',
@@ -346,46 +373,58 @@ function updatePlotNodes(
     }
     return tickGroup;
   }));
-  nodes.yTicks.replaceChildren(...model.yTicks.map((tick) => {
-    const tickGroup = createSvg(document, 'g', { class: `${prefix}-overlay-y-tick` });
-    tickGroup.append(
-      line(document, prefix, 'grid-line', rect.xCssPx, right, tick.pixel, tick.pixel),
-      line(document, prefix, 'axis-tick', rect.xCssPx - 4, rect.xCssPx, tick.pixel, tick.pixel),
-      text(document, tick.label, {
-        class: `${prefix}-overlay-y-label`,
-        'dominant-baseline': 'middle',
-        'text-anchor': 'end',
-        x: rect.xCssPx - 8,
-        y: Math.max(rect.yCssPx + labelInset.top, Math.min(bottom - labelInset.bottom, tick.pixel)),
-      }),
-    );
-    return tickGroup;
-  }));
-  setAttributes(nodes.yAxisLine, { x1: rect.xCssPx, x2: rect.xCssPx, y1: rect.yCssPx, y2: bottom });
   setAttributes(nodes.xAxisLine, { x1: rect.xCssPx, x2: right, y1: bottom, y2: bottom });
 
   if (model.xTitle !== null) {
     setText(nodes.xTitle, model.xTitle);
     setAttributes(nodes.xTitle, { x: rect.xCssPx + rect.widthCssPx / 2, y: bottom + 34 });
   }
-  if (model.yTitle !== null) {
-    const titleX = rect.xCssPx - Y_TITLE_X_OFFSET_CSS_PX;
-    const titleY = rect.yCssPx + rect.heightCssPx / 2;
-    setText(nodes.yTitle, model.yTitle);
-    setAttributes(nodes.yTitle, { transform: `rotate(-90 ${titleX} ${titleY})`, x: titleX, y: titleY });
-    if (model.yTitleLength === undefined) {
-      nodes.yTitle.removeAttribute('textLength');
-      nodes.yTitle.removeAttribute('lengthAdjust');
-    } else {
-      setAttributes(nodes.yTitle, { lengthAdjust: 'spacingAndGlyphs', textLength: model.yTitleLength });
-    }
-  }
-
   const children: Element[] = hitRegions ? [nodes.hitRegion] : [];
   children.push(nodes.frame, nodes.xTicks);
   if (model.xTitle !== null) children.push(nodes.xTitle);
-  children.push(nodes.yTicks, nodes.yAxisLine, nodes.xAxisLine);
-  if (model.yTitle !== null) children.push(nodes.yTitle);
+  nodes.axes.length = model.yAxes.length;
+  model.yAxes.forEach((axis, index) => {
+    const { ticks, line: axisLine, title } = nodes.axes[index] ??= createYNodes(document, prefix);
+    const { id, primary, side, slot, yTitle, yTitleLength } = axis;
+    const sign = side === 'left' ? -1 : 1;
+    const x = (side === 'left' ? rect.xCssPx : right) + sign * axis.offset;
+    const titleOffset = slot === undefined ? Y_TITLE_X_OFFSET_CSS_PX : Math.min(Y_TITLE_X_OFFSET_CSS_PX, slot - 10);
+    for (const element of [ticks, axisLine, title]) {
+      if (id === undefined) {
+        element.removeAttribute('data-y-axis-id');
+        element.removeAttribute('data-side');
+      } else setAttributes(element, { 'data-y-axis-id': id, 'data-side': side });
+    }
+    ticks.replaceChildren(...axis.yTicks.map((tick) => {
+      const group = createSvg(document, 'g', { class: `${prefix}-overlay-y-tick` });
+      if (primary) group.append(line(document, prefix, 'grid-line', rect.xCssPx, right, tick.pixel, tick.pixel));
+      const space = slot === undefined ? undefined : Math.max(1, (yTitle === null ? slot : titleOffset - 10) - 8);
+      const length = space !== undefined && tick.label.length * 6.4 > space ? space : undefined;
+      group.append(
+        line(document, prefix, 'axis-tick', x + sign * 4, x, tick.pixel, tick.pixel),
+        text(document, tick.label, {
+          class: `${prefix}-overlay-y-label`, 'dominant-baseline': 'middle', 'text-anchor': tick.anchor,
+          x: x + sign * 8, y: Math.max(rect.yCssPx + labelInset.top, Math.min(bottom - labelInset.bottom, tick.pixel)),
+          ...(length !== undefined && { textLength: length, lengthAdjust: 'spacingAndGlyphs' }),
+        }),
+      );
+      return group;
+    }));
+    setAttributes(axisLine, { x1: x, x2: x, y1: rect.yCssPx, y2: bottom });
+    children.push(ticks, axisLine);
+    if (yTitle !== null) {
+      const titleX = x + sign * titleOffset;
+      const titleY = rect.yCssPx + rect.heightCssPx / 2;
+      setText(title, yTitle);
+      setAttributes(title, { transform: `rotate(${sign * 90} ${titleX} ${titleY})`, x: titleX, y: titleY });
+      if (yTitleLength === undefined) {
+        title.removeAttribute('textLength');
+        title.removeAttribute('lengthAdjust');
+      } else setAttributes(title, { lengthAdjust: 'spacingAndGlyphs', textLength: yTitleLength });
+      children.push(title);
+    }
+  });
+  children.push(nodes.xAxisLine);
   // Reinserting the same nodes keeps their identity.
   if (children.length !== nodes.group.children.length || children.some((child, index) => nodes.group.children[index] !== child)) {
     nodes.group.replaceChildren(...children);

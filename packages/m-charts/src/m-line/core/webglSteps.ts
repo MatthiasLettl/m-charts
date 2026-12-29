@@ -319,11 +319,13 @@ export class WebglSteps {
       gl.bindTexture(gl.TEXTURE_2D, picture?.texture ?? null);
       gl.uniform1i(uniform(unit === 0 ? 'u_shown' : 'u_wide'), unit);
     }
-    for (const { area, background: own, id } of frame.views) {
+    for (const view of frame.views) {
+      const { area, background: own, id } = view;
       gl.scissor(area.left, gl.drawingBufferHeight - area.bottom, area.right - area.left, area.bottom - area.top);
       gl.uniform3f(uniform('u_background'), ...own);
       for (const [name, picture] of [['shown', shown], ['wide', wide]] as const) {
-        const old = picture?.frame.views.find((view) => view.id === id)?.area;
+        const previous = picture?.frame.views.find((candidate) => candidate.id === id);
+        const old = previous && canMoveTogether(view, previous) ? previous.area : undefined;
         gl.uniform4f(uniform(`u_${name}Edges`), old?.left ?? 0, old?.top ?? 0, old?.right ?? 0, old?.bottom ?? 0);
         gl.uniform4f(uniform(`u_${name}Move`), ...getMove(area, old ?? area));
       }
@@ -437,8 +439,21 @@ const hasSameContents = (views: readonly LineView[], others: readonly LineView[]
 
 const AREA_KEYS = ['bottom', 'left', 'right', 'top', 'xMin', 'xScale', 'yMax', 'yScale'] as const;
 const isSamePlace = (views: readonly LineView[], others: readonly LineView[]): boolean =>
-  views.length === others.length && views.every(({ area, background, id }, index) => id === others[index]!.id &&
-    AREA_KEYS.every((key) => area[key] === others[index]!.area[key]) && background.every((value, channel) => value === others[index]!.background[channel]));
+  views.length === others.length && views.every(({ area, background, id, otherAreas }, index) => id === others[index]!.id &&
+    AREA_KEYS.every((key) => area[key] === others[index]!.area[key]) && background.every((value, channel) => value === others[index]!.background[channel]) &&
+    otherAreas.length === others[index]!.otherAreas.length && otherAreas.every((other, at) =>
+      other.yMax === others[index]!.otherAreas[at]!.yMax && other.yScale === others[index]!.otherAreas[at]!.yScale));
+
+/** A single cached texture can only follow a joint gesture. Changing one scale alone needs a new picture. */
+function canMoveTogether(view: LineView, old: LineView): boolean {
+  if (view.otherAreas.length !== old.otherAreas.length) return false;
+  if (!view.otherAreas.length) return true;
+  const move = getMove(view.area, old.area);
+  return view.otherAreas.every((area, index) => {
+    const own = getMove(area, old.otherAreas[index]!);
+    return Math.abs(own[1] - move[1]) < 1e-6 && Math.abs(own[3] - move[3]) < 0.01;
+  });
+}
 
 /** How much more data the subplots show than others, on average. */
 function getReach(views: readonly LineView[], others: readonly LineView[]): number {

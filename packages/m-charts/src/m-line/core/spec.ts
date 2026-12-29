@@ -1,11 +1,13 @@
 import { calculateXyDomain, createPaddedXyDomainRange, observedRange, type XyDataDomain } from '../../xy-plot/core/transforms.js';
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
 import { SERIES_COLORS, SERIES_COLORS_DARK } from '../../xy-plot/core/seriesColors.js';
-import type { XyPlotSpec, XyRange, XySubplotSpec } from '../../xy-plot/core/types.js';
-import type { LineColor, LineColumns, LineDash, LinePlotSpec, LineSeriesSpec, LineSpec, LineStyle } from './types.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
+import { createYRanges, findYAxis, seriesRows, type XyAxesSubplot, type XyYAxis } from '../../xy-plot/core/yAxes.js';
+import type { XyPlotSpec, XyRange, XySeriesRule } from '../../xy-plot/core/types.js';
+import type { LineColor, LineColumns, LineDash, LinePlotSpec, LineSeriesSpec, LineSpec, LineStyle, LineSubplotSpec } from './types.js';
 
 /** @internal A spec that the shared X/Y engine can read as well. */
-export interface ResolvedLineSubplotSpec extends XySubplotSpec {
+export interface ResolvedLineSubplotSpec extends XyAxesSubplot {
   readonly lines: readonly LineSpec[];
 }
 
@@ -39,13 +41,62 @@ export function resolveLineSpec(spec: LinePlotSpec): ResolvedLinePlotSpec {
         if (repeated !== undefined) {
           throw new TypeError(`Line subplot "${plot.id}" has two lines with the ID "${repeated}".`);
         }
-        return { id: plot.id, label: plot.label, lines, yKey };
+        const scales = resolveAxes(plot, lines, spec.series);
+        const primary = findYAxis(scales?.yAxes, scales?.primaryYAxisId);
+        return { id: plot.id, label: plot.label, lines, yKey: primary?.yKeys[0] ?? yKey, ...scales };
       }),
     };
+    for (const series of spec.series ?? []) {
+      const yAxisId = series?.yAxisId;
+      if (yAxisId !== undefined && !resolved.plots.some((plot) => findYAxis(plot.yAxes, yAxisId))) {
+        throw new TypeError(`Unknown series Y axis "${yAxisId}".`);
+      }
+    }
     resolvedSpecs.set(spec, resolved);
     resolvedSpecs.set(resolved, resolved);
   }
   return resolved;
+}
+
+/** Resolve both data forms once. Domain, rendering, markers and selection must agree on the rows of each axis. */
+function resolveAxes(
+  plot: LineSubplotSpec, lines: readonly LineSpec[], series: readonly LineSeriesSpec[] = [],
+): { primaryYAxisId: string; yAxes: XyYAxis[] } | undefined {
+  const { yAxes, primaryYAxisId = yAxes?.[0]?.id } = plot;
+  if (!yAxes && primaryYAxisId === undefined && lines.every((line) => line.yAxisId === undefined)) return undefined;
+  const ids = new Set(yAxes?.map(({ id }) => id));
+  if (yAxes && (!ids.size || ids.size !== yAxes.length || yAxes.some(({ id }) => typeof id !== 'string' || !id.trim()))) {
+    throw new TypeError(`Line subplot "${plot.id}" needs unique, nonempty Y axis ids.`);
+  }
+  for (const id of [primaryYAxisId, ...lines.map(({ yAxisId }) => yAxisId)]) {
+    if (id !== undefined && !ids.has(id)) throw new TypeError(`Unknown Y axis "${id}" of line subplot "${plot.id}".`);
+  }
+  if (!yAxes || primaryYAxisId === undefined) return undefined;
+  // A series assignment applies only in subplots with an axis of that name.
+  const assigned = series.flatMap((own, code) => {
+    const yAxisId = own?.yAxisId;
+    return yAxisId !== undefined && yAxisId !== primaryYAxisId && ids.has(yAxisId) ? [{ code, yAxisId }] : [];
+  });
+  const axes = yAxes.map(({ id, label, side }, index): XyYAxis => {
+    if (side !== undefined && side !== 'left' && side !== 'right') {
+      throw new TypeError(`Unknown side "${side}" of Y axis "${id}" in subplot "${plot.id}".`);
+    }
+    const primary = id === primaryYAxisId;
+    const codes = assigned.filter(({ yAxisId }) => primary || id === yAxisId).map(({ code }) => code);
+    const keys = new Map<string, XySeriesRule | undefined>();
+    for (const { yAxisId, yKey } of lines) {
+      if (yAxisId === id) keys.set(yKey, undefined);
+      else if (yAxisId === undefined && (primary || codes.length) && !keys.has(yKey)) {
+        keys.set(yKey, codes.length ? { codes, exclude: primary } : undefined);
+      }
+    }
+    const rules = [...keys].flatMap(([key, rule]) => rule ? [[key, rule] as const] : []);
+    return {
+      id, label: label ?? (primary ? plot.label : id), side: side ?? (index === 0 ? 'left' : 'right'),
+      yKeys: [...keys.keys()], ...(rules.length > 0 && { seriesByYKey: Object.setPrototypeOf(Object.fromEntries(rules), null) }),
+    };
+  });
+  return { primaryYAxisId, yAxes: axes };
 }
 
 /** @internal Every column of a subplot. */
@@ -67,6 +118,7 @@ export interface LineEntry {
   readonly hasSeries: boolean;
   readonly width: number;
   readonly yKey: string;
+  readonly yAxisId?: string;
 }
 
 /** Every line of the spec. Colors follow the line and not what is visible. */
@@ -77,7 +129,7 @@ export function createLineEntries(
   colors: readonly LineColor[] = DEFAULT_LINE_COLORS,
 ): LineEntry[] {
   const hasSeries = columns.series !== undefined;
-  return plots.flatMap(({ id: plotId, lines }) => lines.flatMap((line, lineIndex) => {
+  return plots.flatMap(({ id: plotId, lines, yAxes, primaryYAxisId }) => lines.flatMap((line, lineIndex) => {
     if (columns.y[line.yKey] === undefined) {
       throw new TypeError(`Line "${line.id ?? line.yKey}" of subplot "${plotId}" needs the column "${line.yKey}".`);
     }
@@ -87,6 +139,7 @@ export function createLineEntries(
       const own = hasSeries ? seriesSpecs?.[series] : undefined;
       const style = <K extends keyof LineStyle>(key: K) => own?.[key] ?? line[key];
       const seriesLabel = own?.label ?? `Series ${series}`;
+      const yAxisId = line.yAxisId ?? findYAxis(yAxes, own?.yAxisId)?.id ?? primaryYAxisId;
       return {
         color: style('color') ?? colors[(lineIndex * seriesCount + series) % Math.max(1, colors.length)] ??
           DEFAULT_LINE_COLORS[0]!,
@@ -99,6 +152,7 @@ export function createLineEntries(
         series,
         width: style('width') ?? DEFAULT_LINE_WIDTH_CSS_PX,
         yKey: line.yKey,
+        ...(yAxisId !== undefined && { yAxisId }),
       };
     });
   }));
@@ -121,11 +175,15 @@ export function calculateLineDomain(
   const resolved = resolveLineSpec(spec);
   const { axisByColumn } = columns as LineColumns & { axisByColumn?: Readonly<Record<string, XyEncodedAxis>> };
   const { x } = calculateXyDomain(columns, { plots: [], xLabel: spec.xLabel });
-  const yByPlot = Object.fromEntries(resolved.plots.map((plot) => {
-    const keys = getLineYKeys(plot);
-    const axis = axisByColumn?.[plot.yKey];
-    if (axis?.kind === 'categorical' || axis?.kind === 'boolean') return [plot.id, createPaddedXyDomainRange(axis.domain, axis)];
-    const ranges = keys.map((key) => observedRange(columns.y[key], columns.activeMask, columns.x))
+  const ranges = createYRanges(resolved.plots, (plot, scale) => {
+    const keys = scale?.yKeys ?? getLineYKeys(plot);
+    const axis = scale && !keys.length ? undefined : axisByColumn?.[keys[0] ?? plot.yKey];
+    if (axis?.kind === 'categorical' || axis?.kind === 'boolean') return createPaddedXyDomainRange(axis.domain, axis);
+    const ranges = keys.map((key) => {
+      const rule = scale?.seriesByYKey?.[key];
+      const rows = rule ? runNow(seriesRows(columns, rule, columns.activeMask)) : columns.activeMask;
+      return observedRange(columns.y[key], rows, columns.x);
+    })
       .filter((range) => range !== undefined);
     if (ranges.length > 0 && areaBaseline !== undefined) ranges.push({ max: areaBaseline, min: areaBaseline });
     const range: XyRange = ranges.length === 0 ? { max: 1, min: 0 } : {
@@ -133,10 +191,10 @@ export function calculateLineDomain(
     };
     const padded = createPaddedXyDomainRange(range, axis);
     // An area stands on its edge instead of floating above the axis.
-    return [plot.id, areaBaseline === undefined ? padded : {
+    return areaBaseline === undefined ? padded : {
       max: range.max === areaBaseline && range.min < range.max ? areaBaseline : padded.max,
       min: range.min === areaBaseline ? areaBaseline : padded.min,
-    }];
-  }));
-  return { x, yByPlot };
+    };
+  });
+  return { x, ...ranges };
 }

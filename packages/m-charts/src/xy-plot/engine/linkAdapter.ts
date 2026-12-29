@@ -6,17 +6,15 @@ import { createLinkHistory, hasPositionalRows, registerLinkAdapter, type LinkGes
 import type { XyColumns, XySelectionEvent } from '../core/index.js';
 import { createBrushSearch, type BrushSearch } from '../core/brushSearch.js';
 import { createRowSearch, getXySelectionPolygonBounds, limitToValues } from '../core/selection.js';
+import { axisHits, type XyAxisShape } from '../core/axisSelection.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
 import { getSelectionInput, hasOwnSelection } from './selectionState.js';
 import type { XyBrushEvent } from './events.js';
 import type { XyPlotInstance } from './types.js';
 
 /** A rectangle, or the outline `points` with their bounds as `x` and `y`. */
-export interface XyLinkShape {
+export interface XyLinkShape extends XyAxisShape {
   readonly plotId: string;
-  readonly points?: readonly { readonly x: number; readonly y: number }[];
-  readonly x: { readonly max: number; readonly min: number };
-  readonly y: { readonly max: number; readonly min: number };
-  readonly yKeys: readonly string[];
 }
 
 /** @internal */
@@ -43,17 +41,19 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
     return readAggregates?.(shape) ?? (() => selectPoints(shape, isMoving));
   }
 
-  function selectPoints({ plotId, points, x, y, yKeys }: XyLinkShape, isMoving: boolean): RowMask {
+  function selectPoints(input: XyLinkShape, isMoving: boolean): RowMask {
+    const { plotId, points, x, y, yKeys } = input;
     const columns = getColumns();
     const found = yKeys.flatMap((yKey) => {
       const values = columns.y[yKey];
       const bounds = points === undefined ? { x, y } : getXySelectionPolygonBounds({ points, yKey });
       if (values === undefined || bounds === null) return [];
-      const shape = { points, x: bounds.x, y: bounds.y };
+      // Projected lassos already carry the visible bounds and the original outline.
+      const shape = input.yAxisId === undefined ? { points, x: bounds.x, y: bounds.y } : input;
       if (isMoving && yKeys.length === 1) return [limitToValues(findBrush(columns, plotId, yKey).find(shape), columns, yKey)];
       const search = createRowSearch(columns, values, shape);
       search.run(search.start, search.end);
-      return [limitToValues(search.rows, columns, yKey)];
+      return [runNow(axisHits(search.rows, columns, input, yKey))];
     });
     return found.length === 1 ? found[0]! : found.reduce((rows, next) => combineRowMasks(rows, next, 'union'), createRowMask([], getRowCount()));
   }
@@ -86,6 +86,11 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
   function readPreview(event: XyBrushEvent): LinkGesture | null {
     const { range, selectionKind = 'replace', target: { plotId, yKey, yKeys = [yKey] } } = event;
     if (range?.x === undefined || range.y === undefined) return null;
+    if (range.yAxes) {
+      const shapes = range.yAxes;
+      return { kind: selectionKind, rows: () => shapes.reduce((rows, shape) =>
+        combineRowMasks(rows, selectPoints({ ...shape, plotId }, false), 'union'), createRowMask([], getRowCount())) };
+    }
     const { points, x, y } = range;
     return { kind: selectionKind, rows: readShape({ plotId, points, x, y, yKeys }, true) };
   }
@@ -101,9 +106,9 @@ export function registerXyLink(plot: XyPlotInstance, { getColumns, readAggregate
     getSelection: () => hasOwnSelection(plot) ? history.get() : null,
     observe(listener) {
       const subscriptions = [
-        plot.on('brushstart', ({ defaultAction, target: { plotId, yKey, yKeys = [yKey] } }) => {
+        plot.on('brushstart', ({ defaultAction, target: { plotId, yKey, yKeys = [yKey], yAxisId } }) => {
           // Maps share this adapter, but look for the marks on the screen.
-          if (defaultAction === 'select' && 'yByPlot' in plot.commands.getStateSnapshot().viewport && yKeys.length === 1 && getColumns().y[yKeys[0]!] !== undefined) {
+          if (defaultAction === 'select' && yAxisId === undefined && 'yByPlot' in plot.commands.getStateSnapshot().viewport && yKeys.length === 1 && getColumns().y[yKeys[0]!] !== undefined) {
             findBrush(getColumns(), plotId, yKeys[0]!).prepare();
           }
         }),

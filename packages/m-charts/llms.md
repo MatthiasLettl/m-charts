@@ -733,6 +733,145 @@ const spec = {
 Rows can come in any order. Rows that are sorted by X, also within each series,
 start faster.
 
+### Several Y axes
+
+The blue line shows power in kW on the left. The dashed line shows wind speed in
+m/s on the right. At 14:00 the turbine stops even though the wind keeps blowing.
+Drag with the right mouse button around the dip, or hold and drag on a touch
+screen. The counts below the chart show which readings you picked.
+
+The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
+
+```html
+<div style="display: flex; justify-content: center; flex-wrap: wrap; gap: 6px 20px">
+  <span><span style="display: inline-block; width: 24px; border-top: 3px solid #257de0; vertical-align: middle"></span> Power (kW)</span>
+  <span><span style="display: inline-block; width: 24px; border-top: 3px dashed #e76624; vertical-align: middle"></span> Wind (m/s)</span>
+</div>
+<div id="chart" style="height: 340px"></div>
+<output id="count" style="text-align: center">0 rows · 0 power · 0 wind</output>
+```
+
+```ts
+import {
+  calculateLineDomain, createDefaultLineAxes, createDefaultLineBindings, createLinePlot,
+  type LinePlotSpec,
+} from '@matthiaslettl/m-charts';
+
+// One day at a wind turbine. It stopped for two hours in the afternoon.
+const wind = Float32Array.of(5, 6, 8, 7, 5, 4, 6, 7, 9, 10, 11, 12, 14, 13, 14, 15, 13, 12, 10, 9, 8, 9, 7, 6, 4);
+const power = wind.map((speed, hour) => hour === 14 || hour === 15 ? 0 : Math.min(3000, speed ** 3 * 2));
+const columns = {
+  ids: Array.from(wind, (_, hour) => String(hour)),
+  x: Float32Array.from(wind, (_, hour) => hour),
+  y: { power, wind },
+};
+const spec: LinePlotSpec = {
+  xLabel: 'Hour',
+  plots: [{
+    id: 'turbine', label: 'Power (kW)',
+    yAxes: [{ id: 'power' }, { id: 'wind', label: 'Wind (m/s)', side: 'right' }],
+    lines: [{ yKey: 'power', width: 2 }, { yKey: 'wind', yAxisId: 'wind', dash: 'dashed', width: 2 }],
+  }],
+};
+
+const viewport = {
+  x: { min: 0, max: 24 },
+  yByPlot: { turbine: { min: 0, max: 3200 } },
+  yByAxis: { turbine: { wind: { min: 0, max: 16 } } },
+};
+const plot = await createLinePlot(document.querySelector<HTMLElement>('#chart')!, {
+  columns, spec, viewport, dataDomain: calculateLineDomain(columns, spec),
+  navigatorCssPx: 0, mode: 'zoom', axisMode: 'xy',
+});
+plot.use(createDefaultLineBindings());
+plot.use(createDefaultLineAxes({
+  formatTick: ({ axis, label, value }) => {
+    if (!Number.isInteger(value)) return label;
+    return axis === 'x' ? `${value}:00` : String(value);
+  },
+}));
+
+const count = document.querySelector<HTMLOutputElement>('#count')!;
+plot.on('selectionchange', ({ selectedCount, sourceIndicesByYAxis: hits }) => {
+  const rows = selectedCount === 1 ? '1 row' : `${selectedCount} rows`;
+  count.value = `${rows} · ${hits?.power?.length ?? 0} power · ${hits?.wind?.length ?? 0} wind`;
+});
+```
+
+Omit `yAxes` for the usual single scale. Each named axis has its own range,
+ticks and title. Give each one a unique `id` within its subplot. By default the
+first is on the left and the others are on the right. You can set `side` to
+`'left'` or `'right'` on any number of axes. On each side the first one in the
+list is closest to the data. Use `plot.update({ spec })` to move an axis.
+
+The first axis is primary and supplies the horizontal grid. Set `primaryYAxisId`
+to keep that choice when reordering the list. A line uses its `yAxisId`, then
+the one of its entry in `spec.series` if the subplot has that axis, and otherwise
+the primary axis. For custom tick labels, `formatTick` receives `yAxisId`.
+
+Panning or zooming along Y moves all scales in that subplot by the same fraction.
+The primary range stays in `viewport.yByPlot`. The additional ones are in
+`viewport.yByAxis`, keyed by subplot and axis. Older views still work. Missing
+ranges keep their current values or start at the data range.
+`createDefaultLineViewport(calculateLineDomain(columns, spec))` fits all axes
+to their data if you prefer automatic ranges. To change only the
+wind scale in this example, keep the rest of the viewport.
+
+```ts
+const { viewport } = plot.commands.getStateSnapshot();
+plot.commands.setViewport({
+  ...viewport,
+  yByAxis: {
+    ...viewport.yByAxis,
+    turbine: { ...viewport.yByAxis?.turbine, wind: { min: 0, max: 20 } },
+  },
+});
+```
+
+**Selection and hover.** A box or lasso picks the points inside it on all axes.
+`selectionchange.sourceIndices` counts each source row once. The same row can
+appear under several ids in `sourceIndicesByYAxis`. The chart highlights the
+whole row. When you append selections from different subplots, hits on axes
+with the same id share one list. Each filter keeps the subplot id, the axis id
+and the shape in that axis's units. If you drag a lasso outside the subplot,
+`points` keeps the original outline and `ranges` limits the search to the
+visible part. Apply both when replaying the filter. Brush events expose these
+projections in `range.yAxes`. Hover values and `getLines()` also carry `yAxisId`.
+
+The selection commands take coordinates of the primary axis. Give a `yAxisId`
+to select just one axis in its own units, here wind speeds of 13 to 16 m/s.
+
+```ts
+plot.commands.selectRectangle({
+  plotId: 'turbine', yAxisId: 'wind',
+  bounds: { x: { min: 12, max: 16 }, y: { min: 13, max: 16 } },
+});
+```
+
+#### Style Y-axis titles
+
+Set the title text with `label` on each entry in `yAxes`. By default, titles read
+from bottom to top on the left and from top to bottom on the right.
+
+In your app's CSS, use `data-side` to turn the titles on the right so both sides
+read from bottom to top. Use `data-y-axis-id` to make the `wind` title bolder
+even if you move the axis to the left.
+
+```css
+.line-plot-overlay-y-title[data-side="right"] {
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: rotate(-90deg);
+}
+
+.line-plot-overlay-y-title[data-y-axis-id="wind"] {
+  font-weight: 600;
+}
+```
+
+To limit the rules to one chart, pass `className: 'wind-chart'` to
+`createDefaultLineAxes`. Start both selectors with `.wind-chart .line-plot-overlay-y-title`.
+
 ### Colors, widths and dashes
 
 | Setting | Per line (`lines`, `series`) | Per row (`columns`) | For all |
@@ -3185,7 +3324,8 @@ the same way. The reference lists the options for [scatter plots and lines](http
 
 The axes take the text color of the page. To change parts, use the class names in your CSS,
 such as `scatter-fast-overlay-grid-line` or `line-plot-overlay-x-label`. The reference lists them.
-Any rule of yours wins over the defaults.
+Any rule of yours wins over the defaults. The line chart example shows how to
+[rotate the titles on one side and style a single Y axis](https://m-charts.matthiaslettl.com/docs/guides/lines.md#style-y-axis-titles).
 
 For axes of your own, leave out the default ones. `plot.commands.getLayout()` returns where
 each subplot lies. Draw again on `layoutchange`, and when the visible range changes:
@@ -4509,8 +4649,9 @@ A subplot in `plots`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `x` | `XyRange` | Visible x range, shared by all subplots. |
-| `yByPlot` | `Readonly<Record<string, XyRange>>` | Visible y range of each subplot, by its id. |
+| `x` (required) | `XyRange` | Visible x range, shared by all subplots. |
+| `yByPlot` (required) | `Readonly<Record<string, XyRange>>` | Visible range of the primary Y axis of each subplot, by subplot id. |
+| `yByAxis` | `Readonly<Record<string, Readonly<Record<string, XyRange>>>>` | Additional Y ranges of line subplots, by subplot id and then axis id. |
 
 ### Commands
 
@@ -4563,7 +4704,7 @@ A subplot in `plots`:
 | `dragNavigator` | `(request: { currentPointerCssX: number; edge: 'max' \| 'min' \| null; startPointerCssX: number; startWindow: XyRange; updateCount?: number; widthCssPx: number }) => XyRange \| null` | Moves or resizes the visible range by a drag in the navigator. |
 | `zoomToRectangle` | `(request: { axisMode: XyAxisMode; axisModeStrategy?: XyRectangleZoomAxisModeStrategy; currentPointerCssX: number; currentPointerCssY: number; plotRect: XyPlotRect; startPointerCssX: number; startPointerCssY: number; startedAt?: number }) => XyRectangleZoomResult \| null` | Zooms to a dragged rectangle. |
 | `zoomAtPointer` | `(request: { axisMode: XyAxisMode; deltaMode: number; deltaX?: number; deltaY: number; pointerCssX: number; pointerCssY: number; phase?: XyViewportChangePhase }) => XyWheelZoomResult \| null` | Zooms by a wheel step around a point. |
-| `getPlotYKeys` | `(plotId: string) => string[]` | Every column of a subplot, which can show several lines. |
+| `getPlotYKeys` | `(plotId: string, yAxisId?: string) => string[]` | Every column of a subplot, which can show several lines. |
 
 ### Events
 
@@ -4605,6 +4746,7 @@ The payload of `selectionchange`:
 | `kind` (required) | `'replace' \| 'append'` | How the new rows were combined with the previous selection. |
 | `tool` (required) | `'lasso' \| 'programmatic' \| 'rectangle'` | The tool that made the selection. |
 | `viewport` (required) | `XyViewport` | The visible range at that moment. |
+| `sourceIndicesByYAxis` | `Readonly<Record<string, Uint32Array>>` | Selected source rows by Y axis id. A row can appear on several axes but only once in the union. |
 | `durationMs` | `number` | Time the lookup took. |
 | `plotId` | `string` | Id of the subplot it happened in. |
 | `sampleIds` | `string[]` | Ids of the first selected rows. |
@@ -4664,8 +4806,8 @@ Options of `createDefaultScatterAxes`:
 | `hitRegions` | `boolean` | Transparent per-plot hit rectangles for tests and pointer tooling. Default true. |
 | `xTickCount` | `number` | X ticks. Defaults to 5, or 3 when a plot is narrower than 360 CSS px. |
 | `xTitle` | `string \| false` | X axis title. Defaults to `spec.xLabel`; `false` hides it. |
-| `yTickCount` | `number` | Y ticks per subplot. Defaults to 3. |
-| `yTitle` | `string \| false` | Y axis title for every subplot. Defaults to each plot's label; `false` hides it. |
+| `yTickCount` | `number` | Ticks on each Y axis. Defaults to 3. |
+| `yTitle` | `string \| false` | Primary Y title of every subplot. Defaults to the axis or subplot label. `false` hides all Y titles. |
 
 | Class name | Element |
 | --- | --- |
@@ -4763,8 +4905,18 @@ A subplot in `plots`:
 | --- | --- | --- |
 | `id` (required) | `string` | Unique id of the subplot. |
 | `label` (required) | `string` | Label of its y axis. |
+| `yAxes` | `LineYAxisSpec[]` | Independent Y scales, in order from the plot outwards on each side. Omit for a single left axis. |
+| `primaryYAxisId` | `string` | Axis of `yByPlot` and of lines without an assignment. Defaults to the first axis. Set this when reordering axes. |
 | `lines` | `LineSpec[]` | The lines of this subplot. Not needed for a single line. |
 | `yKey` | `string` | Column in `columns.y` to draw as a single line. Required without `lines`. |
+
+An optional scale in `yAxes` has the following fields.
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `id` (required) | `string` | Stable id, unique in this subplot. |
+| `label` | `string` | Axis title. Defaults to the subplot label for the primary axis and the axis id for others. |
+| `side` | `'left' \| 'right'` | Defaults to left for the first axis and right for the rest. |
 
 A line in `lines`:
 
@@ -4773,10 +4925,30 @@ A line in `lines`:
 | `yKey` (required) | `string` | Column in `columns.y` to draw. |
 | `id` | `string` | Defaults to `yKey`. |
 | `label` | `string` | Name in legends and tooltips. |
+| `yAxisId` | `string` | Axis of this line in its subplot. Takes precedence over the series. Defaults to the primary axis. |
 | `color` | `LineColor` | Defaults to the next color of `theme.lineColors`. |
 | `dash` | `'solid' \| 'dashed' \| 'dotted' \| 'dash-dot'` | Solid, dashed or dotted. |
 | `opacity` | `number` | From 0 to 1. |
 | `width` | `number` | In CSS pixels. Default 1.5. |
+
+Each entry in `spec.series` describes one series.
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `label` | `string` | Name of this series in legends and tooltips. Defaults to `Series` and the series code. |
+| `yAxisId` | `string` | Axis for rows of this series in subplots that declare that axis. |
+| `color` | `LineColor` | Defaults to the next color of `theme.lineColors`. |
+| `dash` | `'solid' \| 'dashed' \| 'dotted' \| 'dash-dot'` | Solid, dashed or dotted. |
+| `opacity` | `number` | From 0 to 1. |
+| `width` | `number` | In CSS pixels. Default 1.5. |
+
+### Viewport
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `x` (required) | `XyRange` | Visible x range, shared by all subplots. |
+| `yByPlot` (required) | `Readonly<Record<string, XyRange>>` | Visible range of the primary Y axis of each subplot, by subplot id. |
+| `yByAxis` | `Readonly<Record<string, Readonly<Record<string, XyRange>>>>` | Additional Y ranges of line subplots, by subplot id and then axis id. |
 
 ### Columns
 
@@ -4801,7 +4973,7 @@ A line in `lines`:
 
 | Command | Type | What it does |
 | --- | --- | --- |
-| `getPlotYKeys` | `(plotId: string) => string[]` | Every column of a subplot. |
+| `getPlotYKeys` | `(plotId: string, yAxisId?: string) => string[]` | Every Y column of a subplot, optionally limited to one named scale. |
 | `getLines` | `() => LineLegendItem[]` | Label and looks of every line, for example for a legend. |
 | `getStateSnapshot` | `() => LineStateSnapshot` | The current state: viewport, selection, hover and options. |
 | `hoverAtPoint` | `(request: Parameters<XyPlotCommands['hoverAtPoint']>[0]) => LineHoverEvent \| null` | Finds the row at a point, shows it as hovered and emits `hoverchange`. |
@@ -4892,7 +5064,25 @@ The payload of `hoverchange`:
 | `source` | `'measure' \| 'programmatic' \| 'shift-hover'` | Whether the pointer, the keyboard or your code caused it. |
 | `sourcePointIndex` | `number` | Position of the row in the columns. |
 
+Each entry in `values` gives the original coordinates and the position in the chart.
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `canvasPoint` (required) | `{ canvasX: number; canvasY: number }` | Position in CSS pixels from the top left of the canvas. |
+| `sourceIndex` (required) | `number` | Row in the source data. |
+| `x` (required) | `number` | Value in the shared X coordinates. |
+| `y` (required) | `number` | Value in this line's own Y coordinates. |
+| `color` (required) | `LineColor` | Color of this line. |
+| `label` (required) | `string` | Name of the line in a tooltip or legend. |
+| `lineId` (required) | `string` | `id` of the `LineSpec`, followed by `:` and the code when the columns have series. |
+| `plotId` (required) | `string` | Id of the subplot that contains this line. |
+| `yKey` (required) | `string` | Column in `columns.y` that supplies the values. |
+| `series` | `number` | Code from `columns.series`. |
+| `yAxisId` | `string` | Resolved scale of this line when the subplot declares `yAxes`. |
+
 The payload of `selectionchange` is that of [scatter plots](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#events).
+For [named Y axes](https://m-charts.matthiaslettl.com/docs/guides/lines.md#several-y-axes), `sourceIndicesByYAxis` groups
+the hits by axis. Each filter carries the corresponding `yAxisId`.
 
 ### Theme
 
@@ -4909,6 +5099,11 @@ The payload of `selectionchange` is that of [scatter plots](https://m-charts.mat
 `createDefaultLineBindings` and `createDefaultLineAxes` take the options of a scatter plot, see
 [Gestures](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#gestures) and [Axes](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#axes) there. The class names
 start with `line-plot-overlay` instead of `scatter-fast-overlay`.
+
+For each named Y axis, the title (`.line-plot-overlay-y-title`), axis line and
+group of ticks carry `data-side` (`left` or `right`) and `data-y-axis-id` (the
+`id` in `yAxes`). Use them to [style titles by side or axis](https://m-charts.matthiaslettl.com/docs/guides/lines.md#style-y-axis-titles).
+To style the wind tick labels, use `[data-y-axis-id="wind"] .line-plot-overlay-y-label`.
 
 ### Helpers
 
@@ -5667,7 +5862,7 @@ A column in `columns`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `align` | `'center' \| 'left' \| 'right'` | Numbers are on the right by default, everything else on the left. |
+| `align` | `'left' \| 'right' \| 'center'` | Numbers are on the right by default, everything else on the left. |
 | `bar` | `boolean` | Draws a bar for the number behind its text. Default false. |
 | `cellStyle` | `(value: ClientDataValue, row: number) => TableCellStyle \| undefined` | Colors for single cells, for example red for numbers below zero. Runs for the visible rows of every frame, so keep it cheap. |
 | `domain` | `{ max: number; min: number }` | Where the bars of a number begin and end. Defaults to the values of the column. |

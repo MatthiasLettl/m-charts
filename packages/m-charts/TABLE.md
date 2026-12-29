@@ -477,7 +477,7 @@ A column in `columns`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `align` | `'center' \| 'left' \| 'right'` | Numbers are on the right by default, everything else on the left. |
+| `align` | `'left' \| 'right' \| 'center'` | Numbers are on the right by default, everything else on the left. |
 | `bar` | `boolean` | Draws a bar for the number behind its text. Default false. |
 | `cellStyle` | `(value: ClientDataValue, row: number) => TableCellStyle \| undefined` | Colors for single cells, for example red for numbers below zero. Runs for the visible rows of every frame, so keep it cheap. |
 | `domain` | `{ max: number; min: number }` | Where the bars of a number begin and end. Defaults to the values of the column. |

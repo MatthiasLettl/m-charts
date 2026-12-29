@@ -292,8 +292,9 @@ A subplot in `plots`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `x` | `XyRange` | Visible x range, shared by all subplots. |
-| `yByPlot` | `Readonly<Record<string, XyRange>>` | Visible y range of each subplot, by its id. |
+| `x` (required) | `XyRange` | Visible x range, shared by all subplots. |
+| `yByPlot` (required) | `Readonly<Record<string, XyRange>>` | Visible range of the primary Y axis of each subplot, by subplot id. |
+| `yByAxis` | `Readonly<Record<string, Readonly<Record<string, XyRange>>>>` | Additional Y ranges of line subplots, by subplot id and then axis id. |
 
 ### Commands
 
@@ -346,7 +347,7 @@ A subplot in `plots`:
 | `dragNavigator` | `(request: { currentPointerCssX: number; edge: 'max' \| 'min' \| null; startPointerCssX: number; startWindow: XyRange; updateCount?: number; widthCssPx: number }) => XyRange \| null` | Moves or resizes the visible range by a drag in the navigator. |
 | `zoomToRectangle` | `(request: { axisMode: XyAxisMode; axisModeStrategy?: XyRectangleZoomAxisModeStrategy; currentPointerCssX: number; currentPointerCssY: number; plotRect: XyPlotRect; startPointerCssX: number; startPointerCssY: number; startedAt?: number }) => XyRectangleZoomResult \| null` | Zooms to a dragged rectangle. |
 | `zoomAtPointer` | `(request: { axisMode: XyAxisMode; deltaMode: number; deltaX?: number; deltaY: number; pointerCssX: number; pointerCssY: number; phase?: XyViewportChangePhase }) => XyWheelZoomResult \| null` | Zooms by a wheel step around a point. |
-| `getPlotYKeys` | `(plotId: string) => string[]` | Every column of a subplot, which can show several lines. |
+| `getPlotYKeys` | `(plotId: string, yAxisId?: string) => string[]` | Every column of a subplot, which can show several lines. |
 
 ### Events
 
@@ -388,6 +389,7 @@ The payload of `selectionchange`:
 | `kind` (required) | `'replace' \| 'append'` | How the new rows were combined with the previous selection. |
 | `tool` (required) | `'lasso' \| 'programmatic' \| 'rectangle'` | The tool that made the selection. |
 | `viewport` (required) | `XyViewport` | The visible range at that moment. |
+| `sourceIndicesByYAxis` | `Readonly<Record<string, Uint32Array>>` | Selected source rows by Y axis id. A row can appear on several axes but only once in the union. |
 | `durationMs` | `number` | Time the lookup took. |
 | `plotId` | `string` | Id of the subplot it happened in. |
 | `sampleIds` | `string[]` | Ids of the first selected rows. |
@@ -447,8 +449,8 @@ Options of `createDefaultScatterAxes`:
 | `hitRegions` | `boolean` | Transparent per-plot hit rectangles for tests and pointer tooling. Default true. |
 | `xTickCount` | `number` | X ticks. Defaults to 5, or 3 when a plot is narrower than 360 CSS px. |
 | `xTitle` | `string \| false` | X axis title. Defaults to `spec.xLabel`; `false` hides it. |
-| `yTickCount` | `number` | Y ticks per subplot. Defaults to 3. |
-| `yTitle` | `string \| false` | Y axis title for every subplot. Defaults to each plot's label; `false` hides it. |
+| `yTickCount` | `number` | Ticks on each Y axis. Defaults to 3. |
+| `yTitle` | `string \| false` | Primary Y title of every subplot. Defaults to the axis or subplot label. `false` hides all Y titles. |
 
 | Class name | Element |
 | --- | --- |

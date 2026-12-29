@@ -40,11 +40,11 @@ function Swatch({ color, dash }: Pick<LegendEntry, 'color' | 'dash'>) {
 /** The legend above the chart, always or only on narrow pages. */
 type LegendRowWidth = 'any' | 'narrow';
 
-export function LegendRow({ legend, width }: { legend: readonly LegendEntry[]; width: LegendRowWidth }) {
+export function LegendRow({ legend, onToggle, width }: { legend: readonly LegendEntry[]; onToggle: (key: string) => void; width: LegendRowWidth }) {
   const t = useTexts(getLineTexts);
   return (
     <ul aria-label={t('Lines')} className={cn('m-0 mb-1 flex list-none flex-wrap gap-1 p-0', width === 'narrow' && 'min-[1200px]:hidden')} data-testid="line-legend-row">
-      {legend.map((entry) => <li key={entry.label}><LegendItem entry={entry} onToggle={() => {}} /></li>)}
+      {legend.map((entry) => <li key={entry.label}><LegendItem entry={entry} onToggle={onToggle} /></li>)}
     </ul>
   );
 }
@@ -83,9 +83,15 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
   }, [plot]);
 
   const { heightCssPx, plotRects, widthCssPx } = layout;
-  const format = (yKey: string, value: number) => (formats[yKey] === undefined ? t.label(String(Number(value.toPrecision(6)))) : formatValue(formats[yKey], value, t.locale) ?? t('missing'));
+  const format = (yKey: string, value: number) => {
+    const column = formats[yKey];
+    if (column === undefined) return t.label(String(Number(value.toPrecision(6))));
+    const text = formatValue(column, value, t.locale);
+    if (text === null) return t('missing');
+    return column.unit ? text.replace(' ', '\u00a0') : text;
+  };
   // Wind minus power says nothing.
-  const isComparable = measurement?.current != null && (measurement.reference.plotId === measurement.current.plotId ||
+  const isComparable = measurement?.current != null && ((measurement.reference.plotId === measurement.current.plotId && measurement.reference.yAxisId === measurement.current.yAxisId) ||
     (formats[measurement.current.yKey]?.unit !== undefined && formats[measurement.current.yKey]?.unit === formats[measurement.reference.yKey]?.unit));
   const navigator = overlays.find((overlay) => overlay.kind === 'navigator');
   return (

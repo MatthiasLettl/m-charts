@@ -163,8 +163,14 @@ export class LinePoints {
 
   constructor(
     /** Leaves out what is hidden behind the lines before. Lines then have to come from front to back, each up to `finishLine`. */
-    private readonly cover: LineCover | null = null,
+    private cover: LineCover | null = null,
   ) {}
+
+  /** Finished chunks only need the output. The coverage grid is scratch space for the strip. */
+  finishChunk(): void {
+    this.isFinal = true;
+    this.cover = null;
+  }
 
   reset(): void {
     this.count = this.writtenCount = 0;
@@ -181,6 +187,7 @@ export class LinePoints {
   }
 
   release(): void {
+    this.cover = null;
     this.dropCopy();
     this.isReleased = true;
   }
@@ -411,7 +418,8 @@ export class LinePoints {
   private addSegment(nextX: number, nextY: number): void {
     this.hasSegment = true;
     const { area, color, styleWord } = this;
-    const left = area.left - CUT_MARGIN_PX;
+    // A cached strip starts at zero. Its X origin can be far to the right after a pan.
+    const left = -CUT_MARGIN_PX;
     const right = area.right + CUT_MARGIN_PX;
     const top = area.top - CUT_MARGIN_PX;
     const bottom = area.bottom + CUT_MARGIN_PX;

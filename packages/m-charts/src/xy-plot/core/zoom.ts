@@ -1,4 +1,5 @@
 import { pixelToAxis, type XyPlotRect } from './transforms.js';
+import { moveYRanges } from './yAxes.js';
 import type {
   XyAxisMode,
   XyRange,
@@ -136,19 +137,9 @@ export function zoomXyViewportAtPointer(
             scale,
           )
         : input.viewport.x,
-      yByPlot:
-        zoomY && yRange !== undefined
-          ? {
-              ...input.viewport.yByPlot,
-              [plotRect.id]: zoomRangeAtPixel(
-                yRange,
-                input.pointerCssY,
-                plotRect.yCssPx + plotRect.heightCssPx,
-                plotRect.yCssPx,
-                scale,
-              ),
-            }
-          : input.viewport.yByPlot,
+      ...moveYRanges(input.viewport, plotRect.id, zoomY ? (range) => zoomRangeAtPixel(
+        range, input.pointerCssY, plotRect.yCssPx + plotRect.heightCssPx, plotRect.yCssPx, scale,
+      ) : undefined),
     },
   };
 }
@@ -244,34 +235,20 @@ export function zoomXyViewportToRectangle(
         input.plotRect.xCssPx + input.plotRect.widthCssPx,
       )
     : input.viewport.x;
-  const nextYRange =
-    zoomY && yRange !== undefined
-      ? rangeFromPixels(
-          zoomRect.yCssPx + zoomRect.heightCssPx,
-          zoomRect.yCssPx,
-          yRange,
-          input.plotRect.yCssPx + input.plotRect.heightCssPx,
-          input.plotRect.yCssPx,
-        )
-      : undefined;
+  const zoomRange = (range: XyRange) => rangeFromPixels(
+    zoomRect.yCssPx + zoomRect.heightCssPx, zoomRect.yCssPx, range,
+    input.plotRect.yCssPx + input.plotRect.heightCssPx, input.plotRect.yCssPx,
+  );
 
-  if (xRange === null || (zoomY && nextYRange === null)) {
+  if (xRange === null || (zoomY && zoomRange(yRange!) === null)) {
     return null;
   }
-
-  const yByPlot =
-    zoomY && nextYRange !== null && nextYRange !== undefined
-      ? {
-          ...input.viewport.yByPlot,
-          [input.plotRect.id]: nextYRange,
-        }
-      : input.viewport.yByPlot;
 
   return {
     plotId: input.plotRect.id,
     viewport: {
       x: xRange,
-      yByPlot,
+      ...moveYRanges(input.viewport, input.plotRect.id, zoomY ? (range) => zoomRange(range) ?? range : undefined),
     },
     zoomRect,
   };

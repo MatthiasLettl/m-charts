@@ -1,8 +1,10 @@
 import { createXyEngine } from '../../xy-plot/engine/createXyEngine.js';
+import { extendWithRows } from '../../client-data-view/core/rowList.js';
+import { createYRanges, extraYRange, findYAxis, getYRange, hasYRanges } from '../../xy-plot/core/yAxes.js';
 import type { XyChart, XyEngineBackend } from '../../xy-plot/engine/types.js';
 import type { XyHoverEvent } from '../../xy-plot/core/types.js';
 import type { LineRenderer, LineRendererOptions } from '../core/lineRenderer.js';
-import { getLineYKeys, resolveLineSpec, type ResolvedLineSubplotSpec } from '../core/spec.js';
+import { calculateLineDomain, getLineYKeys, resolveLineSpec, type ResolvedLineSubplotSpec } from '../core/spec.js';
 import type { LineHoverEvent } from '../core/types.js';
 import type { LinePlotCommands, LineStateSnapshot } from './lineCommands.js';
 import type { LineWidthAdjustRequestEvent } from './lineEvents.js';
@@ -35,7 +37,7 @@ export function createLineEngine(
       getStateSnapshot().hoverSourceIndex != null;
     const getLineKeys = () => isHovered ? JSON.stringify(getLines().map(({ lineId, plotId }) => [plotId, lineId])) : '';
     const before = getLineKeys();
-    update(spec === undefined ? next : { ...next, spec: resolveLineSpec(spec) });
+    update(spec === undefined ? next : extendWithRows(next, { spec: resolveLineSpec(spec) }));
     if (!isHovered) return;
     if (getLineKeys() === before) plot.commands.setHoverSourceIndex(getStateSnapshot().hoverSourceIndex);
     else plot.commands.clearHover();
@@ -57,13 +59,37 @@ function createHoverKeys(): (hover: XyHoverEvent) => string {
 
 function isSameHover(left: LineHoverEvent, right: LineHoverEvent): boolean {
   return left.line.lineId === right.line.lineId && left.values.length === right.values.length && left.values.every((value, index) => {
-    const { color, label, lineId, plotId, x, y } = right.values[index]!;
-    return value.x === x && value.y === y && value.lineId === lineId && value.plotId === plotId && value.label === label &&
+    const { color, label, lineId, plotId, x, y, yAxisId } = right.values[index]!;
+    return value.x === x && value.y === y && value.lineId === lineId && value.plotId === plotId && value.label === label && value.yAxisId === yAxisId &&
       (value.color === color || value.color.every((channel, at) => channel === color[at]));
   });
 }
 
 const lineChart: XyChart<LineXyOptions, LineRenderer> = {
+  completeViewport({ columns, spec, viewport, dataDomain, visualizationMode, areaBaseline = 0 }, previous) {
+    const changed = previous && spec !== previous.spec;
+    if (!spec.plots.some((plot) => plot.yAxes) && !previous?.viewport.yByAxis) return viewport;
+    if (!changed && hasYRanges(viewport, spec.plots)) return viewport;
+    let calculated: ReturnType<typeof calculateLineDomain> | undefined;
+    const fallback = () => calculated ??= calculateLineDomain(columns, spec, {
+      areaBaseline: visualizationMode === 'area' && typeof areaBaseline === 'number' ? areaBaseline : undefined,
+    });
+    const ranges = createYRanges(spec.plots, (plot, axis) => {
+      const old = previous?.spec.plots.find(({ id }) => id === plot.id);
+      const read = (view: typeof viewport) => axis && axis.id !== plot.primaryYAxisId
+        ? extraYRange(view, plot.id, axis.id) : view.yByPlot[plot.id];
+      const given = read(viewport);
+      const swapped = old?.primaryYAxisId !== undefined && plot.primaryYAxisId !== undefined && old.primaryYAxisId !== plot.primaryYAxisId;
+      if (given && (!swapped || previous?.viewport !== viewport)) return given;
+      if (previous && axis && findYAxis(old?.yAxes, axis.id)) {
+        const kept = getYRange(previous.viewport, plot.id, axis.id);
+        if (kept) return kept;
+      }
+      const domain = changed && dataDomain === previous.dataDomain ? undefined : dataDomain;
+      return (domain && read(domain)) ?? read(fallback())!;
+    });
+    return { x: viewport.x, ...ranges };
+  },
   commands: (context): Pick<LinePlotCommands, 'getLines' | 'requestLineWidthAdjust'> => ({
     getLines: () => context.getRenderer()?.getLines() ?? [],
     requestLineWidthAdjust({ delta, lineWidthScale, source = 'command' }) {
