@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 
 import { expect, test, type Page, type Response } from '@playwright/test';
 
-import { WORLD_URLS } from '../../apps/demo/src/routes/map/archives.ts';
 import type { createBasemapMap } from '../../apps/demo/src/routes/map/basemaps.ts';
 import { ZURICH, type ArchiveKind } from '../../apps/demo/src/routes/map/zurich.ts';
 import { mapWithLeaf, serveArchives } from './archiveServer.ts';
@@ -13,6 +12,12 @@ const source = (page: Page, name: string) => page.getByTestId('map-source').getB
 const credits = (page: Page) => page.locator('.maplibregl-ctrl-attrib');
 const files: ArchiveKind[] = ['map', 'aerial', 'terrain'];
 const privateName = 'my local file.pmtiles';
+// Keep these independent of the UI so a swapped provider URL fails the test.
+const WORLD_URLS = {
+  map: 'https://tiles.jasontally.com/basemap.pmtiles',
+  aerial: 'https://download.mapterhorn.com/imagery/planet.pmtiles',
+  terrain: 'https://download.mapterhorn.com/planet.pmtiles',
+};
 
 test.use({ actionTimeout: 10_000 });
 test.beforeEach(async ({ page }) => {

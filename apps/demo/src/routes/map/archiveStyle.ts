@@ -19,7 +19,7 @@ function address(archive: Archive) {
 
 function attribution(archive: Archive, t: MapTexts, imageryCreditsSwisstopo: boolean) {
   switch (address(archive)) {
-    case WORLD_URLS.map: return `${sourceLink('Protomaps · Jason Tally', world)} ${osm}`;
+    case WORLD_URLS.map: return `${sourceLink('Protomaps · Jason Tally', world)} · ${osm}`;
     case WORLD_URLS.aerial:
       return `${sourceLink('Mapterhorn Imagery', mapterhorn)} · ${sourceLink('Copernicus · ©swisstopo · NASA', world)}`;
     case WORLD_URLS.terrain: {

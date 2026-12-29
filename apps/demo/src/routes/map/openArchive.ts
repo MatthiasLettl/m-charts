@@ -81,7 +81,9 @@ export async function openArchive(input: File | URL, kind: ArchiveKind, signal: 
       const lossless = h.tileType === TileType.Png || webp === 'VP8L';
       if (!lossless || !(terrarium || (channelsOnly && mapterhorn))) return null;
     } else if (mapterhorn) {
-      if (!channelsOnly || webp !== 'VP8 ') return null;
+      // Re-encoded imagery may be JPEG. Neither lossy format can preserve Terrarium heights.
+      const lossy = h.tileType === TileType.Jpeg || webp === 'VP8 ';
+      if (!channelsOnly || !lossy) return null;
     } else if (terrarium || meta.encoding !== undefined || String(encoding).startsWith('dem/')) return null;
     const image = await createImageBitmap(new Blob([tile]));
     tileSize = image.width;
