@@ -99,7 +99,9 @@ export class PathTable {
     const count = rowCount - word * 32;
     if (count <= 0) return 0;
     const active = (valid === null ? -1 : valid[word]!) & (count < 32 ? (1 << count) - 1 : -1);
-    if (mask === undefined || order === null) return active & (mask?.[word] ?? -1);
+    if (mask === undefined) return active;
+    // Rows behind the end of a mask are hidden.
+    if (order === null) return active & mask[word]!;
     let shown = 0;
     for (let bits = active; bits !== 0; bits &= bits - 1) {
       const bit = bits & -bits;

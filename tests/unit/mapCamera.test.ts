@@ -196,6 +196,30 @@ for (const width of [0, 0.01, 3]) for (const projection of ['mercator', 'globe']
   }
 }
 
+// Rows behind the end of a mask are hidden, however many there are and whatever was measured before.
+{
+  const spec: MapPlotSpec = { layers: [
+    { altitudeKey: 'height', type: 'point', yKey: 'lat' }, { endXKey: 'toX', endYKey: 'toY', type: 'segment', yKey: 'lat' }, { angleKey: 'angle', length: 1000, type: 'ray', yKey: 'lat' },
+  ] };
+  for (const count of [300, 4_096, 40_003]) {
+    const cut = (end: number, activeMask?: Uint32Array) => {
+      const create = (read: (row: number) => number) => Float64Array.from({ length: end }, (_, row) => read(row));
+      const step = 40 / count;
+      return {
+        activeMask, ids: [], x: create((row) => row * step), y: {
+          angle: create((row) => row % 360), height: create((row) => row), lat: create((row) => row * step), toX: create((row) => row * step + 1), toY: create((row) => row * step + 1),
+        },
+      };
+    };
+    for (const words of [0, 1, 7]) {
+      calculateMapDomain(cut(count), spec);
+      const mask = new Uint32Array(words).fill(0xffff_ffff);
+      const shown = calculateMapDomain(cut(count, mask), spec);
+      assert.deepEqual(shown, words === 0 ? null : calculateMapDomain(cut(words * 32), spec), `${count} rows, ${words} words`);
+    }
+  }
+}
+
 // A globe keeps places near the poles apart, and a flat map ends before them.
 {
   const { x, y } = encodePositions([10, 10, 10, 10, 10], [85, 86, 88, 89.9, -89]);

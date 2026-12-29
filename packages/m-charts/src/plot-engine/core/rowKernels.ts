@@ -777,7 +777,11 @@ function createBlockLoop(
       const list = kept.subarray(1, kept[0]! + 1);
       gatherRows(values as Float64Array, shift, rows === undefined ? list : list.map((place) => rows[place]!), slots[slot]!);
     } else if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
-    else slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
+    else {
+      const part = (values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift));
+      slots[slot]!.set(part);
+      fillMissing(slots[slot]!, part.length, Math.ceil((end - start) / 2 ** shift));
+    }
   };
   const blockCount = results.length / stride;
   return (firstBlock, endBlock) => {
@@ -838,6 +842,11 @@ export function createPartGrouper({ cells, colors, rows }: RowGrouping): PartGro
     group: (from, to, signal) => groupPartsOnOtherThreads(
       engine, { from, program: splitting, results: new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride), stride, to }, plan, signal),
   };
+}
+
+/** Behind the end of a short mask are no rows, and behind the end of a short column no values. */
+function fillMissing(values: BigInt64Array | Float64Array, from: number, to: number): void {
+  if (from < to && !(values instanceof BigInt64Array)) values.fill(Number.NaN, from, to);
 }
 
 /** Values of a column or bits of a mask, one after the other. */

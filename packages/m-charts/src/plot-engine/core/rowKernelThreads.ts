@@ -179,7 +179,11 @@ function* runJob(data, kernels) {
   kernels.load = (slot) => {
     const { at, blockLength, shift, values } = columns[slot];
     if (pieces) {
-      for (const { from, length, to } of pieces) slots[slot].set(values.subarray(from, from + length), to);
+      for (const { from, length, to } of pieces) {
+        const part = values.subarray(from, from + length);
+        slots[slot].set(part, to);
+        fillMissing(slots[slot], to + part.length, to + length);
+      }
     } else if (blockLength) {
       const first = (start - from) / ${KERNEL_ROWS} * blockLength;
       slots[slot].set(values.subarray(first, first + blockLength));
@@ -188,7 +192,11 @@ function* runJob(data, kernels) {
       if (rows) gatherRows(values, shift, 0, list.length, list.map((place) => rows[place]), slots[slot]);
       else gatherRows(values, shift, 0, list.length, at === 0 ? list : list.map((row) => row - at * 2 ** shift), slots[slot]);
     } else if (rows) gatherRows(values, shift, start, end, rows, slots[slot]);
-    else slots[slot].set(values.subarray((start >>> shift) - at, Math.ceil(end / 2 ** shift) - at));
+    else {
+      const part = values.subarray((start >>> shift) - at, Math.ceil(end / 2 ** shift) - at);
+      slots[slot].set(part);
+      fillMissing(slots[slot], part.length, Math.ceil((end - start) / 2 ** shift));
+    }
   };
   const blockCount = Math.ceil((to - from) / blockRows);
   const counts = table && new Int32Array(buffer, tableAt, table.length);
@@ -343,6 +351,9 @@ function addTable(table, counts, control, part, doneCount) {
   Atomics.add(control, ${DONE_GROUPS}, doneCount);
 }
 // As in \`rowKernels.ts\`.
+function fillMissing(values, from, to) {
+  if (from < to && !(values instanceof BigInt64Array)) values.fill(NaN, from, to);
+}
 function gatherRows(values, shift, start, end, rows, out) {
   if (shift === 0) {
     for (let index = start; index < end; index += 1) out[index - start] = values[rows[index]];

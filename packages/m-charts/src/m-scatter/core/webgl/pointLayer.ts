@@ -441,7 +441,7 @@ export class ScatterWebglPoints {
   /** The form of all rows without `forms`. */
   private form = DEFAULT_FORM;
   private forms: StyleRows | null = null;
-  private readonly masks: { height: number; readonly texture: WebGLTexture }[];
+  private readonly masks: { height: number; length: number; readonly texture: WebGLTexture }[];
   private readonly maxMarkPx: number;
   private readonly maxTexture: number;
   /** By plot. Those with the same Y column share it, unless they need different origins. */
@@ -460,7 +460,7 @@ export class ScatterWebglPoints {
       const texture = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, texture);
       for (const name of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, name, gl.NEAREST);
-      return { height: 0, texture };
+      return { height: 0, length: 0, texture };
     });
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
@@ -1160,6 +1160,16 @@ export class ScatterWebglPoints {
   private writeMask(unit: number, words: Uint32Array, from = 0, capacity = 0): void {
     const { gl } = this;
     const mask = this.masks[unit]!;
+    // Rows behind the end of a mask are not marked, whatever another one left there.
+    if (words.length < mask.length) {
+      const rows = new Uint32Array(mask.length);
+      rows.set(words);
+      mask.length = 0;
+      this.writeMask(unit, rows, from, capacity);
+      mask.length = words.length;
+      return;
+    }
+    mask.length = words.length;
     const height = Math.max(1, Math.ceil(words.length / MASK_WIDTH), Math.ceil(capacity / 32 / MASK_WIDTH));
     const firstRow = mask.height < height ? 0 : Math.floor(from / MASK_WIDTH);
     gl.activeTexture(gl.TEXTURE0 + unit);

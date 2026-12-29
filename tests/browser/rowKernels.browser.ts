@@ -97,6 +97,9 @@ export async function compareThreads(rowCount: number, rounds = 5) {
       { args: [{ marks: Uint8Array.from({ length: 256 }, (_, code) => code % 3 & 1), op: 'codes', values: codes }, { max: 9e6, min: 0, op: 'range', values: y }], op: 'or' },
     ], op: 'and' }),
     range: ({ x }) => ({ max: 9e6, min: 1e5, op: 'range', values: x }),
+    // They end in the middle of a block, after other blocks that filled the same place.
+    shortColumn: ({ x }) => ({ max: 9e6, min: 1e5, op: 'range', values: x.subarray(0, rowCount - KERNEL_ROWS * 7.5) }),
+    shortMask: ({ x }) => ({ args: [{ mask: mask.slice(0, words >> 1), op: 'mask' }, { max: 9e6, min: 1e5, op: 'range', values: x }], op: 'and' }),
   };
   const paints = ({ codes, x }: typeof plain): RowPaint[] => [
     { op: 'ramp', ramp: { isClamped: true, span: 1.6e7, start: 0, to: { colors: [0x102030ff, 0xffee00ff] } }, rows: { op: 'all' }, values: x },

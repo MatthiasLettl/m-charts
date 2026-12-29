@@ -80,6 +80,29 @@ for (const Type of types) {
   }
 }
 
+// Rows behind the end of a mask are not marked, and rows behind the end of a column have no value, whatever the kernels read before.
+for (const count of [KERNEL_ROWS, KERNEL_ROWS + 1, KERNEL_ROWS * 2 + 77]) {
+  const values = Float32Array.from({ length: count }, () => random());
+  const whole = new Uint32Array(Math.ceil(count / 32)).fill(0xffff_ffff);
+  for (const end of [0, 1, 700, KERNEL_ROWS / 32, Math.ceil(count / 32) - 1]) {
+    const mask = whole.slice(0, end);
+    const short = values.slice(0, end * 32);
+    const expected = mark(count, (row) => row < end * 32 && values[row]! >= 0.25);
+    const range: RowKernel = { max: 1, min: 0.25, op: 'range', values };
+    for (const kernel of [
+      { args: [{ mask, op: 'mask' }, range], op: 'and' }, { args: [range, { mask, op: 'mask' }], op: 'and' }, { ...range, values: short },
+    ] as const) {
+      run({ args: [{ mask: whole, op: 'mask' }, range], op: 'and' }, count);
+      assert.deepEqual(run(kernel, count).rows, expected, `${count} rows, ${end} words`);
+    }
+    const marks = new Uint8Array(256).fill(1);
+    const codes = new Uint8Array(end * 32).fill(7);
+    run({ marks, op: 'codes', values: new Uint8Array(count).fill(9) }, count);
+    const found = run({ marks: marks.map((_, code) => Number(code === 7)), op: 'codes', values: codes }, count);
+    assert.equal(found.markedCount, Math.min(count, end * 32));
+  }
+}
+
 // Values are counted in the same cells as in a plain loop, with equal and other steps between the cells, and next to their starts.
 for (const Type of types) {
   const round = Type === Float32Array ? Math.fround : Number;
