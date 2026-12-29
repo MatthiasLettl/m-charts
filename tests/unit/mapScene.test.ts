@@ -25,7 +25,7 @@ const near = (actual: number, expected: number, tolerance: number) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not close to ${expected}`);
 
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
 const getFlag = (flags: RowFlags, position: number) => flags.readBlock(Math.floor(position / 64))[position >>> 5 & 1]! >>> (position & 31) & 1;
 

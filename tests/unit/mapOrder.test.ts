@@ -16,7 +16,7 @@ import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewp
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 
 let state = 5;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const createBlocks = ({ x, y }: MapPositions, order: Uint32Array, count: number) =>
   createPlaceBlocks(Uint32Array.from({ length: count * 2 }, (_, index) => (index % 2 === 0 ? x : y)[order[index >>> 1]!]!), count);
 const isValid = ({ valid }: MapPositions, row: number) => valid === null || (valid[row >>> 5]! >>> (row & 31) & 1) === 1;
@@ -371,7 +371,8 @@ for (const [name, place] of Object.entries({
   const { allRuns, flags, runs, weight } = order.getDrawn([null], 0, 0, 40_000, { isAtRest: true, limit: 70_000, mask });
   const countVisible = (positions: readonly number[]) =>
     list(positions).filter((position) => getFlag(flags!, position) === 1).length;
-  assert.ok(weight === 2 && countVisible(allRuns![0]!) === total / 32 * 3 && countVisible(runs[0]!) < total / 32 * 2);
+  // They alone would need every second row.
+  assert.ok(weight === 4 && countVisible(allRuns![0]!) === total / 32 * 3 && countVisible(runs[0]!) < total / 32, `${weight}`);
 
   // The groups of blocks find the same blocks as a look at every block.
   const blocks = order.getBlocks();

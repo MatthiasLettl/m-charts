@@ -828,7 +828,7 @@ export async function mountManyLines(renderer: ResolvedPlotRenderer, look: 'area
   const count = seriesCount * rowCount;
   const levels = new Float64Array(seriesCount);
   let state = 5;
-  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
   const y = Float32Array.from({ length: count }, (_, row) => {
     const series = row % seriesCount;
     levels[series]! += random() - 0.5;

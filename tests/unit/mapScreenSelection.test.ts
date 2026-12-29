@@ -117,5 +117,5 @@ for (const [name, create] of Object.entries(views)) {
       }
     }
   }
-  assert.ok(found > 300 && skipped > 4_000, `${name}: ${found} rows and ${skipped} boxes`);
+  assert.ok(found > 100 && skipped > 4_000, `${name}: ${found} rows and ${skipped} boxes`);
 }

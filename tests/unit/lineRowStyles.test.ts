@@ -9,7 +9,7 @@ import { createRowStyles } from '../../packages/m-charts/src/xy-plot/core/rowSty
 import { getStylePainting } from '../../packages/m-charts/src/xy-plot/core/styleColumns.ts';
 
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
 const count = 160_000;
 const seriesCount = 5;

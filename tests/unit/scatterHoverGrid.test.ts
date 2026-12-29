@@ -11,7 +11,7 @@ const NEAR = 18;
 
 let seed = 7;
 const random = (): number => {
-  seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+  seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fff_ffff;
   return seed / 2_147_483_648;
 };
 

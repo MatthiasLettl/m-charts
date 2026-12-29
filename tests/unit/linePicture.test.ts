@@ -6,7 +6,7 @@ import { resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
 
 let state = 3;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const range = (min: number, size: number) => ({ max: min + size, min });
 
 type Segment = readonly [x0: number, y0: number, x1: number, y1: number];

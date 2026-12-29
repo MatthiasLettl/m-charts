@@ -9,7 +9,7 @@ import { runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
 import { createTableSources } from './fixtures/tableSources.ts';
 
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const count = 40_000;
 const sources = createTableSources(count, random);
 type Kind = keyof typeof sources;

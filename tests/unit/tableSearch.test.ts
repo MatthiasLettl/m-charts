@@ -13,7 +13,7 @@ import { runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
 import { createTableSources } from './fixtures/tableSources.ts';
 
 let state = 5;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
 // Single pages of an order equal the same positions of the whole order, for every kind of column, with ties, gaps and filters.
 {

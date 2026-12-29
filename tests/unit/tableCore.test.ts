@@ -21,7 +21,7 @@ import type { TableColumns, TablePlotSpec } from '../../packages/m-charts/src/m-
 import { runInSlices, runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
 
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
 // Sorting equals a stable sort of the language, for every kind of value and direction.
 {

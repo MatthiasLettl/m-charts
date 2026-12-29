@@ -7,7 +7,7 @@ import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 
 let state = 3;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
 type Drawn = { readonly layerId: string; readonly halo: boolean; readonly from: number; readonly to: number };
 interface FakeImage extends MapImage {

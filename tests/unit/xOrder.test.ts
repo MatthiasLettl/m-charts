@@ -13,7 +13,7 @@ function sortSlowly(values: Float64Array): number[] {
 
 // Orders rows like a stable sort and puts missing values last.
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const cases = [
   [3, 1, 2], [2, 1], [Number.NaN, 2, Number.NaN, 1, Infinity], [Number.NaN, Number.NaN, 1],
   // One sorted part per series, with an odd number of parts.

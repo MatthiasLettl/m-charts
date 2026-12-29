@@ -182,7 +182,7 @@ for (const width of [0, 0.01, 3]) for (const projection of ['mercator', 'globe']
 // Rows that arrive one after the other end up in the same area.
 {
   let state = 3;
-  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
   const spec: MapPlotSpec = { layers: [{ type: 'point', yKey: 'lat' }, { type: 'point', xKey: 'to', yKey: 'lat' }] };
   const count = 3_000;
   const pick = (from: number, size: number, isLost: (row: number) => boolean) =>

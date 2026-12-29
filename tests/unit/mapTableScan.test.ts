@@ -9,7 +9,7 @@ import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import type { MapColumns, MapPlotSpec, MapViewport } from '../../packages/m-charts/src/m-map/core/types.ts';
 
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
 const total = 300_007;
 /** Around the world more than once, with rows that have no position. */

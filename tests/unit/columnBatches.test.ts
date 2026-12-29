@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readColumnBatches } from '../../packages/m-charts/src/plot-engine/core/columnBatches.ts';
 
 let state = 9;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const count = 5_003;
 const values = {
   code: Uint8Array.from({ length: count }, () => random() * 256),

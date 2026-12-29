@@ -9,7 +9,7 @@ import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCac
 import type { XyColumns } from '../../packages/m-charts/src/xy-plot/core/types.ts';
 
 let state = 11;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 const total = 1_200_000;
 const spec = resolveLineSpec({ plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }] }], xLabel: 'X' });
 const viewport = { x: { max: total, min: 0 }, yByPlot: { p: { max: 2, min: -1 } } };

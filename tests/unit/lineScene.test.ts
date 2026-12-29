@@ -84,7 +84,7 @@ function readLines({ draws }: LineFrame, kind: 'line' | 'mark' = 'line', viewpor
 // Many rows keep the first, smallest, largest and last value of every pixel column.
 {
   let state = 5;
-  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
   const count = 200_000;
   const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
   const a = Float64Array.from({ length: count }, () => 4 + random());

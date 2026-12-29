@@ -13,7 +13,7 @@ import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.
 const toReader = (bits: Uint32Array | null) => bits && ((start: number, end: number) => bits.subarray(start / 32, Math.ceil(end / 32)));
 
 let state = 7;
-const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const random = () => (state = (Math.imul(state, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
 
 // The index finds the same rows as reading all of them, with gaps, filters and an order.
 {
