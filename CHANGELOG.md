@@ -155,7 +155,6 @@ All numbers are in the [benchmarks](https://github.com/MatthiasLettl/m-charts/bl
 - Tables put times without a value last, also those in a `Float32Array`. They stood between the others.
 - Tables show an infinite number in a column of encoded times as empty and put it last, unless `epochNsValues` has its time. It
   ended in an error before.
-- With WebGL2, a scatter plot still showed rows behind the end of an `activeMask` when a longer one was there before.
 - The marks of selected rows at the vertical scrollbar of a table were blurred after a horizontal one appeared or went away.
 - Differences take `true` and `1` in a boolean column for the same part, as filters do.
 - Charts let go of the rows they started with when others replace them. They kept them in memory before.
