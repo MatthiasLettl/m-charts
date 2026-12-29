@@ -46,14 +46,15 @@ export function findRayEnds(
   const known = lengthKey === undefined ? undefined : read(columns.y[lengthKey]!);
   const lengths = own === null ? known : known && Float64Array.from(known, (value, index) => (hasPosition(own, from + index) ? value : Number.NaN));
   const out = { x: new Float64Array(to - from), y: new Float64Array(to - from) };
-  if (to - from >= MIN_KERNEL_ROWS && findEndsWithKernels({ angle, length, lengths, x, y }, out)) return out;
-  for (let row = 0; row < to - from; row += 1) {
+  const findEnd = (row: number) => {
     const meters = lengths === undefined || Number.isNaN(lengths[row]!) ? length : lengths[row]!;
     const end = meters > 0 ? movePosition({ x: x[row]!, y: y[row]! }, angle[row]!, meters) : { x: Number.NaN, y: Number.NaN };
     // Rows go up to 540 degrees, and a ray from there can end beyond.
     out.x[row] = Math.abs(end.x) > 540 ? wrapLongitude(end.x) : end.x;
     out.y[row] = end.y;
-  }
+  };
+  if (to - from >= MIN_KERNEL_ROWS && findEndsWithKernels({ angle, length, lengths, x, y }, out, findEnd)) return out;
+  for (let row = 0; row < to - from; row += 1) findEnd(row);
   return out;
 }
 

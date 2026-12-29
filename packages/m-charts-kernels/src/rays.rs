@@ -5,8 +5,9 @@ use core::f64::consts::PI;
 /// As in `mercator.ts`.
 const EARTH_RADIUS_METERS: f64 = 6_371_008.8;
 const DEGREES: f64 = PI / 180.0;
-/// What a quarter of a turn lacks as a 64-bit float, in radians.
-const QUARTER_ERROR: f64 = 6.123_233_995_736_766e-17;
+/// How close to a pole or to the line behind it, in radians, rounding errors decide on which side of the world a ray ends.
+const POLE_ERROR: f64 = 1e-9;
+const LINE_ERROR: f64 = 1e-12;
 
 /// `square` times the sum of one over each of these numbers: over the first one, over the next one times `square`, and so on.
 macro_rules! series {
@@ -49,11 +50,7 @@ fn turn(degrees: v128) -> (v128, v128) {
     let quarters = f64x2_nearest(f64x2_div(degrees, f64x2_splat(90.0)));
     // Without a rounding error, as both numbers are close to each other.
     let rest = f64x2_sub(degrees, f64x2_mul(quarters, f64x2_splat(90.0)));
-    // Half a turn is a bit less than pi in JavaScript as well, which decides whether a ray over a pole ends east or west of it.
-    let angle = f64x2_sub(
-        f64x2_mul(rest, f64x2_splat(DEGREES)),
-        f64x2_mul(quarters, f64x2_splat(QUARTER_ERROR)),
-    );
+    let angle = f64x2_mul(rest, f64x2_splat(DEGREES));
     let square = f64x2_mul(angle, angle);
     let (sine, cosine) = (sine(angle, square), cosine(square));
     let turns = f64x2_floor(f64x2_mul(quarters, f64x2_splat(0.25)));
@@ -117,8 +114,15 @@ pub struct Rays {
     pub length: f64,
 }
 
-/// Writes longitudes and latitudes, also into the memory of the starts. A ray without a length has no end.
-pub unsafe fn find_ends(rays: &Rays, rows: usize, longitudes: *mut f64, latitudes: *mut f64) {
+/// Writes longitudes and latitudes, also into the memory of the starts. A ray without a length has no end. Returns how many
+/// rows are in `inexact`, which have to end on the same side of the world as `movePosition` says.
+pub unsafe fn find_ends(
+    rays: &Rays,
+    rows: usize,
+    longitudes: *mut f64,
+    latitudes: *mut f64,
+    inexact: &mut [u32],
+) -> usize {
     let measure = |meters: v128| {
         let is_ray = f64x2_gt(meters, f64x2_splat(0.0));
         let way = f64x2_mul(meters, f64x2_splat(1.0 / (EARTH_RADIUS_METERS * DEGREES)));
@@ -126,6 +130,7 @@ pub unsafe fn find_ends(rays: &Rays, rows: usize, longitudes: *mut f64, latitude
     };
     let length = f64x2_splat(rays.length);
     let same = measure(length);
+    let mut count = 0;
     for two in 0..rows.div_ceil(2) {
         let read = |values: *const f64| unsafe { v128_load(values.cast::<v128>().add(two)) };
         let (is_ray, (way_sine, way_cosine)) = match rays.meters {
@@ -162,5 +167,20 @@ pub unsafe fn find_ends(rays: &Rays, rows: usize, longitudes: *mut f64, latitude
         };
         write(longitudes, longitude);
         write(latitudes, latitude);
+        let is_behind = v128_and(
+            f64x2_lt(up, f64x2_splat(0.0)),
+            f64x2_lt(f64x2_abs(east), f64x2_splat(LINE_ERROR)),
+        );
+        let is_close = v128_or(is_behind, f64x2_lt(x, f64x2_splat(POLE_ERROR)));
+        let mut left = i64x2_bitmask(v128_and(is_close, is_ray));
+        while left != 0 {
+            let row = two * 2 + left.trailing_zeros() as usize;
+            if row < rows {
+                inexact[count] = row as u32;
+                count += 1;
+            }
+            left &= left - 1;
+        }
     }
+    count
 }

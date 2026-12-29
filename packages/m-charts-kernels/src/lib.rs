@@ -915,11 +915,12 @@ pub unsafe extern "C" fn project(
 
 /// Where the rays of one block end. Longitude, latitude, bearing and length are in the first four slots, the last one unless
 /// its type is `u32::MAX`. The ends replace longitude and latitude as 64-bit floats, and a ray without an end gets no numbers.
+/// Returns the number of rows in `PAINTED` whose ends need the exact formula.
 ///
 /// # Safety
 /// The slots have to be filled.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn find_ends(kinds: &[u32; 4], length: f64, rows: usize) {
+pub unsafe extern "C" fn find_ends(kinds: &[u32; 4], length: f64, rows: usize) -> usize {
     unsafe {
         let read = |slot: usize| {
             let values = (&raw const COLUMNS.0[slot]).cast::<u8>();
@@ -938,7 +939,7 @@ pub unsafe extern "C" fn find_ends(kinds: &[u32; 4], length: f64, rows: usize) {
             length,
         };
         let out = |slot: usize| (&raw mut COLUMNS.0[slot]).cast();
-        rays::find_ends(&rays, rows, out(0), out(1));
+        rays::find_ends(&rays, rows, out(0), out(1), &mut PAINTED.0)
     }
 }
 

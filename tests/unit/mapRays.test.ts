@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { DEFAULT_MAP_RAY_LENGTH_METERS, resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
-import { latToRowUnits, movePosition, WORLD_UNITS, wrapLongitude } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { EARTH_RADIUS_METERS, latToRowUnits, movePosition, WORLD_UNITS, wrapLongitude } from '../../packages/m-charts/src/m-map/core/mercator.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { BLOCK_ROWS } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
@@ -17,8 +17,8 @@ const pick = (create: () => number, special: readonly number[]) =>
   Float64Array.from({ length: count }, () => (random() < 0.1 ? special[Math.floor(random() * special.length)]! : create()));
 const columns = {
   ids: [], x: pick(() => random() * 1080 - 540, [0, 180, -180, 540, -540, Number.NaN]), y: {
-    angle: pick(() => random() * 360, [0, 90, 180, 270, 360, -90, 3600, Number.NaN, Infinity]), lat: pick(() => random() * 180 - 90, [0, 90, -90, 89.999_99, 95, Number.NaN]),
-    length: pick(() => random() ** 6 * 3e7, [0, -5, 1e-6, 2.001_511_8e7, Number.NaN, Infinity]),
+    angle: pick(() => random() * 360, [0, -0, 90, 180, -180, 270, 360, -90, 3600, Number.NaN, Infinity]), lat: pick(() => random() * 180 - 90, [0, 10, 90, -90, 89.999_99, 95, Number.NaN]),
+    length: pick(() => random() ** 6 * 3e7, [0, -5, 1e-6, 2.001_511_8e7, 80 * Math.PI / 180 * EARTH_RADIUS_METERS, Number.NaN, Infinity]),
   },
 };
 const layer = { angleKey: 'angle', type: 'ray', yKey: 'lat' } as const;
@@ -35,7 +35,7 @@ const isMarked = (mask: Uint32Array | null, row: number) => mask === null || (ma
   for (const [table, ray, rows] of cases) {
     const ends = findRayEnds(ray, table, 32, count, rows);
     const text = JSON.stringify(ray);
-    let drawn = 0;
+    let [decided, drawn] = [0, 0];
     for (let row = 32; row < count; row += 1) {
       const length = ray.lengthKey === undefined || !isMarked(rows, row) || Number.isNaN(table.y.length![row]) ? ray.length ?? DEFAULT_MAP_RAY_LENGTH_METERS : table.y.length![row]!;
       const from = { x: (ray.xKey === undefined ? table.x : table.y[ray.xKey]!)[row]!, y: table.y.lat![row]! };
@@ -48,9 +48,14 @@ const isMarked = (mask: Uint32Array | null, row: number) => mask === null || (ma
       drawn += 1;
       // Also on the same side of the world, as the area of a map depends on it.
       const distance = Math.hypot((x - (Math.abs(expected.x) > 540 ? wrapLongitude(expected.x) : expected.x)) * Math.cos(y * Math.PI / 180), y - expected.y);
+      // Behind a pole and at a pole, rounding errors decide on which side that is.
+      const isDecided = Math.abs(expected.y) > 90 - 1e-9 || Math.abs(Math.abs(expected.x - from.x) - 180) < 1e-9;
+      if (isDecided && x !== (Math.abs(expected.x) > 540 ? wrapLongitude(expected.x) : expected.x)) assert.fail(`${text}: row ${row} ends on another side at ${x} instead of ${expected.x}`);
+      if (isDecided) decided += 1;
       if (!(distance < 2e-8 && Math.abs(x) <= 540 && Math.abs(y) <= 90)) assert.fail(`${text}: row ${row} ends at ${x}, ${y} instead of ${expected.x}, ${expected.y}`);
     }
     assert.equal(drawn > count / 2, ray.length !== 0, text);
+    assert.equal(decided > 500, ray.length !== 0 && ray.length !== 50, text);
   }
 }
 

@@ -42,7 +42,7 @@ interface Arena {
 }
 
 interface MapKernels {
-  find_ends(kinds: number, length: number, rows: number): void;
+  find_ends(kinds: number, length: number, rows: number): number;
   pack(rows: number, first: number, out: number): number;
   project(kindX: number, kindY: number, curves: number, rows: number): number;
   sort(
@@ -117,19 +117,25 @@ export interface RayColumns {
   readonly y: ArrayLike<number>;
 }
 
-/** Writes where the rays end, in degrees, and NaN for the ones without an end. False when the kernels cannot do it. */
-export function findEndsWithKernels({ angle, length, lengths, x, y }: RayColumns, out: { readonly x: Float64Array; readonly y: Float64Array }): boolean {
+/**
+ * Writes where the rays end, in degrees, and NaN for the ones without an end. Rows close to a pole are left to `findEnd`,
+ * as rounding errors decide there on which side of the world they end. False when the kernels cannot do it.
+ */
+export function findEndsWithKernels(
+  { angle, length, lengths, x, y }: RayColumns, out: { readonly x: Float64Array; readonly y: Float64Array }, findEnd: (row: number) => void,
+): boolean {
   const columns = lengths === undefined ? [x, y, angle] : [x, y, angle, lengths];
   const memory = columns.every(isTyped) ? openMapKernels() : null;
   if (memory === null) return false;
-  const { base, buffer, columns: slots, kernels } = memory;
+  const { base, buffer, columns: slots, kernels, painted } = memory;
   for (let from = 0; from < x.length; from += KERNEL_ROWS) {
     const to = Math.min(x.length, from + KERNEL_ROWS);
     // -1 is no column.
     new Int32Array(buffer, base, 4).fill(-1).set(columns.map((values, slot) => load(memory, slot, values, from, to)));
-    kernels.find_ends(base, length, to - from);
+    const count = kernels.find_ends(base, length, to - from);
     out.x.set(new Float64Array(buffer, slots, to - from), from);
     out.y.set(new Float64Array(buffer, slots + KERNEL_ROWS * 8, to - from), from);
+    for (const row of new Uint32Array(buffer, painted, count)) findEnd(from + row);
   }
   return true;
 }
