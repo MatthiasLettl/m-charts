@@ -86,6 +86,8 @@ export interface TableInternals {
   finishAppend(): void;
   /** -1 stands for the header. */
   getFocus(): Focus | null;
+  /** Last keyboard move without extending, until a press, a selection key or a focus command. */
+  keyboardMove: 'cells' | 'rows' | null;
   getPositionAtPoint(yCssPx: number): number;
   /** Whether a pointer is at the boxes before the first column. */
   isCheckbox(event: MouseEvent): boolean;
@@ -1341,7 +1343,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       }
       const position = commands.getRowPosition(cell.sourceIndex);
       if (position < 0 || !geometry.boxes.some(({ column }) => column.id === cell.columnId)) return false;
-      internals.get(instance)!.revealCell(position, cell.columnId);
+      table.revealCell(position, cell.columnId);
       setFocus({ cellOnly: true, columnId: cell.columnId, position }, true);
       return true;
     },
@@ -1606,6 +1608,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   function setFocus(next: Focus | null, isVisible: boolean): void {
+    table.keyboardMove = null;
     if (next !== focus) cellAnchor = null;
     const position = next === null ? -1 : clamp(next.position, -1, order.count - 1);
     focus = next === null || order.count === 0 ? null : { ...next, position, sourceIndex: commands.getSourceIndex(position) };
@@ -1616,7 +1619,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     requestRender();
   }
 
-  internals.set(instance, {
+  const table: TableInternals = {
     append(next, keepsFirstRows = true) {
       if (disposed) return;
       isStreaming = true;
@@ -1667,6 +1670,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (sort.length > 0) void refreshOrder('data');
     },
     getFocus: () => focus,
+    keyboardMove: null,
     getPositionAtPoint,
     getZoomSpeed: () => clamp(Math.log(getNormalRowHeight() / getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight())) / 3, 1, 4),
     header,
@@ -1728,7 +1732,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       // Otherwise the application would get a step to undo that changed nothing.
       if (!equalTableViewports(viewport, next)) zoomTo({ top: from }, to - from);
     },
-  });
+  };
+  internals.set(instance, table);
 
   // First frame. The renderer comes first, since it measures the widths of the columns.
   let geometry: TableGeometry = { bodyHeight: 0, bodyWidth: 0, boxes: [], checkboxWidth: 0, contentWidth: 0, hasHorizontalScrollbar: false, headerHeight: 0, pinnedWidth: 0 };
@@ -1759,7 +1764,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (!(target as Element).matches(':focus-visible')) return;
     const cell = elements.findCell(target);
     const columnId = cell?.columnId ?? header.find(target)?.columnId;
-    if (columnId !== undefined) internals.get(instance)!.revealCell(cell?.position ?? -1, columnId);
+    if (columnId !== undefined) table.revealCell(cell?.position ?? -1, columnId);
   }));
 
   const view = document.defaultView;

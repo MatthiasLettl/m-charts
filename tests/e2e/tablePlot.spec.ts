@@ -170,8 +170,21 @@ test('moving a cell focus through the header or hiding it keeps the checkbox anc
   await call(page, 'close');
 });
 
+test('a focus command supersedes row navigation even if a filter hides the new cell', async ({ page }) => {
+  await call(page, 'open', { checkboxes: true, count: 10 });
+  await page.mouse.click(20, rowY(2));
+  await page.keyboard.press('ArrowDown');
+  await call(page, 'run', 'setFocusedCell', { columnId: 'name', sourceIndex: 5 });
+  await call(page, 'run', 'zoomToRows', { sourceIndices: [0, 2, 4, 7, 9] });
+  await page.keyboard.down('Shift');
+  await page.mouse.click(20, rowY(3));
+  await page.keyboard.up('Shift');
+  expect((await read(page)).selected).toEqual([2, 4, 7]);
+  await call(page, 'close');
+});
+
 test('moving focus keeps the row anchor for a range key, while Shift+arrows start at the moved focus', async ({ page }) => {
-  await call(page, 'open', { gestures: { 'shift+key:space': { action: 'select', range: true } } });
+  await call(page, 'open', { gestures: { click: 'focus', 'shift+key:space': { action: 'select', range: true } } });
   await page.locator('#host').focus();
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Space');
@@ -186,6 +199,10 @@ test('moving focus keeps the row anchor for a range key, while Shift+arrows star
   await page.mouse.click(X.name, rowY(2));
   await page.keyboard.up('Shift');
   expect((await read(page)).selected).toEqual([2, 3, 4]);
+  await page.mouse.click(X.name, rowY(8));
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Shift+ArrowDown');
+  expect((await read(page)).selected).toEqual([9, 10]);
   await call(page, 'close');
 });
 

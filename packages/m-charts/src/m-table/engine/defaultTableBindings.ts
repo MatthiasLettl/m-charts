@@ -261,8 +261,6 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   let drag: TableDrag | null = null;
   /** Presses, row drags and keys that select rows share this anchor, independent of the cell focus. */
   let anchorSourceIndex: number | null = null;
-  // Row navigation changes the start of a Shift-click. A range key uses the focus as its destination.
-  let movedRowFocus = false;
   let lastPointer: NormalizedPointerEvent | null = null;
   let shiftHeld = false;
   let pressedByTouch = false;
@@ -335,7 +333,6 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     const x = Math.max(0, Math.min(bodyWidthCssPx - 0.5, event.host.x));
     const columnId = commands.getColumnAtPoint({ xCssPx: x, yCssPx: event.host.y }) ??
       (x < pinnedWidthCssPx ? columns[0] : columns.at(-1))?.columnId;
-    if (!preview) movedRowFocus = false;
     if (columnId !== undefined) table.markCells(
       { columnId: rows.cell.columnId, position: rows.anchor }, { columnId, position: getPosition(event.host.y) }, { kind: rows.selectionKind, preview },
     );
@@ -494,7 +491,6 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     else if (rows.action === 'select-cells') markCells(rows, event, false);
     else if (rows.action === 'select') {
       anchorSourceIndex = commands.getSourceIndex(rows.anchor);
-      movedRowFocus = false;
       table.setFocus({ columnId: getPlotId(event) ?? table.getFocus()?.columnId ?? null, position: getPosition(event.host.y) }, false);
       table.selectPositions(min, max + 1, rows.selectionKind);
     }
@@ -588,7 +584,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   const selectRow = (position: number, { kind, range }: Partial<Record<string, unknown>>) => {
     const sourceIndex = commands.getSourceIndex(position);
     if (sourceIndex === null) return;
-    movedRowFocus = false;
+    table.keyboardMove = null;
     const anchor = range && anchorSourceIndex !== null ? commands.getRowPosition(anchorSourceIndex) : -1;
     if (anchor >= 0) {
       table.selectPositions(Math.min(anchor, position), Math.max(anchor, position) + 1, kind === 'append' ? 'append' : 'replace');
@@ -612,7 +608,6 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
       case 'select-cells': {
         const cell = zone.kind === 'rows' ? commands.getCellAtPoint(toPoint(event.host)) : null;
         if (cell === null) break;
-        movedRowFocus = false;
         const end = { columnId: cell.columnId, position: cell.position };
         if (action.action === 'focus') table.setFocus({ ...end, cellOnly: true }, true);
         else {
@@ -631,7 +626,8 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
         const { headerHeightCssPx, rowCount } = commands.getLayout();
         if (!isRows(zone) || event.host.y < headerHeightCssPx || position >= rowCount) break;
         const before = table.getFocus();
-        if (movedRowFocus && !before?.cellOnly) anchorSourceIndex = before ? commands.getSourceIndex(before.position) : null;
+        // Only row navigation moves the start of a Shift-click. A range key uses the focus as its destination.
+        if (table.keyboardMove === 'rows') anchorSourceIndex = before ? commands.getSourceIndex(before.position) : null;
         table.setFocus({ columnId: getPlotId(event) ?? before?.columnId ?? null, position }, false);
         selectRow(position, action);
         break;
@@ -869,15 +865,14 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     if (position >= 0) position = Math.min(rowCount - 1, position);
     const { columnId } = columns[Math.max(0, Math.min(columns.length - 1, nextColumn))]!;
     if (extend && cells) {
-      movedRowFocus = false;
       if (position < 0) table.setFocus({ cellOnly: true, columnId, position }, true);
       else table.markCells(isInHeader ? { columnId, position } : start, { columnId, position }, { extend: true });
       table.revealCell(position, columnId);
       return;
     }
-    if (extend && (movedRowFocus || anchorSourceIndex === null)) anchorSourceIndex = commands.getSourceIndex(start.position);
-    movedRowFocus = !extend && !start.cellOnly;
+    if (extend && (table.keyboardMove || anchorSourceIndex === null)) anchorSourceIndex = commands.getSourceIndex(start.position);
     table.setFocus({ cellOnly: !extend && start.cellOnly, columnId, position }, true);
+    if (!extend) table.keyboardMove = start.cellOnly ? 'cells' : 'rows';
     table.revealCell(position, columnId);
     if (!extend) return;
     const anchor = anchorSourceIndex === null ? -1 : commands.getRowPosition(anchorSourceIndex);
