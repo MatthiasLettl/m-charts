@@ -949,13 +949,12 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   });
   input.on('blur', () => {
     hostElement.removeAttribute('data-pointer-focus');
-    table.setFocus(table.getFocus(), false);
+    table.setFocusVisible(false);
     if (!keepHover) hideHover();
   });
   // The focused cell appears as soon as the keyboard reaches the table.
   input.on('focus', () => {
-    const focus = table.getFocus();
-    if (focus !== null && hostElement.matches(':focus-visible')) table.setFocus(focus, true);
+    if (table.getFocus() !== null && hostElement.matches(':focus-visible')) table.setFocusVisible(true);
   });
 
   // What happens outside of the host

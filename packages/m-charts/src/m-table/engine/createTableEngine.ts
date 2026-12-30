@@ -106,6 +106,8 @@ export interface TableInternals {
   /** All rows of a linked selection, also the ones that the other charts hide. */
   setLinkedRows(rows: RowMask): void;
   setFocus(focus: Focus | null, isVisible: boolean): void;
+  /** Leaving and returning to the table only changes the outline, keeping both anchors. */
+  setFocusVisible(isVisible: boolean): void;
   /** Fills the height with these rows. The others stay above and below. */
   zoomToPositions(from: number, to: number): void;
 }
@@ -1609,9 +1611,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function setFocus(next: Focus | null, isVisible: boolean): void {
     table.keyboardMove = null;
-    if (next !== focus) cellAnchor = null;
+    cellAnchor = null;
     const position = next === null ? -1 : clamp(next.position, -1, order.count - 1);
     focus = next === null || order.count === 0 ? null : { ...next, position, sourceIndex: commands.getSourceIndex(position) };
+    setFocusVisible(isVisible);
+  }
+
+  function setFocusVisible(isVisible: boolean): void {
     isFocusVisible = isVisible;
     header.setFocused(isVisible && focus?.position === -1 ? focus.columnId : null);
     clearTimeout(mirrorTimer);
@@ -1722,6 +1728,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       requestRender();
     },
     setFocus,
+    setFocusVisible,
     isolatePositions(from, to) {
       const mask = order.mark(from, to, rowCount);
       zoomToSet({ count: Math.max(0, Math.min(order.count, to) - Math.max(0, from)), mask });

@@ -206,10 +206,25 @@ test('moving focus keeps the row anchor for a range key, while Shift+arrows star
   await call(page, 'close');
 });
 
+test('returning to the table keeps the row reached by the arrow keys for Shift+Down', async ({ page }) => {
+  await call(page, 'open');
+  await page.mouse.click(X.name, rowY(2));
+  await page.keyboard.press('ArrowDown');
+  const host = page.locator('#host');
+  await host.blur();
+  await host.focus();
+  await page.keyboard.press('Shift+ArrowDown');
+  expect((await read(page)).selected).toEqual([3, 4]);
+  await call(page, 'close');
+});
+
 test('default Shift-click still starts at the row reached by the arrow keys', async ({ page }) => {
   await call(page, 'open');
-  await page.locator('#host').focus();
+  const host = page.locator('#host');
+  await host.focus();
   for (let step = 0; step < 3; step += 1) await page.keyboard.press('ArrowDown');
+  await host.blur();
+  await host.focus();
   await page.keyboard.down('Shift');
   await page.mouse.click(X.name, rowY(5));
   await page.keyboard.up('Shift');
@@ -223,6 +238,7 @@ test('default Shift-click still starts at the row reached by the arrow keys', as
   expect((await read(page)).selected).toEqual([2]);
   await page.mouse.click(X.name, rowY(2));
   for (let step = 0; step < 3; step += 1) await page.keyboard.press('ArrowDown');
+  await host.blur();
   await call(page, 'run', 'zoomToRows', { sourceIndices: [2, 3, 7, 9] });
   await page.keyboard.down('Shift');
   await page.mouse.click(X.name, rowY(3));
