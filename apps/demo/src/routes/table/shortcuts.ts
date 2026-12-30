@@ -12,6 +12,31 @@ const HEADER_GROUP = {
   ],
   label: 'Header',
 } as const;
+
+/** Cell gestures replace the same few shortcuts in either preset. */
+export const CELL_SHORTCUTS = [
+  {
+    items: [
+      { action: 'Focus a cell', keys: ['Click'] },
+      { action: 'Select cells', keys: ['Left drag'] },
+      { action: 'Add a block', keys: ['Ctrl', 'Left drag'] },
+      { action: 'Extend the last block', keys: ['Shift', 'Arrow keys'] },
+      { action: 'Select rows', keys: ['Right drag'] },
+      { action: 'Clear cells, then rows', keys: ['Esc'] },
+    ],
+    label: 'Selection',
+  },
+  HEADER_GROUP,
+  {
+    items: [
+      { action: 'Menu for a cell', keys: ['Right click'] },
+      KEY_ITEMS[0],
+      { action: 'Copy the last selection', keys: ['Ctrl', 'C'] },
+    ],
+    label: 'Explore',
+  },
+] as const;
+
 /** What the mouse and the keys do, for each preset of gestures. */
 export const SHORTCUT_GROUPS = {
   charts: [

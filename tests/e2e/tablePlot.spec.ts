@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { expect, test, type CDPSession, type Page } from '@playwright/test';
 
+import type { TablePlotCommands } from '@matthiaslettl/m-charts/plots';
 import type * as Fixture from '../browser/table.browser.ts';
 
 const fixture = `/@fs${resolve('tests/browser/table.browser.ts')}`;
@@ -27,8 +28,10 @@ test.afterEach(async ({ page }) => {
 
 type Api = typeof Fixture;
 type Callable = { [K in keyof Api]: Api[K] extends (...args: never[]) => unknown ? K : never }[keyof Api];
-function call<K extends Callable>(page: Page, name: K, ...args: unknown[]): Promise<Awaited<ReturnType<Extract<Api[K], (...args: never[]) => unknown>>>> {
-  return page.evaluate(async ({ args, fixture, name }) => (await import(fixture))[name](...args), { args, fixture, name }) as never;
+function call<K extends keyof TablePlotCommands>(page: Page, name: 'run', command: K, ...args: Parameters<TablePlotCommands[K]>): Promise<Awaited<ReturnType<TablePlotCommands[K]>>>;
+function call<K extends Exclude<Callable, 'run'>>(page: Page, name: K, ...args: unknown[]): Promise<Awaited<ReturnType<Extract<Api[K], (...args: never[]) => unknown>>>>;
+function call(page: Page, name: Callable, ...args: unknown[]) {
+  return page.evaluate(async ({ args, fixture, name }) => (await import(fixture))[name](...args), { args, fixture, name });
 }
 const read = (page: Page) => call(page, 'read');
 const drag = async (page: Page, from: [number, number], to: [number, number], button: 'left' | 'middle' | 'right' = 'left') => {
@@ -105,6 +108,298 @@ test('right drags, clicks and modifiers select rows', async ({ page }) => {
   expect((await read(page)).selected).toEqual([4, 5, 6, 7]);
   await page.keyboard.press('Escape');
   expect((await read(page)).selected).toEqual([]);
+  await call(page, 'close');
+});
+
+test('a key can select from the same row anchor as a checkbox, Space or a right drag', async ({ page }) => {
+  await call(page, 'open', {
+    cells: true, checkboxes: true, gestures: {
+      'shift+key:space': { action: 'select', range: true },
+      'alt+key:r': { action: 'select', kind: 'append', range: true },
+    },
+  });
+  const rows = async () => (await read(page)).selected;
+  const focus = (position: number) => page.mouse.click(X.name, rowY(position));
+  await page.mouse.click(20, rowY(2));
+  await focus(5);
+  expect(await rows()).toEqual([2]);
+  await page.keyboard.press('Shift+Space');
+  expect(await rows()).toEqual([2, 3, 4, 5]);
+  await focus(8);
+  await page.keyboard.press('Space');
+  expect(await rows()).toEqual([2, 3, 4, 5, 8]);
+  await focus(10);
+  await page.keyboard.press('Alt+r');
+  expect(await rows()).toEqual([2, 3, 4, 5, 8, 9, 10]);
+  await focus(6);
+  await page.keyboard.press('Shift+Space');
+  expect(await rows()).toEqual([6, 7, 8]);
+  await drag(page, [X.name, rowY(7)], [X.name, rowY(4)], 'right');
+  expect(await rows()).toEqual([4, 5, 6, 7]);
+  await focus(9);
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+Space');
+  expect(await rows()).toEqual([7, 8, 9, 10]);
+  await page.keyboard.press('Shift+ArrowRight');
+  expect((await call(page, 'readCells')).ranges).toEqual([[['name', 'value'], [9, 10]]]);
+  expect(await rows()).toEqual([7, 8, 9, 10]);
+  await call(page, 'close');
+});
+
+test('moving focus keeps the row anchor for a range key, while Shift+arrows start at the moved focus', async ({ page }) => {
+  await call(page, 'open', { gestures: { 'shift+key:space': { action: 'select', range: true } } });
+  await page.locator('#host').focus();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Space');
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press('ArrowDown');
+  expect((await read(page)).selected).toEqual([0]);
+  await page.keyboard.press('Shift+Space');
+  expect((await read(page)).selected).toEqual([0, 1, 2, 3]);
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Shift+ArrowDown');
+  expect((await read(page)).selected).toEqual([4, 5]);
+  await page.keyboard.down('Shift');
+  await page.mouse.click(X.name, rowY(2));
+  await page.keyboard.up('Shift');
+  expect((await read(page)).selected).toEqual([2, 3, 4]);
+  await call(page, 'close');
+});
+
+test('default Shift-click still starts at the row reached by the arrow keys', async ({ page }) => {
+  await call(page, 'open');
+  await page.locator('#host').focus();
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press('ArrowDown');
+  await page.keyboard.down('Shift');
+  await page.mouse.click(X.name, rowY(5));
+  await page.keyboard.up('Shift');
+  expect((await read(page)).selected).toEqual([2, 3, 4, 5]);
+  // Without a custom binding, Shift+Space still resolves to the regular Space action.
+  await page.keyboard.press('Shift+Space');
+  expect((await read(page)).selected).toEqual([2, 3, 4]);
+  await call(page, 'close');
+});
+
+test('a row range key follows sorting, falls back to one visible row and ignores the header', async ({ page }) => {
+  await call(page, 'open', { count: 10, gestures: { click: 'focus', 'key:r': { action: 'select', range: true } } });
+  await page.locator('#host').focus();
+  await page.keyboard.press('r');
+  expect((await read(page)).selected).toEqual([]);
+  await page.mouse.click(X.name, rowY(2));
+  await page.keyboard.press('r');
+  expect((await read(page)).selected).toEqual([2]);
+  await call(page, 'run', 'setSort', [{ columnId: 'id', direction: 'descending' }]);
+  await page.mouse.click(X.name, rowY(5));
+  await page.keyboard.press('r');
+  expect((await read(page)).selected).toEqual([2, 3, 4]);
+  await call(page, 'run', 'zoomToRows', { sourceIndices: [1, 4, 6] });
+  await page.keyboard.press('r');
+  expect((await read(page)).selected).toEqual([4]);
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('r');
+  expect((await read(page)).selected).toEqual([4]);
+  await call(page, 'close');
+});
+
+test('cell gestures copy a rectangle without disturbing selected rows', async ({ page }) => {
+  await call(page, 'open', { gestures: { click: 'focus', drag: 'select-cells' } });
+  await drag(page, [X.name, rowY(6)], [X.name, rowY(7)], 'right');
+  await call(page, 'takeLog');
+  await page.mouse.click(X.zone, rowY(4));
+  expect(await read(page)).toMatchObject({ focus: [4, 'zone'], selected: [6, 7] });
+  await drag(page, [X.value, rowY(3)], [X.name, rowY(1)]);
+  expect((await read(page)).selected).toEqual([6, 7]);
+  await page.keyboard.press('Control+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('Name 1\t37\nName 2\t74\nName 3\t10');
+  expect(await call(page, 'takeLog')).toEqual(['cells 1 replace', 'copy 3 true']);
+  await call(page, 'close');
+});
+
+test('Shift adjusts the active block, Escape cancels a preview and then clears cells before rows', async ({ page }) => {
+  await call(page, 'open', { cells: true, preset: 'tables' });
+  await drag(page, [X.name, rowY(1)], [X.value, rowY(2)]);
+  await page.keyboard.down('Control');
+  await drag(page, [X.zone, rowY(4)], [X.zone, rowY(5)]);
+  await page.keyboard.up('Control');
+  await page.keyboard.press('Shift+ArrowLeft');
+  await page.keyboard.press('Shift+ArrowUp');
+  const first = [['name', 'value'], [1, 2]];
+  expect(await call(page, 'readCells')).toEqual({
+    focus: [4, 'value'], ranges: [first, [['value', 'zone'], [4]]], text: 'Name 1\t37\t\nName 2\t74\t\n\t47\tsuburbs',
+  });
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.down('Meta');
+  await drag(page, [X.value, rowY(2)], [X.value, rowY(3)]);
+  await page.keyboard.up('Meta');
+  const before = await call(page, 'readCells');
+  expect(before.ranges).toEqual([first, [['zone'], [4, 5]], [['value'], [2, 3]]]);
+  // The overlap appears once, and the empty places keep each column aligned.
+  expect(before.text).toBe('Name 1\t37\t\nName 2\t74\t\n\t10\t\n\t\tsuburbs\n\t\tairport');
+  await page.mouse.move(X.id, rowY(1));
+  await page.mouse.down();
+  await page.mouse.move(X.zone, rowY(7));
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  expect(await call(page, 'readCells')).toEqual(before);
+  await drag(page, [X.value, rowY(0)], [X.value, rowY(1)], 'right');
+  const rowText = '0\tName 0\t0\tcity\n1\tName 1\t37\tsuburbs';
+  expect((await call(page, 'readCells')).text).toBe(rowText);
+  expect(await call(page, 'run', 'getSelectionText', { target: 'cells' })).toBe(before.text);
+  await page.keyboard.press('Meta+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(rowText);
+  await page.keyboard.press('Escape');
+  expect((await read(page)).selected).toEqual([0, 1]);
+  expect((await call(page, 'readCells')).ranges).toEqual([]);
+  await page.keyboard.press('Escape');
+  expect((await read(page)).selected).toEqual([]);
+  await call(page, 'close');
+});
+
+test('cell focus and ranges keep their identities through sorting, hiding, reordering and zoom', async ({ page }) => {
+  await call(page, 'open', { cells: true });
+  await call(page, 'run', 'selectRows', { sourceIndices: [3] });
+  await call(page, 'run', 'selectCells', { columnIds: ['name', 'value'], from: 1, to: 3 });
+  await call(page, 'run', 'selectCells', { columnIds: ['zone'], kind: 'append', sourceIndices: [2, 3] });
+  expect(await call(page, 'run', 'setFocusedCell', { columnId: 'name', sourceIndex: 100 })).toBe(true);
+  expect((await read(page)).top).toBe(88);
+  await call(page, 'run', 'setSort', [{ columnId: 'id', direction: 'descending' }]);
+  expect((await read(page)).focus).toEqual([99, 'name']);
+  await call(page, 'run', 'moveColumn', { columnId: 'zone', index: 1 });
+  await call(page, 'run', 'setColumnHidden', 'value', true);
+  expect(await call(page, 'run', 'setFocusedCell', { columnId: 'value', sourceIndex: 5 })).toBe(false);
+  expect((await call(page, 'readCells')).focus).toEqual([100, 'name']);
+  expect(await call(page, 'run', 'getSelectionText', { headers: true })).toBe('zone\tname\ncity\tName 3\nairport\tName 2\n\tName 1');
+  await call(page, 'run', 'zoomToRows', { sourceIndices: [0, 1, 2, 5] });
+  expect((await call(page, 'readCells')).focus).toBeNull();
+  expect(await call(page, 'run', 'setFocusedCell', { columnId: 'id', sourceIndex: 3 })).toBe(false);
+  await call(page, 'takeLog');
+  expect(await call(page, 'run', 'copySelection', { maxRows: 1 })).toBe(true);
+  await call(page, 'run', 'zoomToRows', { sourceIndices: [0, 5, 6] });
+  expect(await call(page, 'run', 'copySelection')).toBe(false);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('airport\tName 2');
+  expect((await call(page, 'takeLog')).filter((item) => item.startsWith('copy'))).toEqual(['copy 1 true truncated', 'copy 0 false']);
+  await call(page, 'run', 'fitRows');
+  await call(page, 'run', 'clearSelection');
+  expect((await call(page, 'readCells')).ranges.length).toBe(2);
+  await call(page, 'run', 'clearCellSelection');
+  await call(page, 'run', 'setFocusedCell', { columnId: 'name', sourceIndex: 3 });
+  expect(await call(page, 'run', 'getSelectionText')).toBe('');
+  expect(await call(page, 'run', 'copySelection', { target: 'cells' })).toBe(false);
+  expect(await call(page, 'run', 'copySelection')).toBe(true);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('Name 3');
+  await call(page, 'run', 'setFocusedCell', null);
+  expect((await read(page)).focus).toBeNull();
+  await call(page, 'close');
+});
+
+test('cell ranges round-trip through update, including sparse source indices and quoted text', async ({ page }) => {
+  const initial = { focus: null, ranges: [[['first'], [72, 50]]], text: '"a\tb"\n"c\nd"' };
+  expect(await call(page, 'checkCellUpdates')).toEqual({
+    calls: [2], cells: 'x\ty (m)\n"a\tb"\t\n\t5\n"c\nd"\t1', initial, remapped: { ...initial, text: 'A\nB' },
+    restored: initial, rows: '"a""b"\t5',
+  });
+  await call(page, 'close');
+});
+
+test('cell gestures keep checkbox drags and accessible row and cell states separate', async ({ page }) => {
+  await call(page, 'open', { cells: true, checkboxes: true });
+  await page.keyboard.down('Control');
+  await drag(page, [20, rowY(2)], [20, rowY(4)]);
+  await page.keyboard.up('Control');
+  await page.mouse.click(X.name, rowY(1));
+  await page.keyboard.down('Shift');
+  await page.mouse.click(X.value, rowY(2));
+  await page.keyboard.up('Shift');
+  await expect(page.locator('[role=row][aria-selected=true]')).toHaveCount(3);
+  await expect(page.locator('[role=gridcell][aria-selected=true]')).toHaveCount(4);
+  expect((await call(page, 'readCells')).text).toBe('Name 1\t37\nName 2\t74');
+  await page.keyboard.press('Control+a');
+  expect((await read(page)).selected).toHaveLength(200);
+  expect(await call(page, 'run', 'getSelectionText', { maxRows: 1 })).toBe('0\tName 0\t0\tcity');
+  await call(page, 'close');
+});
+
+test('cell selection never previews or commits a row filter in a linked plot', async ({ page }) => {
+  await call(page, 'openLinked', true, true);
+  await call(page, 'run', 'selectRows', { from: 0, to: 9 });
+  await call(page, 'takeLog');
+  await drag(page, [X.name, rowY(0)], [X.value, rowY(3)]);
+  expect(await call(page, 'takeLog')).toEqual(['cells 1 replace', 'linked 10']);
+  await call(page, 'close');
+});
+
+test('a changing table keeps a drag only when its first row is still in place', async ({ page }) => {
+  await call(page, 'open', { cells: true, count: 10 });
+  const start = async () => {
+    await page.mouse.move(X.name, rowY(1));
+    await page.mouse.down();
+    await page.mouse.move(X.value, rowY(3));
+  };
+  await start();
+  await call(page, 'updateColumns', 20);
+  await page.mouse.up();
+  const ranges = [[['name', 'value'], [1, 2, 3]]];
+  expect((await call(page, 'readCells')).ranges).toEqual(ranges);
+  await start();
+  await call(page, 'run', 'setSort', [{ columnId: 'id', direction: 'descending' }]);
+  await page.mouse.up();
+  expect((await call(page, 'readCells')).ranges).toEqual(ranges);
+  await call(page, 'updateColumns', 2);
+  await call(page, 'updateColumns', 20);
+  expect((await call(page, 'readCells')).ranges).toEqual([[['name', 'value'], [1]]]);
+  await call(page, 'close');
+});
+
+test('copy omits render-only columns and cells outside the row limit', async ({ page }) => {
+  await call(page, 'open', { cells: true, extras: true });
+  await call(page, 'run', 'selectCells', { columnIds: ['info'], from: 0, to: 4 });
+  await expect(page.locator('.table-plot-element[aria-selected=true]')).toHaveCount(5);
+  expect(await call(page, 'run', 'copySelection')).toBe(false);
+  await call(page, 'run', 'selectCells', { columnIds: ['name'], from: 3, kind: 'append', to: 4 });
+  await call(page, 'run', 'selectCells', { columnIds: ['value'], from: 4, kind: 'append', to: 4 });
+  expect(await call(page, 'run', 'getSelectionText', { headers: true, maxRows: 1 })).toBe('name\nName 3');
+  expect(await call(page, 'run', 'getSelectionText')).toBe('Name 3\t\nName 4\t47');
+  await call(page, 'run', 'clearCellSelection');
+  await call(page, 'run', 'setFocusedCell', { columnId: 'info', sourceIndex: 2 });
+  expect(await call(page, 'run', 'copySelection')).toBe(false);
+  await expect(page.locator('.table-plot-element[aria-selected=true]')).toHaveCount(0);
+  await call(page, 'close');
+});
+
+test('a held finger marks cells across the pinned edge and a tap only moves focus', async ({ page }) => {
+  await call(page, 'open', { cells: true, theme: { selectionColor: '#008800' } });
+  await touch('touchStart', [X.id, rowY(2)]);
+  await page.waitForTimeout(600);
+  await touch('touchMove', [X.name, rowY(4)]);
+  await touch('touchEnd');
+  await page.touchscreen.tap(X.zone, rowY(6));
+  expect(await call(page, 'readCells')).toEqual({
+    focus: [6, 'zone'], ranges: [[['id', 'name'], [2, 3, 4]]], text: '2\tName 2\n3\tName 3\n4\tName 4',
+  });
+  expect((await read(page)).selected).toEqual([]);
+  await expect.poll(() => call(page, 'pixel', 0, rowY(3))).toEqual([0, 136, 0, 255]);
+  expect((await call(page, 'pixel', 255, rowY(3)))[3]).toBeGreaterThan(0);
+  expect((await call(page, 'pixel', 255, rowY(1)))[3]).toBe(0);
+  await call(page, 'close');
+});
+
+test('select-cells scrolls sideways and stops on pointer cancellation', async ({ page }) => {
+  await call(page, 'open', { cells: true });
+  await call(page, 'run', 'setColumnWidth', { columnId: 'name', width: 900 });
+  await page.mouse.move(X.id, rowY(4));
+  await page.mouse.down();
+  await page.mouse.move(800, rowY(6));
+  await expect.poll(async () => (await call(page, 'run', 'getLayout')).viewport.left).toBeGreaterThan(390);
+  await page.mouse.up();
+  const before = await call(page, 'readCells');
+  expect(before.ranges).toEqual([[['id', 'name', 'value', 'zone'], [4, 5, 6]]]);
+  await page.mouse.move(X.name, rowY(1));
+  await page.mouse.down();
+  await page.mouse.move(X.zone, rowY(3));
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1, pointerType: 'mouse' })));
+  await page.mouse.up();
+  expect(await call(page, 'readCells')).toEqual(before);
   await call(page, 'close');
 });
 

@@ -2,7 +2,7 @@ import { X } from 'lucide-react';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  countRowMask, createDefaultTableBindings, createPlotLink, createSharedGpu, createTablePlot, createTableStreamingPlot, getSelectedRowMask,
+  countRowMask, createDefaultTableBindings, createPlotLink, createSharedGpu, createTablePlot, createTableStreamingPlot, getSelectedRowMask, TABLE_CELL_GESTURES,
   type ClientDataViewInstance, type RowMask, type StreamingViewportController, type TableCell, type TableColumnState, type TableGesturePreset, type TablePlotInstance, type TableViewport,
 } from '@matthiaslettl/m-charts';
 
@@ -36,11 +36,11 @@ import { RideHistogram, type HistogramGroup } from './table/RideHistograms.tsx';
 import { RideInfo } from './table/RideInfo.tsx';
 import { createInfoRenderer, type RideInfoTarget, type RideNumbers } from './table/rideInfoButton.ts';
 import { createRideView } from './table/rideView.ts';
-import { SHORTCUT_GROUPS } from './table/shortcuts.ts';
+import { CELL_SHORTCUTS, SHORTCUT_GROUPS } from './table/shortcuts.ts';
 import { TableDatasetChoices } from './table/TableDataset.tsx';
 import {
-  readCheckboxes, readColumns, readGestures, readIsOverview, readRowColor, readSort, readTableDataset, ROW_COLORS, writeCheckboxes, writeColumns, writeGestures, writeIsOverview,
-  writeRowColor, writeSort,
+  readCellGestures, readCheckboxes, readColumns, readGestures, readIsOverview, readRowColor, readSort, readTableDataset, ROW_COLORS,
+  writeCellGestures, writeCheckboxes, writeColumns, writeGestures, writeIsOverview, writeRowColor, writeSort,
   type RowColorChoice,
 } from './table/tableUrl.ts';
 
@@ -66,6 +66,10 @@ const OVERVIEW_ITEM = {
 } as const;
 const TOUCH_ITEM = {
   detail: 'Swipe to scroll. Pinch for flatter rows. Hold and drag to select. Double tap to undo a zoom.', label: 'Touch',
+} as const;
+const CELL_ITEM = {
+  label: 'Copy selected cells',
+  detail: 'Drag across a few fares and distances. Hold Ctrl or ⌘ and drag again to add a block. Press Ctrl+C or ⌘C to copy.',
 } as const;
 const TRY_ITEMS = [
   OVERVIEW_ITEM,
@@ -124,6 +128,8 @@ export function MTablePlotRoute() {
   const [drawnBy, setDrawnBy] = useState<{ gpu: DemoGpu; renderer: ResolvedDemoRenderer } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [gestures, setGestures] = useState<TableGesturePreset>(() => readGestures(searchParams));
+  const [cellGestures, setCellGestures] = useState(() => readCellGestures(searchParams));
+  const [blocks, setBlocks] = useState(0);
   const [checkboxes, setCheckboxes] = useState(() => readCheckboxes(searchParams));
   const [rowColor, setRowColor] = useState<RowColorChoice>(() => (canColor ? readRowColor(searchParams) : 'none'));
   const [info, setInfo] = useState<{ numbers: RideNumbers; target: RideInfoTarget } | null>(null);
@@ -225,6 +231,10 @@ export function MTablePlotRoute() {
         setInfo(null);
       });
       created.on('viewportundorequest', () => zoomRef.current?.undo());
+      created.on('cellselectionchange', ({ ranges }) => {
+        setBlocks(ranges.length);
+        setCopied(null);
+      });
       created.on('selectionchange', (event) => {
         setSelectedCount(event.selectedCount);
         if (!isLarge) setSelected(getSelectedRowMask(event, getRides().pickup.length));
@@ -270,6 +280,7 @@ export function MTablePlotRoute() {
       zoomRef.current = null;
       plot?.dispose();
       setTable(null);
+      setBlocks(0);
       setStreaming(null);
       setMenu(null);
       setInfo(null);
@@ -280,10 +291,14 @@ export function MTablePlotRoute() {
   }, [group, isLarge, isLive, lastFrame, lastOrder, rides, rows, t, view]);
 
   useEffect(() => {
-    const bindings = table?.use(createDefaultTableBindings({ gestures: { 'right-click': 'event' }, preset: gestures }));
+    const bindings = table?.use(createDefaultTableBindings({
+      gestures: { ...(cellGestures && TABLE_CELL_GESTURES), 'right-click': 'event' }, preset: gestures,
+    }));
+    if (!cellGestures) table?.commands.clearCellSelection();
+    writeCellGestures(cellGestures);
     writeGestures(gestures);
     return () => bindings?.dispose();
-  }, [gestures, table]);
+  }, [cellGestures, gestures, table]);
 
   useEffect(() => {
     table?.update({ checkboxes });
@@ -383,6 +398,8 @@ export function MTablePlotRoute() {
   const homeColumns = createRideSpec(t, () => undefined, () => '', rides).columns;
   const rowCount = isLive ? loaded : rides?.pickup.length ?? 0;
   const isOverview = rowHeight < TEXT_ROW_HEIGHT;
+  const groups = SHORTCUT_GROUPS[gestures];
+  const tryItems = isLive ? LIVE_ITEMS : TRY_ITEMS;
   const shownHistograms = (isNarrow ? HISTOGRAMS.slice(2) : HISTOGRAMS).filter(({ key }) => !isLarge || key !== 'duration');
 
   return (
@@ -484,6 +501,11 @@ export function MTablePlotRoute() {
                 label={t('Mouse and keys')} onChange={(value) => setGestures(value as TableGesturePreset)}
                 options={[['charts', t('Like the charts')], ['tables', t('Like usual tables')]]} rows={2} testId="table-gestures" value={gestures}
               />
+              <label className="flex items-center gap-2 text-[0.8125rem]">
+                <input checked={cellGestures} data-testid="table-cell-gestures" onChange={({ target }) => setCellGestures(target.checked)} type="checkbox" />
+                {t('Select cells')}
+              </label>
+              {cellGestures && <p className="compact-note">{t('Drag with the left button for cells or the right button for rows. On touch, hold and drag to select cells.')}</p>}
             </section>
             <section className="control-section">
               <h2>{t('Rows')}</h2>
@@ -550,17 +572,27 @@ export function MTablePlotRoute() {
               </button>
             </section>
             <StreamingViewportControls controller={streaming} />
-            <InteractionCheatSheet groups={translateAll(SHORTCUT_GROUPS[gestures], t)} tryItems={translateAll(isLive ? LIVE_ITEMS : TRY_ITEMS, t)} />
+            <InteractionCheatSheet
+              groups={translateAll(cellGestures ? [groups[0], ...CELL_SHORTCUTS] : groups, t)}
+              tryItems={translateAll(cellGestures ? [CELL_ITEM, ...tryItems.filter((item) => item !== TRY_ITEMS[1])] : tryItems, t)}
+            />
             <section className="control-section">
               <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
                 <div><dt>{t('Selected rows')}</dt><dd data-testid="table-selected-count">{selectedCount === 0 ? t('none') : t.number(selectedCount)}</dd></div>
+                {cellGestures && <div><dt>{t('Cell blocks')}</dt><dd data-testid="table-block-count">{blocks ? t.number(blocks) : t('none')}</dd></div>}
               </dl>
-              <button className="secondary-link" disabled={selectedCount === 0} onClick={() => void table?.commands.copySelection({ headers: true })} type="button">{t('Copy selected rows')}</button>
-              <button className="secondary-link" disabled={selectedCount === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
+              {cellGestures && (
+                <>
+                  <button className="secondary-link" disabled={!blocks} onClick={() => void table?.commands.copySelection({ target: 'cells' })} type="button">{t('Copy selected cells')}</button>
+                  <button className="secondary-link" disabled={!blocks} onClick={() => table?.commands.clearCellSelection()} type="button">{t('Deselect cells')}</button>
+                </>
+              )}
+              <button className="secondary-link" disabled={selectedCount === 0} onClick={() => void table?.commands.copySelection({ headers: true, target: 'rows' })} type="button">{t('Copy selected rows')}</button>
+              <button className="secondary-link" disabled={selectedCount === 0} onClick={clearSelection} type="button">{cellGestures ? t('Deselect rows') : t('Clear selection')}</button>
               <p className="histogram-fast-export-status" role="status">
                 {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
-                  : copied === 'hidden' ? t('A filter hides the selected rows.')
+                  : copied === 'hidden' ? t('No selected values are visible.')
                   : copied.truncated ? t('Copied the first {$count :number} rows.', { count: copied.count })
                     : t('Copied {$count :number} rows. Paste them into a spreadsheet.', { count: copied.count })}
               </p>

@@ -36,6 +36,21 @@ export const getTableTexts = createTexts({
   'Fit the width': 'Breite an den Inhalt anpassen',
   'Move from cell to cell': 'Von Zelle zu Zelle gehen',
   'Copy the selected rows': 'Die ausgewählten Zeilen kopieren',
+  'Select cells': 'Zellen auswählen',
+  'Focus a cell': 'Eine Zelle fokussieren',
+  'Add a block': 'Einen Block hinzufügen',
+  'Extend the last block': 'Den letzten Block erweitern',
+  'Clear cells, then rows': 'Erst Zell-, dann Zeilenauswahl aufheben',
+  'Copy the last selection': 'Die letzte Auswahl kopieren',
+  'Cell blocks': 'Zellblöcke',
+  'Copy selected cells': 'Ausgewählte Zellen kopieren',
+  'Deselect cells': 'Zellauswahl aufheben',
+  'Deselect rows': 'Zeilenauswahl aufheben',
+  'No selected values are visible.': 'Die ausgewählten Werte sind ausgeblendet.',
+  'Drag with the left button for cells or the right button for rows. On touch, hold and drag to select cells.':
+    'Zieh mit der linken Maustaste über Zellen oder mit der rechten über Zeilen. Auf dem Touchscreen wählst du Zellen durch Halten und Ziehen aus.',
+  'Drag across a few fares and distances. Hold Ctrl or ⌘ and drag again to add a block. Press Ctrl+C or ⌘C to copy.':
+    'Zieh über einige Fahrpreise und Strecken. Halte Strg oder ⌘ und zieh erneut für einen weiteren Block. Kopiere mit Strg+C oder ⌘C.',
 
   'See all rows at once': 'Alle Zeilen auf einmal sehen',
   'Hold Ctrl and turn the wheel until the rows become lines. Then every column shows its values as bars or colors. Sort one, and patterns of the others appear.':
@@ -114,7 +129,6 @@ export const getTableTexts = createTexts({
   'Fare per km': 'Preis pro km',
   'Fare per minute': 'Preis pro Minute',
   'Copied {$count :number} rows. Paste them into a spreadsheet.': '{$count :number} Zeilen kopiert. Füge sie in eine Tabellenkalkulation ein.',
-  'A filter hides the selected rows.': 'Ein Filter blendet die ausgewählten Zeilen aus.',
   'Copied the first {$count :number} rows.': 'Die ersten {$count :number} Zeilen kopiert.',
   'Actions for {$value}': 'Aktionen für {$value}',
   'Only {$value}': 'Nur {$value}',

@@ -1,0 +1,86 @@
+import { defineRows, getRows, getRowsCount, RowList, type Rows } from '../../client-data-view/core/rowList.js';
+import { rowMaskLength, uniteInto, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createSourceSelection, type SourceSelection } from '../../client-data-view/core/sourceSelection.js';
+import { ensureSortedUniqueSelectionSourceIndices, rowsToSourceIndices } from '../../xy-plot/core/selection.js';
+import { hasRow, resizeRowMask, type TableRowOrder } from '../core/rows.js';
+import type { TableCellRange } from '../core/types.js';
+import type { TableCellRequest } from './tableCommands.js';
+
+const SMALL_BLOCK = 8192;
+
+/** Resolve positions once, in the order the user sees. Store source rows so a sort cannot select different values. */
+export function selectCellRange(
+  request: TableCellRequest, order: TableRowOrder, rowCount: number, sourceIndex?: Uint32Array,
+): TableCellRange | null {
+  const columnIds = [...new Set(request.columnIds)];
+  if (columnIds.length === 0) return null;
+  const fromMask = (mask: RowMask) => sourceIndex === undefined ? new RowList(mask, rowCount) : rowsToSourceIndices(mask, { sourceIndex });
+  let rows: Rows;
+  if ('sourceIndices' in request) {
+    const known = getRows(request, 'sourceIndices');
+    rows = known instanceof RowList ? known : ensureSortedUniqueSelectionSourceIndices(request.sourceIndices);
+  } else if ('rows' in request) {
+    rows = fromMask(resizeRowMask(request.rows.mask, rowCount));
+  } else {
+    const from = Math.max(0, Math.floor(Math.min(request.from, request.to)));
+    const to = Math.min(order.count, Math.floor(Math.max(request.from, request.to)) + 1);
+    if (!(to > from)) return null;
+    // A small drag in a very large table needs only its rows. The order reuses its read buffer.
+    rows = to - from <= SMALL_BLOCK
+      ? Uint32Array.from(order.read(from, to), (row) => sourceIndex?.[row] ?? row).sort()
+      : fromMask(order.mark(from, to, rowCount));
+  }
+  return getRowsCount(rows) === 0 ? null : defineRows({ columnIds }, 'sourceIndices', rows);
+}
+
+/** A shorter data set without its own IDs cannot bring back rows that disappeared. */
+export function clipCellRanges(ranges: readonly TableCellRange[], rowCount: number): TableCellRange[] {
+  return ranges.flatMap((range) => {
+    const rows = getRows(range, 'sourceIndices')!;
+    const clipped = rows instanceof RowList ? new RowList(resizeRowMask(rows.mask, rowCount), rowCount) : rows.filter((row) => row < rowCount);
+    return getRowsCount(clipped) ? [defineRows({ columnIds: range.columnIds }, 'sourceIndices', clipped)] : [];
+  });
+}
+
+/** Look up only the cells being drawn. A large block keeps its mask, even when passed back in update. */
+export function indexCells(ranges: readonly TableCellRange[], sourceOf: (row: number) => number) {
+  const byColumn = new Map<string, SourceSelection[]>();
+  const blocks = ranges.map((range) => {
+    const rows = getRows(range, 'sourceIndices')!;
+    const sources = rows instanceof RowList ? { has: (index: number) => hasRow(rows.mask, index) } : createSourceSelection(rows, 0);
+    for (const id of range.columnIds) {
+      const list = byColumn.get(id);
+      if (list) list.push(sources);
+      else byColumn.set(id, [sources]);
+    }
+    return { range, rows, sources };
+  });
+  return {
+    ranges,
+    has: (row: number, id: string) => byColumn.get(id)?.some((sources) => sources.has(sourceOf(row))) ?? false,
+    /** The union of the rows with a copyable cell. Plain tables can copy a few values without scanning all the data. */
+    rowsToCopy(columnIds: Set<string>, order: TableRowOrder, rowCount: number, ownSource: boolean, limit: number): RowMask | number[] {
+      const visible = blocks.filter(({ range }) => range.columnIds.some((id) => columnIds.has(id)));
+      if (visible.length === 0) return [];
+      if (ownSource && order.isPlain && visible.reduce((n, { rows }) => n + getRowsCount(rows), 0) <= SMALL_BLOCK) {
+        const found = new Set<number>();
+        for (const { rows } of visible) {
+          for (const row of rows instanceof RowList ? rows.read() : rows) if (row < order.count) found.add(row);
+        }
+        return [...found].sort((a, b) => a - b).slice(0, limit);
+      }
+      const mask = new Uint32Array(rowMaskLength(rowCount));
+      if (ownSource) {
+        for (const { rows } of visible) {
+          if (rows instanceof RowList) uniteInto(mask, rows.mask);
+          else for (const row of rows) if (row < rowCount) mask[row >>> 5]! |= 1 << (row & 31);
+        }
+      } else {
+        for (let row = 0; row < rowCount; row += 1) {
+          if (visible.some(({ sources }) => sources.has(sourceOf(row)))) mask[row >>> 5]! |= 1 << (row & 31);
+        }
+      }
+      return order.isPlain ? Array.from(new RowList(resizeRowMask(mask, order.count), order.count).getFirstRows(limit)) : mask;
+    },
+  };
+}

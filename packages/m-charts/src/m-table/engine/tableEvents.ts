@@ -1,7 +1,7 @@
 import type { BrushEventBase, PlotGestureEvent } from '../../plot-engine/core/index.js';
 import type { XyBrushDefaultAction, XyRenderStateEvent, XyViewportUndoRequestEvent } from '../../xy-plot/engine/events.js';
 import type {
-  TableColumnState, TableHoverEvent, TableMetricsEvent, TableSelectionEvent, TableSort, TableViewport,
+  TableCellSelectionEvent, TableColumnState, TableHoverEvent, TableMetricsEvent, TableSelectionEvent, TableSort, TableViewport,
 } from '../core/types.js';
 
 export type TableViewportChangePhase = 'commit' | 'preview';
@@ -74,7 +74,7 @@ export interface TableRowsChangeEvent {
 }
 
 export interface TableCopyEvent {
-  /** False when the browser did not allow it, or when a filter or a zoom hides every selected row. */
+  /** False when the browser did not allow it or there were no visible values to copy. */
   readonly copied: boolean;
   /** Rows in the text, 0 when all of them are hidden. */
   readonly rowCount: number;
@@ -103,9 +103,11 @@ export interface TableEngineEvents {
   brushpreview: TableBrushEvent & { phase: 'preview' };
   /** A drag started. */
   brushstart: TableBrushEvent & { phase: 'start' };
+  /** The selected cells changed. Row selection and links are independent. */
+  cellselectionchange: TableCellSelectionEvent;
   /** A column was moved, resized, pinned or hidden. */
   columnlayoutchange: TableColumnLayoutChangeEvent;
-  /** The user copied rows or a cell. */
+  /** The user copied rows or cells. */
   copy: TableCopyEvent;
   /** Gestures that the default bindings map to `'event'`. `plotId` is the id of the column. */
   gesture: PlotGestureEvent;

@@ -207,6 +207,30 @@ export interface TableHoverEvent {
 
 export type TableSelectionKind = XySelectionKind;
 
+/** A cell in the data, independent of sorting and column order. */
+export interface TableCellAddress {
+  /** Column ID, by default the key of the column. */
+  readonly columnId: string;
+  /** Source row, independent of its position in the table. */
+  readonly sourceIndex: number;
+}
+
+/** Every intersection of these source rows and column IDs, even when some are hidden. */
+export interface TableCellRange {
+  /** Selected columns by ID, including any that have since been hidden. */
+  readonly columnIds: readonly string[];
+  /** Read on demand for large ranges. */
+  readonly sourceIndices: Uint32Array;
+}
+
+/** A selection local to the table. It leaves the rows of linked plots alone. */
+export interface TableCellSelectionEvent {
+  /** How the last block was combined with the others. */
+  readonly kind: TableSelectionKind;
+  /** All selected blocks. Empty after clearing the cell selection. */
+  readonly ranges: readonly TableCellRange[];
+}
+
 export interface TableSelectionEvent {
   /** Time the lookup took. */
   readonly durationMs: number;

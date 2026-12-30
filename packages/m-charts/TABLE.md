@@ -6,12 +6,15 @@
 their data format, gestures, commands and events, and stays fluid with hundreds of
 millions of rows. Zoom out until all rows fit, and the text turns into bars and colors.
 
+This example enables [cell selection](#select-and-copy). Drag across a few distances
+and fares, then copy with `Ctrl+C` or `⌘C`. Use the checkboxes to select whole rides.
+
 ```html
 <div id="chart" style="height: 420px"></div>
 ```
 
 ```ts
-import { createDefaultTableBindings, createTablePlot } from '@matthiaslettl/m-charts';
+import { createDefaultTableBindings, createTablePlot, TABLE_CELL_GESTURES } from '@matthiaslettl/m-charts';
 
 // A million taxi rides. Click a header to sort, and turn the wheel with Ctrl to zoom out.
 const count = 1_000_000;
@@ -28,6 +31,7 @@ for (let row = 0; row < count; row += 1) {
 }
 
 const plot = await createTablePlot(document.querySelector<HTMLElement>('#chart')!, {
+  checkboxes: true,
   columns: {
     // The names of the codes.
     axisByColumn: {
@@ -50,7 +54,7 @@ const plot = await createTablePlot(document.querySelector<HTMLElement>('#chart')
     ],
   },
 });
-plot.use(createDefaultTableBindings({ preset: 'tables' }));
+plot.use(createDefaultTableBindings({ preset: 'tables', gestures: TABLE_CELL_GESTURES }));
 ```
 
 The table draws its rows on a canvas. It needs neither WebGPU nor WebGL2, and has no
@@ -88,7 +92,7 @@ Encoded times and category codes with an entry in `axisByColumn` need no `kind`.
 Prefer typed arrays, and category codes instead of repeated texts. Both need less
 memory and sort faster. For new data pass a new `columns` object to
 `plot.update({ columns })`. When you remove rows, the later ones move up, so pass
-the new `selectedSourceIndices` along with them.
+the new `selectedSourceIndices` and `selectedCellRanges` along with them.
 
 ## Columns
 
@@ -334,10 +338,77 @@ visible rows. The boxes show the same selection as the rows. A click adds a row,
 over them adds several. The table reports what is selected. Actions such as delete
 or export belong to your application.
 
-`copySelection()` copies the selected rows as text that spreadsheets understand, up
-to 100,000 rows. `headers: true` adds the names of the columns. Selected rows that
-a filter or a zoom hides stay selected, but are not copied. The event `copy` says
-how many rows there were. `getSelectionText()` returns the text.
+You can bind the same row range as a `Shift` + click to any key. For example,
+check a row, click another cell to focus it, then press `Shift` + `Space`.
+The table selects both rows and every row between them in the current order.
+
+```ts
+plot.use(createDefaultTableBindings({
+  gestures: {
+    click: 'focus',
+    'shift+key:space': { action: 'select', range: true },
+  },
+}));
+```
+
+The checkbox, `Space` and the start of a row drag set the same row anchor.
+Focusing a cell keeps it. If the anchor is missing or hidden, selection starts
+at the focused row. Add `kind: 'append'` to keep previously selected rows.
+Neither preset binds a key to this action by default.
+
+### Cells
+
+To select individual values, add `TABLE_CELL_GESTURES` to either preset. You can
+override any entry or assign just `drag: 'select-cells'` and `click: 'focus'`.
+
+```ts
+plot.use(createDefaultTableBindings({ preset: 'tables', gestures: TABLE_CELL_GESTURES }));
+```
+
+| Action | With cell gestures |
+| --- | --- |
+| Focus a cell and keep both selections | Click or tap |
+| Mark a block | Left drag, or hold and drag on touch |
+| Add a cell or another block | `Ctrl` or `⌘` + click or drag |
+| Extend or shrink the last block | `Shift` + arrow or click |
+| Select rows | Right drag or checkboxes |
+| Cancel a drag, then clear cells, then rows | `Esc`, one step per press |
+
+Use the same rows as in `selectRows` and add column IDs. Positions include both
+ends. A block keeps the same source rows and column IDs through sorts, moves and
+filters. `setFocusedCell` reveals a cell, returns `false` for one missing or hidden,
+and accepts `null` to clear the focus.
+
+```ts
+const { commands } = plot;
+commands.selectCells({ from: 0, to: 4, columnIds: ['distance', 'fare'] });
+commands.selectCells({ sourceIndices: [12, 27], columnIds: ['profit'], kind: 'append' });
+commands.setFocusedCell({ columnId: 'distance', sourceIndex: 12 });
+const text = commands.getSelectionText({ target: 'cells', headers: true });
+```
+
+`cellselectionchange` and `onCellSelectionChange` report all blocks in `ranges`.
+Read them from `getStateSnapshot().selectedCellRanges`, restore them silently
+with `plot.update({ selectedCellRanges: ranges })`, or clear them with
+`clearCellSelection()`. Cell gestures leave row selections, linked plots and
+`selectionchange` alone, even during a drag. `clearSelection()` clears rows only.
+
+### Copy
+
+`getSelectionText()` returns tab-separated text. `copySelection()` and `Ctrl+C`
+or `⌘C` write it to the clipboard. With both rows and cells selected, the last
+selection made in the table wins. A focus change or an update from a linked plot
+keeps that choice. Both commands take `target: 'cells'` or `target: 'rows'` to
+choose explicitly. With the default `'auto'` and no selection, `copySelection()`
+copies the focused cell and `getSelectionText()` returns an empty string.
+
+The text uses the current table order and formatting. Only selected rows and
+value columns that are still shown participate, including those outside the
+viewport. Across blocks, missing intersections stay empty and overlaps appear
+once. For example, selecting just the distance of one ride and the fare of
+another gives two rows with one empty field each. `headers: true` adds labels
+and units. `maxRows` defaults to 100,000. The `copy` event reports the row count,
+truncation and success. If all selected values are hidden, the clipboard stays as it was.
 
 ## Filters and linked plots
 
@@ -411,8 +482,9 @@ and has larger targets for fingers.
   rows in their order only follows for the overview, or when you look at many places. A radix sort makes it in the
   background. Above about 500 million rows, it would not fit into the memory of a browser, so the table goes on
   looking for the rows in view.
-- A selection is one bit per row. It only becomes a list when you read `sourceIndices`. The marks next to the
+- A row selection is one bit per row. It only becomes a list when you read `sourceIndices`. The marks next to the
   scrollbar come from counts, also in a sorted table.
+- A cell block stores its rows once for all its columns. A short drag needs only a short list of row numbers.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
 
@@ -450,6 +522,7 @@ How to use them is described in [Tables](#tables).
 | `label` | `string` | For screen readers. |
 | `locale` | `string` | For numbers and the order of texts, for example `de`. Default `en`. |
 | `numberFont` | `TableFont` | Font of numbers and times. Defaults to the monospace font of the system. |
+| `onCellSelectionChange` | `(selection: TableCellSelectionEvent) => void` | Called with every `cellselectionchange`. |
 | `onColumnLayoutChange` | `(event: TableColumnLayoutChangeEvent) => void` | Called with every `columnlayoutchange`. |
 | `onHoverChange` | `(hover: TableHoverEvent \| null) => void` | Called with every `hoverchange`. |
 | `onMetrics` | `(metrics: TableMetricsEvent) => void` | Called with every `metrics`. |
@@ -461,6 +534,7 @@ How to use them is described in [Tables](#tables).
 | `rowHeight` | `number` | Height of a row with text in CSS pixels. Default 28. |
 | `scrollbars` | `boolean` | Default true. Creation-only. |
 | `selectAllLabel` | `string` | For screen readers, on the box in the header. Default `Select all rows`. |
+| `selectedCellRanges` | `TableCellRange[]` | Selected cell blocks, independent of `selectedSourceIndices`. Set silently with `update`. |
 | `selectedSourceIndices` | `Uint32Array` | Source rows shown as selected. |
 | `sort` | `TableSort[]` | The first column counts most. |
 | `spec` | `TablePlotSpec` | Every column in `columns.values` by default. |
@@ -525,9 +599,10 @@ The data:
 
 | Command | Type | What it does |
 | --- | --- | --- |
+| `clearCellSelection` | `() => TableCellSelectionEvent \| null` | Clears only the cell blocks. Returns null when there were none. |
 | `clearHover` | `() => void` | Removes the hover and emits `hoverchange` with `null`. |
-| `clearSelection` | `() => TableSelectionEvent \| null` | Clears the selection and emits `selectionchange`. |
-| `copySelection` | `(options?: TableTextOptions) => Promise<boolean>` | Copies the visible selected rows as text that spreadsheets understand, or the focused cell without a selection. |
+| `clearSelection` | `() => TableSelectionEvent \| null` | Clears the row selection and emits `selectionchange`. |
+| `copySelection` | `(options?: TableTextOptions) => Promise<boolean>` | Copies the selected cells or rows as tab-separated text. In `auto`, copies the focused cell when neither is selected. |
 | `emitBrushEvent` | `(event: TableBrushEvent) => void` | Emits a brush event. Custom bindings use it to report a drag. |
 | `emitGesture` | `(event: PlotGestureEvent) => void` | Emits `gesture`. Default bindings call it for gestures mapped to `'event'`. |
 | `fitColumn` | `(columnId?: string) => void` | Sets the width of a column to its content. All columns without an id. |
@@ -541,7 +616,7 @@ The data:
 | `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
 | `getRenderSnapshot` | `() => XyRenderSnapshot` | What the last frame drew: viewport, sizes and render state. |
 | `getRowPosition` | `(sourceIndex: number) => number` | Where a row is at the moment, or -1. |
-| `getSelectionText` | `(options?: TableTextOptions) => string` | The selected rows as text, in the order of the table. Hidden columns are left out. |
+| `getSelectionText` | `(options?: TableTextOptions) => string` | Selected cells or rows as tab-separated text in table order. Empty without a selection. |
 | `getSourceIndex` | `(position: number) => number \| null` | The row at a position, or null. |
 | `getStateSnapshot` | `() => TableStateSnapshot` | The current state: viewport, selection, hover and options. |
 | `hoverAtPoint` | `(point: GesturePoint) => TableHoverEvent \| null` | Finds the row at a point, shows it as hovered and emits `hoverchange`. |
@@ -552,11 +627,13 @@ The data:
 | `scrollBy` | `(request: { phase?: TableViewportChangePhase; rows?: number; xCssPx?: number; yCssPx?: number }) => boolean` | Scrolls by rows or by CSS pixels. |
 | `scrollToRow` | `(request: TableScrollToRowRequest) => boolean` | Returns false for a row that a filter or a zoom hides. |
 | `selectAll` | `() => TableSelectionEvent \| null` | Selects every visible row. |
+| `selectCells` | `(request: TableCellRequest) => TableCellSelectionEvent \| null` | Selects a block of cells, replacing earlier blocks unless `kind` is `append`. Keeps selected rows. |
 | `selectRows` | `(request: TableRowRequest & { kind?: TableSelectionKind }) => TableSelectionEvent \| null` | Selects rows by position or range. |
 | `setColumnHidden` | `(columnId: string, hidden: boolean) => void` | Hides or shows a column. |
 | `setColumnLayout` | `(layout: TableColumnState[]) => void` | Sets order, width, pinning and visibility of the columns, for example from a stored view. |
 | `setColumnPinned` | `(columnId: string, pinned: boolean) => void` | Keeps a column at the left edge, or releases it. |
 | `setColumnWidth` | `(request: { columnId: string; phase?: TableColumnLayoutChangeEvent['phase']; width: number }) => void` | Sets the width of a column in CSS pixels. |
+| `setFocusedCell` | `(cell: TableCellAddress \| null) => boolean` | Moves the keyboard focus in the table and reveals the cell, or clears it with null. Returns false for a missing or hidden cell. |
 | `setHoverSourceIndex` | `(sourceIndex: number \| null) => void` | Shows a source row as hovered, or none with `null`. |
 | `setSort` | `(sort: TableSort[], source?: TableSortChangeEvent['source']) => Promise<boolean>` | Resolves with true once the table shows the new order, or with false when another one replaced it. |
 | `setViewport` | `(viewport: Partial<TableViewport>, reason?: TableViewportChangeReason, phase?: TableViewportChangePhase) => void` | Scrolls to a row or horizontal position and emits `viewportchange`. |
@@ -566,6 +643,42 @@ The data:
 | `zoomRows` | `(request: { phase?: TableViewportChangePhase; scale: number; startViewport?: TableViewport; yCssPx?: number }) => TableViewport` | Changes the row height. The row at `yCssPx` stays where it is. |
 | `zoomToRows` | `(request: TableRowRequest) => TableViewport \| null` | Shows only these rows, as high as they fit. |
 
+#### Cell selection and focus
+
+`selectCells` takes the same row request as `selectRows`, plus column IDs and an optional selection kind.
+
+```ts
+type TableRowRequest = { from: number; to: number } | { rows: TableRowSet } | { sourceIndices: Uint32Array | number[] }
+```
+
+```ts
+type TableCellRequest = TableRowRequest & { columnIds: string[]; kind?: TableSelectionKind }
+```
+
+`setFocusedCell` accepts this address or `null`.
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `columnId` | `string` | Column ID, by default the key of the column. |
+| `sourceIndex` | `number` | Source row, independent of its position in the table. |
+
+`selectedCellRanges` holds a list of these blocks.
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `columnIds` | `string[]` | Selected columns by ID, including any that have since been hidden. |
+| `sourceIndices` | `Uint32Array` | Read on demand for large ranges. |
+
+#### Copy
+
+`getSelectionText` and `copySelection` share these options.
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `headers` | `boolean` | Include column labels and units. Default false. |
+| `maxRows` | `number` | Default 100,000. |
+| `target` | `'auto' \| 'rows' \| 'cells'` | `auto` (default) takes the last selection made in the table when both exist. |
+
 ### Events
 
 | Event | Payload | When |
@@ -574,8 +687,9 @@ The data:
 | `brushcommit` | `TableBrushEvent & { phase: 'commit' }` | A drag ended. |
 | `brushpreview` | `TableBrushEvent & { phase: 'preview' }` | A drag moved. |
 | `brushstart` | `TableBrushEvent & { phase: 'start' }` | A drag started. |
+| `cellselectionchange` | `TableCellSelectionEvent` | The selected cells changed. Row selection and links are independent. |
 | `columnlayoutchange` | `TableColumnLayoutChangeEvent` | A column was moved, resized, pinned or hidden. |
-| `copy` | `TableCopyEvent` | The user copied rows or a cell. |
+| `copy` | `TableCopyEvent` | The user copied rows or cells. |
 | `gesture` | `PlotGestureEvent` | Gestures that the default bindings map to `'event'`. `plotId` is the id of the column. |
 | `hoverchange` | `TableHoverEvent \| null` | Another row is hovered, or none (`null`). |
 | `layoutchange` | `TableLayoutChangeEvent` | The size or position of the chart's areas changed. |
@@ -601,6 +715,21 @@ The payload of `selectionchange`:
 | `sourceIndices` | `Uint32Array` | Source rows of the selection. |
 | `tool` | `'programmatic' \| 'rows' \| 'row'` | `rows` for rows that follow each other in the table, `row` for a single one. |
 | `viewport` | `TableViewport` | The visible range at that moment. |
+
+`cellselectionchange` reports cell blocks independently of rows.
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `kind` | `'replace' \| 'append'` | How the last block was combined with the others. |
+| `ranges` | `TableCellRange[]` | All selected blocks. Empty after clearing the cell selection. |
+
+`copy` reports the result of a clipboard request.
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `copied` | `boolean` | False when the browser did not allow it or there were no visible values to copy. |
+| `rowCount` | `number` | Rows in the text, 0 when all of them are hidden. |
+| `truncated` | `boolean` | The selection has more rows than one copy takes. |
 
 The payload of `hoverchange`:
 
@@ -639,8 +768,11 @@ Options of `createDefaultTableBindings`:
 | --- | --- | --- |
 | `checkboxGestures` | `TableGestureMap` | The same as `gestures` for the boxes before the first column, on top of what the rows do. |
 | `columnResize` | `boolean` | Drag the edge of a header to change the width, double-click it to fit the content. Default true. |
-| `gestures` | `TableGestureMap` | What each mouse, keyboard and touch gesture on the rows does, on top of the preset. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
+| `gestures` | `TableGestureMap` | What each mouse, keyboard and touch gesture on the rows does, on top of the preset. `'event'` only emits the `gesture` event, `false` turns a gesture off. Bind `{ action: 'select', range: true }` to a key to select through the focused row. |
 | `headerGestures` | `TableHeaderGestureMap` | The same for the header. |
 | `pageScroll` | `boolean` | Vertical swipes over the table scroll the page. Default false. |
 | `preset` | `'charts' \| 'tables'` | Default `charts`. |
 | `suppressContextMenu` | `boolean` | Prevents the browser's context menu over the chart. |
+
+In `gestures`, bind `{ action: 'select', range: true }` to a key to select
+from the row anchor through the focused row. See [table gestures](GESTURES.md#tables).

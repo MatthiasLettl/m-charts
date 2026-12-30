@@ -1,12 +1,16 @@
 ---
 title: Tabellen
 description: Scrolle, sortiere, wähle aus und zoome in Hunderten Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
-source: ef6a7cc0ca9a
+source: 3e0dc4cebf0a
 ---
 
 `createTablePlot` zeigt Zeilen und Spalten mit den Werten der anderen Diagramme. Datenformat, Gesten,
 Befehle und Ereignisse sind dieselben, und auch mit Hunderten Millionen Zeilen bleibt es flüssig. Zoom heraus,
 bis alle Zeilen passen, und der Text wird zu Balken und Farben.
+
+Dieses Beispiel nutzt die [Zellauswahl](#auswählen-und-kopieren). Zieh über einige
+Strecken und Fahrpreise und kopiere sie mit `Strg+C` oder `⌘C`. Mit den Kästchen
+wählst du ganze Fahrten aus.
 
 ::example{name="table"}
 
@@ -40,7 +44,7 @@ Codierte Zeiten und Kategorien mit einem Eintrag in `axisByColumn` brauchen kein
 Nimm lieber typisierte Arrays, und Codes statt sich wiederholender Texte. Beides braucht weniger
 Speicher und sortiert schneller. Für neue Daten übergibst du `plot.update({ columns })` ein neues
 `columns`-Objekt. Entfernst du Zeilen, rücken die späteren auf. Übergib dann auch die neuen
-`selectedSourceIndices`.
+`selectedSourceIndices` und `selectedCellRanges`.
 
 ## Spalten
 
@@ -222,10 +226,69 @@ Kästchen zeigen dieselbe Auswahl wie die Zeilen. Ein Klick nimmt eine Zeile daz
 mehrere. Die Tabelle meldet, was ausgewählt ist. Aktionen wie Löschen oder Exportieren gehören deiner
 App.
 
-`copySelection()` kopiert die ausgewählten Zeilen als Text, den Tabellenkalkulationen verstehen, bis zu
-100.000 Zeilen. `headers: true` ergänzt die Namen der Spalten. Ausgewählte Zeilen, die ein Filter oder
-Zoom verbirgt, bleiben ausgewählt, werden aber nicht kopiert. Das Ereignis `copy` sagt, wie viele Zeilen
-es waren. `getSelectionText()` liefert den Text.
+Du kannst die Zeilenauswahl von `Umschalt` + Klick auf eine beliebige Taste legen.
+Hake zum Beispiel eine Zeile an, klicke für den Fokus auf eine andere Zelle und
+drücke dann `Umschalt` + `Leertaste`. Die Tabelle wählt beide Zeilen und alle
+Zeilen dazwischen in der aktuellen Reihenfolge aus.
+
+::code{name="row-range-key"}
+
+Das Kästchen, die Leertaste und der Anfang einer mit der Maus gezogenen Zeilenauswahl
+setzen denselben Zeilenanker. Ein Fokusklick erhält ihn. Fehlt der Anker oder ist
+er ausgeblendet, beginnt die Auswahl bei der fokussierten Zeile. Mit
+`kind: 'append'` behältst du die zuvor ausgewählten Zeilen. Beide Voreinstellungen
+lassen die Tastenbelegung für diese Aktion offen.
+
+### Zellen
+
+Für einzelne Werte ergänzt du eine der beiden Voreinstellungen um `TABLE_CELL_GESTURES`.
+Du kannst jeden Eintrag überschreiben oder auch nur `drag: 'select-cells'` und
+`click: 'focus'` belegen.
+
+::code{name="cell-gestures"}
+
+| Aktion | Mit Zellgesten |
+| --- | --- |
+| Zelle fokussieren und beide Auswahlen behalten | Klicken oder tippen |
+| Einen Block markieren | Mit links ziehen, auf dem Touchscreen halten und ziehen |
+| Eine Zelle oder einen weiteren Block hinzufügen | `Strg` oder `⌘` + klicken oder ziehen |
+| Den letzten Block erweitern oder verkleinern | `Umschalt` + Pfeiltaste oder Klick |
+| Zeilen auswählen | Mit rechts ziehen oder Kästchen nutzen |
+| Ziehen abbrechen, dann Zell- und zuletzt Zeilenauswahl aufheben | `Esc`, ein Schritt pro Tastendruck |
+
+Gib die Zeilen wie bei `selectRows` an und ergänze die Spalten-IDs. Bei Positionen
+zählen beide Enden mit. Beim Sortieren, Verschieben und Filtern behält ein Block
+seine Quellzeilen und Spalten-IDs. `setFocusedCell` holt die Zelle in den sichtbaren
+Bereich. Fehlt sie oder ist sie ausgeblendet, liefert der Befehl `false`. Mit
+`null` löschst du den Fokus.
+
+::code{name="cell-blocks"}
+
+`cellselectionchange` und `onCellSelectionChange` melden alle Blöcke in `ranges`.
+Du findest sie auch in `getStateSnapshot().selectedCellRanges`, kannst sie mit
+`plot.update({ selectedCellRanges: ranges })` ohne Ereignis wiederherstellen und
+mit `clearCellSelection()` entfernen. Zellgesten lassen die Zeilenauswahl, verknüpfte
+Diagramme und `selectionchange` auch während des Ziehens unberührt.
+`clearSelection()` hebt nur die Zeilenauswahl auf.
+
+### Kopieren
+
+`getSelectionText()` liefert Text mit Tabulatoren zwischen den Werten.
+`copySelection()`, `Strg+C` und `⌘C` kopieren ihn in die Zwischenablage. Sind Zeilen
+und Zellen markiert, zählt die letzte Auswahl in der Tabelle. Ein anderer Fokus
+oder ein Update von einem verknüpften Diagramm ändert daran nichts. Mit
+`target: 'cells'` oder `target: 'rows'` wählst du bei beiden Befehlen ausdrücklich
+aus. Ohne Auswahl kopiert `copySelection()` beim Standard `'auto'` die fokussierte
+Zelle. `getSelectionText()` liefert dann eine leere Zeichenkette.
+
+Der Text übernimmt Reihenfolge und Formatierung der Tabelle. Er enthält die
+ausgewählten Zeilen und Wertespalten, auch außerhalb des Bildausschnitts.
+Ausgeblendetes fällt weg. Zwischen Blöcken bleiben unmarkierte Felder leer,
+Überschneidungen kommen einmal vor. Wählst du von einer Fahrt nur die Strecke und
+von einer anderen nur den Fahrpreis, erhältst du zwei Zeilen mit je einem leeren
+Feld. `headers: true` ergänzt Namen und Einheiten. `maxRows` steht anfangs auf
+100.000. Das Ereignis `copy` meldet die Zeilenzahl, eine Kürzung und den Erfolg.
+Sind alle ausgewählten Werte ausgeblendet, bleibt die Zwischenablage unverändert.
 
 ## Filter und verknüpfte Diagramme
 
@@ -278,8 +341,9 @@ und hat größere Ziele für Finger.
   Zeilen in ihrer Reihenfolge folgt nur für die Übersicht, oder wenn du dir viele Stellen ansiehst. Ein Radixsort
   erstellt sie im Hintergrund. Ab etwa 500 Millionen Zeilen passt sie nicht mehr in den Speicher eines Browsers.
   Dann sucht die Tabelle weiter nur die sichtbaren Zeilen.
-- Eine Auswahl ist ein Bit pro Zeile. Zur Liste wird sie erst, wenn du `sourceIndices` liest. Die Markierungen
+- Die Zeilenauswahl braucht ein Bit pro Zeile. Zur Liste wird sie erst, wenn du `sourceIndices` liest. Die Markierungen
   neben der Bildlaufleiste entstehen aus Zählungen, auch in einer sortierten Tabelle.
+- Ein Zellblock speichert seine Zeilen einmal für alle Spalten. Für wenige Zeilen genügt eine kurze Liste ihrer Nummern.
 - Die Übersicht liest vorbereitete Zusammenfassungen von je 128 Zeilen, für jede Spalte. Sie entstehen
   im Hintergrund, sobald du herauszoomst, in höchstens 5 ms pro Bild.
 

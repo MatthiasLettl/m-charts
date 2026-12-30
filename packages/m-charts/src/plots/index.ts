@@ -82,15 +82,16 @@ export type {
   ParallelAxisDomains, ParallelAxisViewports, ParallelBrushIntervals, ParallelBuffers, ParallelClientViewBinding, ParallelColumns,
 } from '../m-parallel/core/index.js';
 
-export { createDefaultTableBindings, TABLE_CHECKBOX_GESTURES, TABLE_GESTURES, TABLE_HEADER_GESTURES } from '../m-table/engine/index.js';
+export { createDefaultTableBindings, TABLE_CELL_GESTURES, TABLE_CHECKBOX_GESTURES, TABLE_GESTURES, TABLE_HEADER_GESTURES } from '../m-table/engine/index.js';
 export type {
-  DefaultTableBindingsOptions, TableBinding, TableBrushEvent, TableColumnLayoutChangeEvent, TableColumnPlace, TableCopyEvent, TableGestureMap,
+  DefaultTableBindingsOptions, TableBinding, TableBrushEvent, TableCellRequest, TableColumnLayoutChangeEvent, TableColumnPlace, TableCopyEvent, TableGestureMap,
   TableGesturePreset, TableHeaderGestureMap, TableLayoutChangeEvent, TableLayoutSnapshot, TablePlotCommands, TableRowRequest,
-  TableRowsChangeEvent, TableSortChangeEvent, TableStateSnapshot, TableViewportChangeEvent, TableViewportRenderEvent,
+  TableRowsChangeEvent, TableSortChangeEvent, TableStateSnapshot, TableTextOptions, TableViewportChangeEvent, TableViewportRenderEvent,
 } from '../m-table/engine/index.js';
 export { createDefaultTableSpec, createTableClientDataSet, createTableClientDataView, createTableColumns } from '../m-table/core/index.js';
 export type {
-  TableAlign, TableCell, TableCellStyle, TableClientViewBinding, TableColumnKind, TableColumns, TableColumnSpec, TableColumnState, TableColumnValues,
+  TableAlign, TableCell, TableCellAddress, TableCellRange, TableCellSelectionEvent, TableCellStyle, TableClientViewBinding, TableColumnKind, TableColumns,
+  TableColumnSpec, TableColumnState, TableColumnValues,
   TableElementCell, TableFont, TableHoverEvent, TablePlotSpec, TableRowColor, TableRowRef, TableRowSet, TableSelectionEvent, TableSort, TableTheme, TableViewport,
 } from '../m-table/core/index.js';
 export type { TableStreamBatch, TableStreamClientView, TableStreamingController, TableStreamProgress, TableStreamSource } from '../m-table/adapters/index.js';

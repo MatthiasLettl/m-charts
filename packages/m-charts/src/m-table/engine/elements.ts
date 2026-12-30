@@ -24,6 +24,7 @@ export interface TableElementsState {
   readonly rowCount: number;
   readonly viewport: TableViewport;
   describeRow(row: number, position: number): TableRowRef;
+  isCellSelected(row: number, columnId: string): boolean;
   toRow(position: number): number;
 }
 
@@ -95,7 +96,7 @@ export function createTableElements(document: Document, idPrefix: string): Table
       const { cells } = columns.get(columnId) ?? {};
       return [...cells?.values() ?? []].find((cell) => cell.row >= 0 && cell.position === position)?.element.id ?? null;
     },
-    update({ describeRow, fonts, geometry, rowCount, toRow, viewport }) {
+    update({ describeRow, fonts, geometry, isCellSelected, rowCount, toRow, viewport }) {
       const { bodyHeight, bodyWidth, boxes, checkboxWidth, headerHeight, pinnedWidth } = geometry;
       const { left, rowHeight, top } = viewport;
       for (const [id, column] of columns) if (!boxes.some((box) => box.column.id === id && box.column.spec.render)) remove(id, column);
@@ -143,6 +144,8 @@ export function createTableElements(document: Document, idPrefix: string): Table
           cell.element.style.height = `${rowHeight}px`;
           cell.element.style.transform = `translateY(${(position - top) * rowHeight}px)`;
           cell.element.setAttribute('aria-colindex', String(index + (checkboxWidth > 0 ? 2 : 1)));
+          if (isCellSelected(row, column.id)) cell.element.setAttribute('aria-selected', 'true');
+          else cell.element.removeAttribute('aria-selected');
           if (cell.row === row && cell.position === position && !isChanged) continue;
           clear(cell);
           Object.assign(cell, { position, row });

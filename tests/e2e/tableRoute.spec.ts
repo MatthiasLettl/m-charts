@@ -44,6 +44,29 @@ async function dragBars(page: Page, key: string, from: number, to: number, butto
   await drag(page, [box.x + box.width * from, y], [box.x + box.width * to, y], button);
 }
 
+test('cell gestures work with either preset and copy independently of selected rides', async ({ page }) => {
+  await open(page, 'cells=on');
+  const cells = page.getByTestId('table-cell-gestures');
+  await expect(cells).toBeChecked();
+  await drag(page, await cell(page, 'driver', 5), await cell(page, 'driver', 7), 'right');
+  await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 2));
+  await expect(page.getByTestId('table-block-count')).toHaveText('1');
+  await expect.poll(() => selected(page)).toBe(3);
+  await page.getByRole('button', { exact: true, name: 'Copy selected cells' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^[^\n\t]+\n[^\n\t]+$/u);
+  await page.getByTestId('table-gestures').getByText('Like usual tables').click();
+  await page.keyboard.down('Control');
+  await drag(page, await cell(page, 'zone', 2), await cell(page, 'zone', 3));
+  await page.keyboard.up('Control');
+  await expect(page.getByTestId('table-block-count')).toHaveText('2');
+  await page.getByRole('button', { exact: true, name: 'Copy selected rows' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^Ride\t[^\n]+(\n[^\n]+){3}$/u);
+  await cells.uncheck();
+  await expect.poll(() => param(page, 'cells')).toBeNull();
+  await expect(page.locator('[role=gridcell][aria-selected=true]')).toHaveCount(0);
+  expect(await selected(page)).toBe(3);
+});
+
 test('a million rides zoom, select and copy, and the bars above filter and select them', async ({ page }) => {
   test.setTimeout(90_000);
   await open(page, '');

@@ -1,7 +1,7 @@
 import { selectRowMask } from '@matthiaslettl/m-charts/client-data-view';
 import {
   createDefaultScatterBindings, createDefaultTableBindings, createPlotLink, createScatterClientDataView, createScatterPlot, createTableClientDataView,
-  createTablePlot, createTableStreamingPlot, type TableColumns, type TableGestureMap, type TableGesturePreset, type TablePlotInstance,
+  createTablePlot, createTableStreamingPlot, TABLE_CELL_GESTURES, type TableColumns, type TableGestureMap, type TableGesturePreset, type TablePlotInstance,
   type TablePlotOptions, type TablePlotSpec, type TableStreamingPlotInstance,
 } from '@matthiaslettl/m-charts/plots';
 
@@ -36,6 +36,7 @@ function listen() {
   plot.on('rowschange', ({ rowCount }) => rowCounts.push(rowCount));
   plot.on('viewportchange', ({ phase, reason }) => log.push(`${reason} ${phase}`));
   plot.on('selectionchange', ({ selectedCount, tool }) => log.push(`select ${selectedCount} ${tool}`));
+  plot.on('cellselectionchange', ({ kind, ranges }) => log.push(`cells ${ranges.length} ${kind}`));
   plot.on('sortchange', ({ sort, source }) => log.push(`sort ${sort.map(({ columnId, direction }) => `${columnId} ${direction}`).join(', ')} ${source}`));
   plot.on('columnlayoutchange', ({ columnId, phase, reason }) => log.push(`${reason} ${columnId} ${phase}`));
   plot.on('viewportundorequest', ({ source }) => log.push(`undo ${source}`));
@@ -43,17 +44,52 @@ function listen() {
   plot.on('copy', ({ copied, rowCount, truncated }) => log.push(`copy ${rowCount} ${copied}${truncated ? ' truncated' : ''}`));
 }
 
-type OpenOptions = Partial<TablePlotOptions> & { count?: number; extras?: boolean; gestures?: TableGestureMap; pageScroll?: boolean; preset?: TableGesturePreset };
+type OpenOptions = Partial<TablePlotOptions> & { cells?: boolean; count?: number; extras?: boolean; gestures?: TableGestureMap; pageScroll?: boolean; preset?: TableGesturePreset };
 
-export async function open({ count = 200, extras = false, gestures, pageScroll, preset, ...options }: OpenOptions = {}) {
+export async function open({ cells, count = 200, extras = false, gestures, pageScroll, preset, ...options }: OpenOptions = {}) {
   const columns = createColumns(count);
   plot = await createTablePlot(host, {
     columns: extras ? { ...columns, color: Uint32Array.from({ length: count }, (_, row) => (row % 2 === 0 ? 0xff0000ff : 0)) } : columns, spec,
     ...(extras && { checkboxes: true, spec: createExtraSpec() }), ...options,
   });
-  plot.use(createDefaultTableBindings({ gestures, pageScroll, preset }));
+  plot.use(createDefaultTableBindings({ gestures: cells ? { ...TABLE_CELL_GESTURES, ...gestures } : gestures, pageScroll, preset }));
   listen();
   await settle();
+}
+
+export function readCells() {
+  const { focusedCell, selectedCellRanges } = plot.commands.getStateSnapshot();
+  return {
+    focus: focusedCell && [focusedCell.sourceIndex, focusedCell.columnId],
+    ranges: selectedCellRanges.map(({ columnIds, sourceIndices }) => [columnIds, [...sourceIndices]]),
+    text: plot.commands.getSelectionText(),
+  };
+}
+
+/** Repeated updates from an app must not steal the active selection or trigger another notification. */
+export async function checkCellUpdates() {
+  const columns = { sourceIndex: Uint32Array.of(72, 10, 50, 900), values: { x: ['a\tb', 'a"b', 'c\nd', 'd'], y: [3, 5, 1, 2] } };
+  const calls: number[] = [];
+  await open({
+    columns, onCellSelectionChange({ ranges }) {
+      calls.push(ranges.length);
+      plot.update({ selectedCellRanges: ranges });
+    },
+    selectedCellRanges: [{ columnIds: ['first'], sourceIndices: Uint32Array.of(72, 50) }],
+    spec: { columns: [{ id: 'first', key: 'x' }, { key: 'y', unit: 'm' }] },
+  });
+  const { commands } = plot;
+  const initial = readCells();
+  const before = commands.getStateSnapshot();
+  commands.selectRows({ sourceIndices: [900] });
+  commands.selectCells({ columnIds: ['y'], kind: 'append', rows: { count: 2, mask: Uint32Array.of(0b0110) } });
+  plot.update({ selectedSourceIndices: Uint32Array.of(10) });
+  const cells = commands.getSelectionText({ headers: true });
+  const rows = commands.getSelectionText({ target: 'rows' });
+  plot.update({ selectedCellRanges: before.selectedCellRanges });
+  const restored = readCells();
+  plot.update({ columns: { sourceIndex: Uint32Array.of(50, 72), values: { x: ['A', 'B'], y: [4, 6] } } });
+  return { calls, cells, initial, remapped: readCells(), restored, rows };
 }
 
 /** Selects rows whose source indices are their numbers and `offset`, also ones that come and go. Returns the selections without it. */
@@ -1088,7 +1124,7 @@ export const leftovers = () => ({ attributes: host.getAttributeNames().sort(), c
 
 // Links
 
-export async function openLinked(filters: boolean) {
+export async function openLinked(filters: boolean, cells = false) {
   const count = 200;
   const columns = createColumns(count);
   const second = document.createElement('div');
@@ -1104,10 +1140,15 @@ export async function openLinked(filters: boolean) {
     viewport: { x: { max: count, min: 0 }, yByPlot: { value: { max: 101, min: -1 } } },
   });
   scatter.use(createDefaultScatterBindings());
-  await open({ clientView: { view: createTableClientDataView({ columns }) }, columns });
+  await open({ cells, clientView: { view: createTableClientDataView({ columns }) }, columns });
   const link = createPlotLink({ rowCount: count });
   link.connect('scatter', scatter);
   link.connect('table', plot, { filters });
+  if (cells) {
+    plot.on('brushpreview', () => log.push('brushpreview'));
+    plot.on('brushcommit', () => log.push('brushcommit'));
+    plot.on('cellselectionchange', () => log.push(`linked ${link.getCount()}`));
+  }
   others = [{ dispose: () => link.dispose() }, scatter];
   return {
     count: () => link.getCount(),

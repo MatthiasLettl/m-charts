@@ -111,21 +111,25 @@ the defaults of a scatter plot, except for these:
 
 | Gesture | Actions in the rows |
 | --- | --- |
-| Drag | `zoom`, `isolate`, `select`, `scroll`, `brush` |
-| Press | `select`, `inspect`, `undo`, `clear` |
+| Drag | `zoom`, `isolate`, `select`, `select-cells`, `scroll`, `brush` |
+| Press | `select`, `select-cells`, `focus`, `inspect`, `undo`, `clear` |
 | `wheel` | `scroll`, `zoom` |
 | `touch-pinch` | `zoom` |
 | `move` | `inspect` |
-| Key | `move`, `toggle`, `select-all`, `copy`, `undo`, `clear`, and `sort`, `resize`, `reorder` with the focus in the header |
+| Key | `move`, `select`, `toggle`, `select-all`, `copy`, `undo`, `clear`, and `sort`, `resize`, `reorder` with the focus in the header |
 
 - `zoom` with a drag fills the height with these rows, and the others stay above and below.
   With a wheel or a pinch it changes the height of the rows.
 - `isolate` shows only these rows until the zoom is undone.
-- `select` with a press takes `kind: 'replace' | 'append' | 'toggle'` and `range: true`,
-  which selects from the last clicked row up to this one.
+- `select` takes the pressed row or, for a key, the focused row. `kind` can be
+  `'replace'` (default), `'append'` or `'toggle'` for a single row. With `range: true`,
+  both gestures select from the same row anchor through the target row. A range
+  replaces the selection unless you set `kind: 'append'`. A key requires focus in the body.
+- `focus` moves the focus and keeps the selections. `select-cells` marks a cell or
+  a block. It takes `kind: 'replace' | 'append'`. A press with `range: true` extends the active block.
 - `scroll` with a wheel takes `axis: 'x' | 'y'`.
 - `move` takes `to`, such as `'down'` or `'last-row'`, and `extend: true` to select on the
-  way.
+  way. With `target: 'cells'` it extends the last block. The default is `'rows'`.
 - `headerGestures` changes the header, where a press can `sort` and a drag can `reorder` or
   `scroll`. `checkboxGestures` changes the boxes before the rows.
 - In the event `gesture`, `plotId` is the id of the column. `getCellAtPoint(point)` returns
@@ -133,6 +137,7 @@ the defaults of a scatter plot, except for these:
 
 The [table guide](/guides/tables/#gestures) lists the defaults of both presets.
 `TABLE_GESTURES`, `TABLE_HEADER_GESTURES` and `TABLE_CHECKBOX_GESTURES` hold them.
+Pass `gestures: TABLE_CELL_GESTURES` to add [cell selection](/guides/tables/#select-and-copy) to either preset.
 
 ## The event
 

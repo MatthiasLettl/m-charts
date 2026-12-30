@@ -1,7 +1,7 @@
 ---
 title: Gesten
 description: Alle Namen, Aktionen, Einstellungen und Standards der Gesten.
-source: 60f38f90e089
+source: b438318b976b
 ---
 
 Wie du sie nutzt, beschreibt [Gesten](/guides/gestures/). Was diese Seite über Streudiagramme sagt, gilt auch
@@ -108,26 +108,32 @@ eines Streudiagramms, außer hier:
 
 | Geste | Aktionen in den Zeilen |
 | --- | --- |
-| Ziehen | `zoom`, `isolate`, `select`, `scroll`, `brush` |
-| Drücken | `select`, `inspect`, `undo`, `clear` |
+| Ziehen | `zoom`, `isolate`, `select`, `select-cells`, `scroll`, `brush` |
+| Drücken | `select`, `select-cells`, `focus`, `inspect`, `undo`, `clear` |
 | `wheel` | `scroll`, `zoom` |
 | `touch-pinch` | `zoom` |
 | `move` | `inspect` |
-| Taste | `move`, `toggle`, `select-all`, `copy`, `undo`, `clear`, und mit dem Fokus im Kopf `sort`, `resize`, `reorder` |
+| Taste | `move`, `select`, `toggle`, `select-all`, `copy`, `undo`, `clear`, und mit dem Fokus im Kopf `sort`, `resize`, `reorder` |
 
 - `zoom` füllt beim Ziehen die Höhe mit diesen Zeilen, und die anderen bleiben darüber und darunter. Mit
   Mausrad oder zwei Fingern ändert es die Höhe der Zeilen.
 - `isolate` zeigt nur diese Zeilen, bis der Zoom zurückgenommen wird.
-- `select` mit einem Druck nimmt `kind: 'replace' | 'append' | 'toggle'` und `range: true`. Das wählt von der
-  zuletzt angeklickten Zeile bis zu dieser aus.
+- `select` wählt die angeklickte Zeile, bei einer Taste die fokussierte Zeile. Für eine
+  einzelne Zeile nimmt `kind` die Werte `'replace'` (Standard), `'append'` oder `'toggle'`.
+  Mit `range: true` wählen beide Gesten vom selben Zeilenanker bis einschließlich der Zielzeile
+  aus. Der Bereich ersetzt die Auswahl, außer bei `kind: 'append'`. Eine Taste braucht den Fokus im Tabellenkörper.
+- `focus` verschiebt den Fokus und erhält die Auswahl. `select-cells` markiert eine Zelle oder
+  einen Block. Es nimmt `kind: 'replace' | 'append'`. Ein Druck mit `range: true` erweitert den aktiven Block.
 - `scroll` mit dem Mausrad nimmt `axis: 'x' | 'y'`.
 - `move` nimmt `to`, etwa `'down'` oder `'last-row'`, und `extend: true`, um dabei auszuwählen.
+  Mit `target: 'cells'` erweiterst du den letzten Block. Der Standard ist `'rows'`.
 - `headerGestures` ändert den Kopf, wo ein Druck `sort` und Ziehen `reorder` oder `scroll` auslösen kann.
   `checkboxGestures` ändert die Kästchen vor den Zeilen.
 - Im Ereignis `gesture` ist `plotId` die ID der Spalte. `getCellAtPoint(point)` liefert die Zelle.
 
 Der [Abschnitt über Gesten in Tabellen](/guides/tables/#gesten) listet die Standards beider Voreinstellungen auf.
 `TABLE_GESTURES`, `TABLE_HEADER_GESTURES` und `TABLE_CHECKBOX_GESTURES` enthalten sie.
+Mit `gestures: TABLE_CELL_GESTURES` ergänzt du beide Voreinstellungen um die [Zellauswahl](/guides/tables/#auswählen-und-kopieren).
 
 ## Das Ereignis
 
