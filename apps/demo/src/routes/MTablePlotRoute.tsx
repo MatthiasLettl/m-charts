@@ -71,12 +71,18 @@ const CELL_ITEM = {
   label: 'Copy selected cells',
   detail: 'Drag across a few fares and distances. Hold Ctrl or ⌘ and drag again to add a block. Press Ctrl+C or ⌘C to copy.',
 } as const;
-const TRY_ITEMS = [
-  OVERVIEW_ITEM,
-  { detail: 'Drag over some rows with the left button. They fill the height, and the others stay above and below. A middle click goes back.', label: 'Look closer' },
-  { detail: 'Drag over the bars above the table with the left button to keep only these rides, or with the right button to select them.', label: 'Filter with the bars' },
-  TOUCH_ITEM,
-] as const;
+const ZOOM_ITEM = {
+  label: 'Look closer',
+  detail: 'Drag over some rows with the left button. They fill the height, and the others stay above and below. A middle click goes back.',
+} as const;
+const SHIFT_ZOOM_ITEM = {
+  label: 'Look closer',
+  detail: 'Hold Shift and drag over rows with the left button to zoom in. A middle click goes back.',
+} as const;
+const FILTER_ITEM = {
+  label: 'Filter with the bars',
+  detail: 'Drag over the bars above the table with the left button to keep only these rides, or with the right button to select them.',
+} as const;
 const LIVE_ITEMS = [
   { detail: 'New rides arrive at the end. Scroll away and the table stays where you are until you resume.', label: 'Follow the newest rows' },
   OVERVIEW_ITEM,
@@ -398,8 +404,9 @@ export function MTablePlotRoute() {
   const homeColumns = createRideSpec(t, () => undefined, () => '', rides).columns;
   const rowCount = isLive ? loaded : rides?.pickup.length ?? 0;
   const isOverview = rowHeight < TEXT_ROW_HEIGHT;
-  const groups = SHORTCUT_GROUPS[gestures];
-  const tryItems = isLive ? LIVE_ITEMS : TRY_ITEMS;
+  const groups = (cellGestures ? CELL_SHORTCUTS : SHORTCUT_GROUPS)[gestures];
+  const zoomItem = gestures === 'tables' ? SHIFT_ZOOM_ITEM : cellGestures ? null : ZOOM_ITEM;
+  const tryItems = isLive ? LIVE_ITEMS : [OVERVIEW_ITEM, ...(zoomItem ? [zoomItem] : []), FILTER_ITEM, TOUCH_ITEM];
   const shownHistograms = (isNarrow ? HISTOGRAMS.slice(2) : HISTOGRAMS).filter(({ key }) => !isLarge || key !== 'duration');
 
   return (
@@ -573,8 +580,8 @@ export function MTablePlotRoute() {
             </section>
             <StreamingViewportControls controller={streaming} />
             <InteractionCheatSheet
-              groups={translateAll(cellGestures ? [groups[0], ...CELL_SHORTCUTS] : groups, t)}
-              tryItems={translateAll(cellGestures ? [CELL_ITEM, ...tryItems.filter((item) => item !== TRY_ITEMS[1])] : tryItems, t)}
+              groups={translateAll(groups, t)}
+              tryItems={translateAll(cellGestures ? [CELL_ITEM, ...tryItems] : tryItems, t)}
             />
             <section className="control-section">
               <h2>{t('Current selection')}</h2>

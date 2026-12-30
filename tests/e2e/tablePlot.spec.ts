@@ -221,6 +221,9 @@ test('Shift adjusts the active block, Escape cancels a preview and then clears c
   await page.keyboard.down('Control');
   await drag(page, [X.zone, rowY(4)], [X.zone, rowY(5)]);
   await page.keyboard.up('Control');
+  // Restoring an equivalent snapshot must keep the original corner of the active block.
+  const { selectedCellRanges } = await call(page, 'run', 'getStateSnapshot');
+  await call(page, 'update', { selectedCellRanges });
   await page.keyboard.press('Shift+ArrowLeft');
   await page.keyboard.press('Shift+ArrowUp');
   const first = [['name', 'value'], [1, 2]];

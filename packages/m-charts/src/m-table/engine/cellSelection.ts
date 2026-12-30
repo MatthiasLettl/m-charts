@@ -1,4 +1,4 @@
-import { defineRows, getRows, getRowsCount, RowList, type Rows } from '../../client-data-view/core/rowList.js';
+import { defineRows, getRows, getRowsCount, hasSameRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
 import { rowMaskLength, uniteInto, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createSourceSelection, type SourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import { ensureSortedUniqueSelectionSourceIndices, rowsToSourceIndices } from '../../xy-plot/core/selection.js';
@@ -7,6 +7,13 @@ import type { TableCellRange } from '../core/types.js';
 import type { TableCellRequest } from './tableCommands.js';
 
 const SMALL_BLOCK = 8192;
+
+/** A controlled table can get a copy of the active block back on every key press. */
+export function sameCellRange(left?: TableCellRange, right?: TableCellRange): boolean {
+  return left === right || (left !== undefined && right !== undefined && left.columnIds.length === right.columnIds.length
+    && left.columnIds.every((id, index) => id === right.columnIds[index])
+    && hasSameRows(getRows(left, 'sourceIndices'), getRows(right, 'sourceIndices')));
+}
 
 /** Resolve positions once, in the order the user sees. Store source rows so a sort cannot select different values. */
 export function selectCellRange(

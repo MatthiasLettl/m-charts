@@ -13,8 +13,18 @@ const HEADER_GROUP = {
   label: 'Header',
 } as const;
 
-/** Cell gestures replace the same few shortcuts in either preset. */
-export const CELL_SHORTCUTS = [
+const viewportGroup = (...zoomKeys: string[]) => ({
+  items: [
+    { action: 'Scroll', keys: ['Wheel'] },
+    { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
+    ...(zoomKeys.length ? [{ action: 'Zoom into rows', keys: zoomKeys }] : []),
+    { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
+    { action: 'Undo a zoom', keys: ['Middle click'] },
+  ],
+  label: 'Viewport',
+});
+
+const CELL_GROUPS = [
   {
     items: [
       { action: 'Focus a cell', keys: ['Click'] },
@@ -40,16 +50,7 @@ export const CELL_SHORTCUTS = [
 /** What the mouse and the keys do, for each preset of gestures. */
 export const SHORTCUT_GROUPS = {
   charts: [
-    {
-      items: [
-        { action: 'Scroll', keys: ['Wheel'] },
-        { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
-        { action: 'Zoom into rows', keys: ['Left drag'] },
-        { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
-        { action: 'Undo a zoom', keys: ['Middle click'] },
-      ],
-      label: 'Viewport',
-    },
+    viewportGroup('Left drag'),
     {
       items: [
         { action: 'Select rows', keys: ['Right drag'] },
@@ -65,16 +66,7 @@ export const SHORTCUT_GROUPS = {
     { items: [{ action: 'Mark the row', keys: ['Shift', 'Move'] }, { action: 'Menu for a cell', keys: ['Right click'] }, ...KEY_ITEMS], label: 'Explore' },
   ],
   tables: [
-    {
-      items: [
-        { action: 'Scroll', keys: ['Wheel'] },
-        { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
-        { action: 'Zoom into rows', keys: ['Shift', 'Left drag'] },
-        { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
-        { action: 'Undo a zoom', keys: ['Middle click'] },
-      ],
-      label: 'Viewport',
-    },
+    viewportGroup('Shift', 'Left drag'),
     {
       items: [
         { action: 'Select rows', keys: ['Left drag'] },
@@ -89,4 +81,10 @@ export const SHORTCUT_GROUPS = {
     HEADER_GROUP,
     { items: [{ action: 'Mark the row', keys: ['Move'] }, { action: 'Menu for a cell', keys: ['Right click'] }, ...KEY_ITEMS], label: 'Explore' },
   ],
+} as const;
+
+/** Selecting cells replaces the plain left drag. The tables preset still zooms with Shift. */
+export const CELL_SHORTCUTS = {
+  charts: [viewportGroup(), ...CELL_GROUPS],
+  tables: [SHORTCUT_GROUPS.tables[0], ...CELL_GROUPS],
 } as const;

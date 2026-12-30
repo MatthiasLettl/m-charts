@@ -40,7 +40,7 @@ import type {
   TableSelectionKind, TableSort, TableViewport,
 } from '../core/types.js';
 import { ROWS_PER_STEP, runInSlices, runNow, type RowWork } from '../core/work.js';
-import { clipCellRanges, indexCells, selectCellRange } from './cellSelection.js';
+import { clipCellRanges, indexCells, sameCellRange, selectCellRange } from './cellSelection.js';
 import { createTableElements } from './elements.js';
 import { createTableHeader, type TableHeader } from './header.js';
 import { createTableMirror } from './mirror.js';
@@ -1486,7 +1486,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       !before.resolved.some((column) => column.source === source && hasSameValueRows(column.valueRows, valueRows, rowCount)));
     if (hasNewValues || hasNewFont || nextSpec !== before.spec || optionsState.locale !== before.locale) fitAutoWidths();
     if (changes.selectedCellRanges !== undefined && changes.selectedCellRanges !== cells.ranges) {
-      if (changes.selectedCellRanges.at(-1) !== cells.ranges.at(-1)) cellAnchor = null;
+      if (cellAnchor && !sameCellRange(changes.selectedCellRanges.at(-1), cells.ranges.at(-1))) cellAnchor = null;
       cells = indexCells(changes.selectedCellRanges, toSourceIndex);
     } else if (cells.ranges.length && rowCount < before.rowCount && columns.sourceIndex === undefined) {
       cells = indexCells(clipCellRanges(cells.ranges, rowCount), toSourceIndex);
