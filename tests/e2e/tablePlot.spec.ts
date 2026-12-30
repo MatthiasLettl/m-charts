@@ -143,6 +143,10 @@ test('a key can select from the same row anchor as a checkbox, Space or a right 
   await page.keyboard.press('Shift+ArrowRight');
   expect((await call(page, 'readCells')).ranges).toEqual([[['name', 'value'], [9, 10]]]);
   expect(await rows()).toEqual([7, 8, 9, 10]);
+  // Moving across the header with Shift cannot start a cell range or discard the row anchor.
+  await focus(0);
+  for (const key of ['ArrowUp', 'Shift+ArrowRight', 'ArrowDown', 'ArrowDown', 'Shift+Space']) await page.keyboard.press(key);
+  expect(await rows()).toEqual([1, 2, 3, 4, 5, 6, 7]);
   await call(page, 'close');
 });
 
@@ -176,6 +180,17 @@ test('default Shift-click still starts at the row reached by the arrow keys', as
   // Without a custom binding, Shift+Space still resolves to the regular Space action.
   await page.keyboard.press('Shift+Space');
   expect((await read(page)).selected).toEqual([2, 3, 4]);
+  await page.mouse.click(X.name, rowY(2));
+  // The header has no row from which to extend the selection.
+  for (const key of ['Home', 'ArrowUp', 'Shift+ArrowDown']) await page.keyboard.press(key);
+  expect((await read(page)).selected).toEqual([2]);
+  await page.mouse.click(X.name, rowY(2));
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press('ArrowDown');
+  await call(page, 'run', 'zoomToRows', { sourceIndices: [2, 3, 7, 9] });
+  await page.keyboard.down('Shift');
+  await page.mouse.click(X.name, rowY(3));
+  await page.keyboard.up('Shift');
+  expect((await read(page)).selected).toEqual([9]);
   await call(page, 'close');
 });
 
@@ -256,6 +271,47 @@ test('Shift adjusts the active block, Escape cancels a preview and then clears c
   expect((await call(page, 'readCells')).ranges).toEqual([]);
   await page.keyboard.press('Escape');
   expect((await read(page)).selected).toEqual([]);
+  await call(page, 'close');
+});
+
+test('a range from a new focus replaces or appends, and Shift navigation always extends cells', async ({ page }) => {
+  await call(page, 'open', { cells: true, checkboxes: true });
+  await page.mouse.click(20, rowY(2));
+  await drag(page, [X.name, rowY(1)], [X.name, rowY(2)]);
+  await page.keyboard.down('Control');
+  await page.mouse.click(X.value, rowY(4));
+  await page.keyboard.up('Control');
+  await page.mouse.click(X.name, rowY(5));
+  await page.keyboard.down('Control');
+  await page.keyboard.down('Shift');
+  await page.mouse.click(X.value, rowY(6));
+  await page.keyboard.up('Shift');
+  await page.keyboard.up('Control');
+  const ranges = async () => (await call(page, 'readCells')).ranges;
+  const before = [[['name'], [1, 2]], [['value'], [4]]];
+  expect(await ranges()).toEqual([...before, [['name', 'value'], [5, 6]]]);
+  await page.keyboard.press('Shift+PageDown');
+  expect((await call(page, 'readCells')).focus![0]).toBeGreaterThan(6);
+  await page.keyboard.press('Shift+PageUp');
+  expect(await ranges()).toEqual([...before, [['name', 'value'], [5, 6]]]);
+  await page.keyboard.press('Shift+End');
+  expect((await ranges()).at(-1)?.[1]).toHaveLength(195);
+  await page.keyboard.press('Shift+Home');
+  expect(await ranges()).toEqual([...before, [['name', 'value'], [0, 1, 2, 3, 4, 5]]]);
+  expect((await read(page)).selected).toEqual([2]);
+  await page.mouse.click(X.name, rowY(0));
+  await page.keyboard.press('Shift+ArrowDown');
+  expect(await ranges()).toEqual([[['name'], [0, 1]]]);
+  await call(page, 'close');
+});
+
+test('clearing rows returns copy to cells even when a linked selection arrives later', async ({ page }) => {
+  await call(page, 'open');
+  await call(page, 'run', 'selectCells', { columnIds: ['id'], from: 1, to: 2 });
+  await call(page, 'run', 'selectRows', { from: 3, to: 5 });
+  await call(page, 'run', 'clearSelection');
+  await call(page, 'update', { selectedSourceIndices: Uint32Array.of(9) });
+  expect((await call(page, 'readCells')).text).toBe('1\n2');
   await call(page, 'close');
 });
 
@@ -367,6 +423,38 @@ test('copy omits render-only columns and cells outside the row limit', async ({ 
   await call(page, 'run', 'setFocusedCell', { columnId: 'info', sourceIndex: 2 });
   expect(await call(page, 'run', 'copySelection')).toBe(false);
   await expect(page.locator('.table-plot-element[aria-selected=true]')).toHaveCount(0);
+  await call(page, 'run', 'selectRows', { from: 1, to: 3 });
+  for (const id of Object.keys(X)) await call(page, 'run', 'setColumnHidden', id, true);
+  await page.evaluate(() => navigator.clipboard.writeText('keep'));
+  expect(await call(page, 'run', 'getSelectionText', { headers: true, target: 'rows' })).toBe('');
+  expect(await call(page, 'run', 'copySelection')).toBe(false);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('keep');
+  await call(page, 'close');
+});
+
+test('focus-only copy keeps plain text, range copy quotes spreadsheet fields', async ({ page }) => {
+  const text = 'left\tright\nnext';
+  await call(page, 'open', { columns: { values: { name: [text] } }, spec: { columns: [{ key: 'name' }] } });
+  await call(page, 'run', 'setFocusedCell', { columnId: 'name', sourceIndex: 0 });
+  await call(page, 'run', 'copySelection');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+  await call(page, 'run', 'selectCells', { columnIds: ['name'], from: 0, to: 0 });
+  expect(await call(page, 'run', 'getSelectionText')).toBe(`"${text}"`);
+  await call(page, 'close');
+});
+
+test('a single selected cell remains visible when many rows share a pixel', async ({ page }) => {
+  await call(page, 'open', { count: 100_000, theme: { selectionColor: '#008800' } });
+  await call(page, 'run', 'selectCells', { columnIds: ['id'], sourceIndices: [0] });
+  await call(page, 'run', 'setViewport', { rowHeight: 0.5 });
+  const firstPixel = () => call(page, 'pixel', 0, HEADER);
+  await expect.poll(firstPixel).toEqual([0, 136, 0, 255]);
+  await call(page, 'run', 'showOverview');
+  await expect.poll(firstPixel).toEqual([0, 136, 0, 255]);
+  await call(page, 'run', 'setSort', [{ columnId: 'id', direction: 'descending' }]);
+  await expect.poll(firstPixel).not.toEqual([0, 136, 0, 255]);
+  const bottom = HEADER + (await call(page, 'run', 'getLayout')).bodyHeightCssPx - 1;
+  await expect.poll(() => call(page, 'pixel', 0, bottom)).toEqual([0, 136, 0, 255]);
   await call(page, 'close');
 });
 
@@ -384,6 +472,10 @@ test('a held finger marks cells across the pinned edge and a tap only moves focu
   await expect.poll(() => call(page, 'pixel', 0, rowY(3))).toEqual([0, 136, 0, 255]);
   expect((await call(page, 'pixel', 255, rowY(3)))[3]).toBeGreaterThan(0);
   expect((await call(page, 'pixel', 255, rowY(1)))[3]).toBe(0);
+  await call(page, 'run', 'setViewport', { top: 3 });
+  // The range continues above the visible rows, so there is no solid border here.
+  await expect.poll(async () => (await call(page, 'pixel', 30, HEADER))[3]).toBeLessThan(255);
+  expect((await call(page, 'pixel', 30, HEADER))[3]).toBeGreaterThan(0);
   await call(page, 'close');
 });
 
@@ -397,6 +489,13 @@ test('select-cells scrolls sideways and stops on pointer cancellation', async ({
   await page.mouse.up();
   const before = await call(page, 'readCells');
   expect(before.ranges).toEqual([[['id', 'name', 'value', 'zone'], [4, 5, 6]]]);
+  // Scrolling left starts at the edge of the unpinned columns.
+  await page.mouse.move(400, rowY(3));
+  await page.mouse.down();
+  await page.mouse.move(82, rowY(4), { steps: 4 });
+  await expect.poll(async () => (await call(page, 'run', 'getLayout')).viewport.left).toBeLessThan(200);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
   await page.mouse.move(X.name, rowY(1));
   await page.mouse.down();
   await page.mouse.move(X.zone, rowY(3));

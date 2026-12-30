@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 
 import { getRows, RowList } from '../../packages/m-charts/src/client-data-view/core/rowList.ts';
-import { createListedOrder, createPlainOrder } from '../../packages/m-charts/src/m-table/core/rows.ts';
+import { BLOCK_ROWS } from '../../packages/m-charts/src/m-table/core/levels.ts';
+import { createListedOrder, createPlainOrder, hasRow } from '../../packages/m-charts/src/m-table/core/rows.ts';
+import { runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
 import { clipCellRanges, indexCells, selectCellRange } from '../../packages/m-charts/src/m-table/engine/cellSelection.ts';
 
 const sourceOf = (row: number) => row;
@@ -23,6 +25,9 @@ const visible = new Set(columnIds);
   assert.deepEqual(marks.rowsToCopy(new Set(['z']), order, count, true, 2), []);
   assert.equal(marks.has(last, 'x'), true);
   assert.equal(marks.has(last - 5, 'x'), false);
+  const grouped = runNow(marks.overview(order, true));
+  assert.equal(hasRow(grouped.get('x')![0]!, Math.floor(last / BLOCK_ROWS)), true);
+  assert.equal(grouped.get('x')![0], grouped.get('y')![0]);
   assert.deepEqual(clipCellRanges([block], last - 4), []);
 }
 
@@ -37,6 +42,7 @@ const visible = new Set(columnIds);
   assert.equal(marks.has(5, 'x'), false);
   assert.equal(marks.has(count - 1, 'y'), true);
   assert.equal(marks.has(8, 'z'), false);
+  assert.equal(hasRow(runNow(marks.overview(order, true)).get('y')![0]!, 0), true);
   assert.deepEqual(marks.rowsToCopy(visible, order, count, true, 2), [6, 7]);
   assert.deepEqual(clipCellRanges([block], 9)[0]!.sourceIndices, Uint32Array.of(6, 7, 8));
 }
@@ -52,6 +58,7 @@ const visible = new Set(columnIds);
   assert.deepEqual(a, c);
   const marks = indexCells([a], (row) => source[row]!);
   assert.deepEqual(marks.rowsToCopy(visible, sorted, 4, false, 5), Uint32Array.of(0b0101));
+  assert.equal(hasRow(runNow(marks.overview(sorted, false)).get('x')![0]!, 0), true);
   assert.equal(selectCellRange({ columnIds, from: 3, to: 4 }, sorted, 4, source), null);
   assert.equal(selectCellRange({ columnIds: [], from: 0, to: 1 }, sorted, 4, source), null);
   assert.throws(() => selectCellRange({ columnIds, sourceIndices: [-1] }, sorted, 4, source), /Uint32/u);

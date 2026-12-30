@@ -126,7 +126,8 @@ the defaults of a scatter plot, except for these:
   both gestures select from the same row anchor through the target row. A range
   replaces the selection unless you set `kind: 'append'`. A key requires focus in the body.
 - `focus` moves the focus and keeps the selections. `select-cells` marks a cell or
-  a block. It takes `kind: 'replace' | 'append'`. A press with `range: true` extends the active block.
+  a block. It takes `kind: 'replace' | 'append'`. A press with `range: true` adjusts the active block.
+  After moving only the focus it starts a new range there and applies `kind`.
 - `scroll` with a wheel takes `axis: 'x' | 'y'`.
 - `move` takes `to`, such as `'down'` or `'last-row'`, and `extend: true` to select on the
   way. With `target: 'cells'` it extends the last block. The default is `'rows'`.

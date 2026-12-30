@@ -152,6 +152,7 @@ export const TABLE_GESTURES: Readonly<Record<TableGesturePreset, Readonly<Record
 
 const appendCells = { action: 'select-cells', kind: 'append' } as const;
 const extendCells = { action: 'select-cells', range: true } as const;
+const appendRange = { ...appendCells, range: true } as const;
 const extendTo = (to: TableMoveTarget) => ({ ...move(to, true), target: 'cells' } as const);
 
 /** Optional gestures for selecting cells on top of either preset. Right drags and checkboxes still select rows. */
@@ -159,16 +160,20 @@ export const TABLE_CELL_GESTURES = {
   click: 'focus',
   'ctrl+click': appendCells,
   'ctrl+drag': appendCells,
-  'ctrl+shift+click': extendCells,
+  'ctrl+shift+click': appendRange,
   drag: 'select-cells',
   'meta+click': appendCells,
   'meta+drag': appendCells,
-  'meta+shift+click': extendCells,
+  'meta+shift+click': appendRange,
   'shift+click': extendCells,
   'shift+key:arrowdown': extendTo('down'),
   'shift+key:arrowleft': extendTo('left'),
   'shift+key:arrowright': extendTo('right'),
   'shift+key:arrowup': extendTo('up'),
+  'shift+key:end': extendTo('last-row'),
+  'shift+key:home': extendTo('first-row'),
+  'shift+key:pagedown': extendTo('page-down'),
+  'shift+key:pageup': extendTo('page-up'),
   'touch-hold-drag': 'select-cells',
   'touch-tap': 'focus',
 } as const satisfies TableGestureMap;
@@ -365,12 +370,13 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     const step = () => {
       edgeFrame = 0;
       if (drag?.kind !== 'rows' || edgeEvent === null) return;
-      const { bodyHeightCssPx, bodyWidthCssPx, headerHeightCssPx } = commands.getLayout();
+      const { bodyHeightCssPx, bodyWidthCssPx, headerHeightCssPx, pinnedWidthCssPx } = commands.getLayout();
       const { x, y } = edgeEvent.host;
       // The start of a drag near the edge is no wish to scroll.
       const distance = (at: number, start: number, low: number, high: number) =>
         at > start ? Math.max(0, at - high + EDGE_CSS_PX) : at < start ? Math.min(0, at - low - EDGE_CSS_PX) : 0;
-      const dx = drag.action === 'select-cells' ? distance(x, drag.x, 0, bodyWidthCssPx) : 0;
+      const left = drag.x >= pinnedWidthCssPx ? pinnedWidthCssPx : 0;
+      const dx = drag.action === 'select-cells' ? distance(x, drag.x, left, bodyWidthCssPx) : 0;
       const dy = distance(y, drag.y, headerHeightCssPx, headerHeightCssPx + bodyHeightCssPx);
       if ((!dx && !dy) || !commands.scrollBy({ phase: 'preview', xCssPx: dx * 0.6, yCssPx: dy * 0.6 })) return;
       movedBy ??= 'scroll';
@@ -623,7 +629,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
         const { headerHeightCssPx, rowCount } = commands.getLayout();
         if (!isRows(zone) || event.host.y < headerHeightCssPx || position >= rowCount) break;
         const before = table.getFocus();
-        if (movedFocus && before && !before.cellOnly) anchorSourceIndex = commands.getSourceIndex(before.position);
+        if (movedFocus && !before?.cellOnly) anchorSourceIndex = before ? commands.getSourceIndex(before.position) : null;
         table.setFocus({ columnId: getPlotId(event) ?? before?.columnId ?? null, position }, false);
         selectRow(position, action);
         break;
@@ -865,7 +871,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
       table.revealCell(position, columnId);
       return;
     }
-    if (extend && (movedFocus || anchorSourceIndex === null)) anchorSourceIndex = commands.getSourceIndex(start.position);
+    if (extend && !cells && (movedFocus || anchorSourceIndex === null)) anchorSourceIndex = commands.getSourceIndex(start.position);
     movedFocus = !extend;
     table.setFocus({ cellOnly: !extend && start.cellOnly, columnId, position }, true);
     table.revealCell(position, columnId);

@@ -26,7 +26,7 @@ import {
   BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories, searchSelectionMarks, type TableColumnLevels,
 } from '../core/levels.js';
 import { findDomain, NO_DOMAIN, readDomain, type Domain } from '../core/domain.js';
-import { CELL_PADDING, getCategoryCode, getColumnFont, TableRenderer, type TableColumnLook, type TableFrame } from '../core/renderer.js';
+import { CELL_PADDING, getCategoryCode, getColumnFont, getRowsPerLine, TableRenderer, type TableColumnLook, type TableFrame } from '../core/renderer.js';
 import {
   appendRows, clipOrder, createOwnOrder, createPlainOrder, filterOrder, growRowMask, hasRow, intersectMasks, keepsPlaces, resizeRowMask, type TableRowOrder,
 } from '../core/rows.js';
@@ -308,6 +308,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   const toSourceIndex = (row: number) => columns.sourceIndex?.[row] ?? row;
   const getRow = (position: number) => order.getRow(position);
   let cells = indexCells(options.selectedCellRanges ?? [], toSourceIndex);
+  let cellGroups: { cells: typeof cells; order: TableRowOrder; marks: TableFrame['cellGroups'] } | null = null;
   let lastSelection: 'cells' | 'rows' = 'cells';
 
   /** Whether the numbers of the rows are the only ones that they have. */
@@ -922,6 +923,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     scrollbars?.x.update({ content: geometry.contentWidth, position: viewport.left, visible: geometry.bodyWidth - geometry.pinnedWidth });
     renderer.draw({
       brush, flash: flash && { row: flash.row, strength: 1 - elapsed / FLASH_MS },
+      cellGroups: getCellGroups(),
       isCellSelected: cells.ranges.length && !brush?.replaceCells ? cells.has : null,
       focus: isFocusVisible && focus !== null && focus.position >= 0 ? focus : null, fonts, geometry, getLevels, getLook, getPosition, hoverRow, looks: rowLooks, order,
       rowColor: optionsState.rowColor ?? 'mark', selected: selectedMask, selectedCounts: selectedCounts?.order === order && selectedCounts.mask === selectedMask ? selectedCounts.counts : null,
@@ -935,6 +937,21 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (flash !== null) requestRender();
     clearTimeout(mirrorTimer);
     mirrorTimer = setTimeout(updateMirror, MIRROR_DELAY_MS);
+  }
+
+  /** Group once per row order, as with the counts for a row selection. */
+  function getCellGroups(): TableFrame['cellGroups'] {
+    if (cellGroups && (cellGroups.cells !== cells || cellGroups.order !== order)) cellGroups = null;
+    if (!cells.ranges.length || searched || getRowsPerLine(viewport, getRatio()) < BLOCK_ROWS) return null;
+    if (cellGroups) return cellGroups.marks;
+    const state = { cells, order, marks: null as TableFrame['cellGroups'] };
+    cellGroups = state;
+    const work = cells.overview(order, isOwnSource());
+    if (order.count <= MAX_SYNC_SORT_ROWS) state.marks = runNow(work);
+    else schedule('cell-groups', async () => {
+      state.marks = await runInSlices(work, () => !disposed && cellGroups === state, true);
+    });
+    return state.marks;
   }
 
   function updateMirror(): void {
@@ -1001,7 +1018,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     cells = indexCells(ranges, toSourceIndex);
     if (gesture) setFocus({ ...gesture.end, cellOnly: true }, true);
     cellAnchor = gesture?.anchor ?? null;
-    if (ranges.length > 0) lastSelection = 'cells';
+    lastSelection = ranges.length ? 'cells' : 'rows';
     requestRender();
     const event = { kind, ranges };
     optionsState.onCellSelectionChange?.(event);
@@ -1051,7 +1068,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     }, () => next.mask);
     selectionInputs.set(event, { continues: ownSelections.has(instance), rows, get sourceIndices() { return own.sourceIndices; } });
     ownSelections.add(instance);
-    lastSelection = 'rows';
+    lastSelection = next.count ? 'rows' : 'cells';
     emitSelection(event);
     return event;
   }
@@ -1127,6 +1144,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function readSelection({ headers = false, maxRows = MAX_COPIED_ROWS, target = 'auto' }: TableTextOptions = {}) {
     const useCells = target === 'cells' || (target === 'auto' && cells.ranges.length > 0 && (selection.count === 0 || lastSelection === 'cells'));
     let boxes = geometry.boxes.map(({ column }) => column).filter(({ spec: { key } }) => key !== undefined);
+    if (!boxes.length) return { count: 0, isTruncated: false, text: '' };
     const limit = Math.max(0, Math.floor(maxRows)) || 0;
     const selected = useCells ? cells.rowsToCopy(new Set(boxes.map(({ id }) => id)), order, rowCount, isOwnSource(), limit + 1) : selectedMask;
     const found = Array.isArray(selected) ? selected : findSelectedRows(selected, limit + 1);
@@ -1165,6 +1183,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       };
       if (selection.count === 0 && !linkedSelections.has(instance)) return event;
       setSelection(createListedSelection(EMPTY), null);
+      lastSelection = 'cells';
       selectionInputs.set(event, { continues: false, rows: createRowMask([], rowCount), sourceIndices: EMPTY });
       emitSelection(event);
       return event;
@@ -1462,6 +1481,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const isNewData = nextColumns !== columns || nextSpec !== spec || optionsState.locale !== before.locale;
     // An application can fill the same arrays again. Those of a client view stay as they are.
     const isRefilled = nextColumns !== columns && !viewSources.has(nextColumns);
+    if (isRefilled || nextColumns.sourceIndex !== columns.sourceIndex) cellGroups = null;
     if (isRefilled && nextColumns.sourceIndex !== undefined) invalidateRows(nextColumns.sourceIndex);
     try {
       if (isNewData) applyData(nextColumns, nextSpec, changes.sort);
@@ -1653,11 +1673,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     isElement: (target) => elements.element.contains(target as Node | null),
     markCells(start, end, { extend, kind = 'replace', preview }) {
       const { boxes } = geometry;
-      const anchor = extend ? cellAnchor : null;
+      let anchor = extend ? cellAnchor : null;
       let from = anchor ? commands.getRowPosition(anchor.sourceIndex) : start.position;
       let a = boxes.findIndex(({ column }) => column.id === (anchor?.columnId ?? start.columnId ?? end.columnId));
       // If the original corner disappeared behind a filter, extend from the current focus.
       if (anchor && (from < 0 || a < 0)) {
+        anchor = null;
         from = start.position;
         a = boxes.findIndex(({ column }) => column.id === start.columnId);
       }
@@ -1671,8 +1692,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       }
       const block = selectCellRange({ columnIds, from, to }, order, rowCount, isOwnSource() ? undefined : columns.sourceIndex);
       if (block === null) return;
-      const earlier = kind === 'append' ? cells.ranges : extend ? cells.ranges.slice(0, -1) : [];
-      commitCells([...earlier, block], kind, {
+      const earlier = anchor ? cells.ranges.slice(0, -1) : kind === 'append' ? cells.ranges : [];
+      commitCells([...earlier, block], anchor ? 'replace' : kind, {
         anchor: { columnId: boxes[a]!.column.id, sourceIndex: toSourceIndex(getRow(from)) }, end,
       });
     },

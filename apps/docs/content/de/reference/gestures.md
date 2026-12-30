@@ -1,7 +1,7 @@
 ---
 title: Gesten
 description: Alle Namen, Aktionen, Einstellungen und Standards der Gesten.
-source: b438318b976b
+source: 29b2454225ff
 ---
 
 Wie du sie nutzt, beschreibt [Gesten](/guides/gestures/). Was diese Seite über Streudiagramme sagt, gilt auch
@@ -123,7 +123,8 @@ eines Streudiagramms, außer hier:
   Mit `range: true` wählen beide Gesten vom selben Zeilenanker bis einschließlich der Zielzeile
   aus. Der Bereich ersetzt die Auswahl, außer bei `kind: 'append'`. Eine Taste braucht den Fokus im Tabellenkörper.
 - `focus` verschiebt den Fokus und erhält die Auswahl. `select-cells` markiert eine Zelle oder
-  einen Block. Es nimmt `kind: 'replace' | 'append'`. Ein Druck mit `range: true` erweitert den aktiven Block.
+  einen Block. Es nimmt `kind: 'replace' | 'append'`. Ein Druck mit `range: true` ändert den aktiven Block.
+  Hast du nur den Fokus verschoben, beginnt dort ein neuer Bereich und `kind` bestimmt, ob er hinzukommt.
 - `scroll` mit dem Mausrad nimmt `axis: 'x' | 'y'`.
 - `move` nimmt `to`, etwa `'down'` oder `'last-row'`, und `extend: true`, um dabei auszuwählen.
   Mit `target: 'cells'` erweiterst du den letzten Block. Der Standard ist `'rows'`.

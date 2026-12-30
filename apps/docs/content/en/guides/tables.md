@@ -325,9 +325,13 @@ plot.use(createDefaultTableBindings({ preset: 'tables', gestures: TABLE_CELL_GES
 | Focus a cell and keep both selections | Click or tap |
 | Mark a block | Left drag, or hold and drag on touch |
 | Add a cell or another block | `Ctrl` or `⌘` + click or drag |
-| Extend or shrink the last block | `Shift` + arrow or click |
+| Extend or shrink the active block | `Shift` + arrow, click, Page Up, Page Down, Home or End |
 | Select rows | Right drag or checkboxes |
 | Cancel a drag, then clear cells, then rows | `Esc`, one step per press |
+
+Moving the focus on its own keeps all blocks and sets a new starting cell.
+The next `Shift` range replaces the selection. To add that range instead,
+hold `Ctrl` or `⌘` as you `Shift` + click.
 
 Use the same rows as in `selectRows` and add column IDs. Positions include both
 ends. A block keeps the same source rows and column IDs through sorts, moves and
@@ -355,7 +359,8 @@ or `⌘C` write it to the clipboard. With both rows and cells selected, the last
 selection made in the table wins. A focus change or an update from a linked plot
 keeps that choice. Both commands take `target: 'cells'` or `target: 'rows'` to
 choose explicitly. With the default `'auto'` and no selection, `copySelection()`
-copies the focused cell and `getSelectionText()` returns an empty string.
+copies the focused cell as plain text, preserving tabs and line breaks.
+`getSelectionText()` returns an empty string in that case.
 
 The text uses the current table order and formatting. Only selected rows and
 value columns that are still shown participate, including those outside the

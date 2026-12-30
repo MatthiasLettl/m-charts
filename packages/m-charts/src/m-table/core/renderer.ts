@@ -35,6 +35,7 @@ export interface TableFrame {
   readonly fonts: TableFonts;
   readonly geometry: TableGeometry;
   readonly hoverRow: number;
+  readonly cellGroups: ReadonlyMap<string, readonly RowMask[]> | null;
   readonly isCellSelected: ((row: number, columnId: string) => boolean) | null;
   readonly looks: TableRowLooks;
   /** Where a row is, or -1 while it is hidden. */
@@ -191,7 +192,10 @@ export class TableRenderer {
       }
       context.globalAlpha = 1;
     });
-    if (frame.isCellSelected) this.#drawCells(frame, rows, height);
+    if (frame.isCellSelected) this.#drawCells(frame, rows, height, (index, id) => {
+      const position = first + index;
+      return position >= 0 && position < order.count && frame.isCellSelected!(rows[index]?.row ?? order.getRow(position), id);
+    });
     if (checkboxWidth > 0) this.#drawCheckboxes(frame, rows, height);
     if (readColor !== undefined && rowColor === 'mark') {
       for (const { row, y } of rows) {
@@ -216,7 +220,7 @@ export class TableRenderer {
   }
 
   /** Draw the union once. Only outside edges get a border, also across the pinned edge. */
-  #drawCells(frame: TableFrame, rows: readonly { readonly row: number; readonly y: number }[], height: number): void {
+  #drawCells(frame: TableFrame, rows: readonly { readonly y: number }[], height: number, has: (index: number, id: string) => boolean): void {
     const { geometry, theme, viewport } = frame;
     const visible = geometry.boxes.flatMap((box) => {
       const range = getBoxRange(box, geometry, viewport.left);
@@ -224,16 +228,16 @@ export class TableRenderer {
     });
     const color = theme.selectionColor;
     const edge = Math.min(1.5, height);
-    const marks = visible.map(({ id }) => rows.map(({ row }) => frame.isCellSelected!(row, id)));
-    visible.forEach(({ from, to }, column) => {
+    const marks = visible.map(({ id }) => rows.map((_, index) => has(index, id)));
+    visible.forEach(({ from, id, to }, column) => {
       const width = to - from;
       const selected = marks[column]!;
       selected.forEach((on, index) => {
         if (!on) return;
         const { y } = rows[index]!;
         this.#fillSoftly(color, getSelectionAlpha(theme), from, y, width, height);
-        if (!selected[index - 1]) this.#fill(color, from, y, width, edge);
-        if (!selected[index + 1]) this.#fill(color, from, y + height - edge, width, edge);
+        if (!(selected[index - 1] ?? has(index - 1, id))) this.#fill(color, from, y, width, edge);
+        if (!(selected[index + 1] ?? has(index + 1, id))) this.#fill(color, from, y + height - edge, width, edge);
         if (!marks[column - 1]?.[index]) this.#fill(color, from, y, edge, height);
         if (!marks[column + 1]?.[index]) this.#fill(color, to - edge, y, edge, height);
       });
@@ -356,7 +360,19 @@ export class TableRenderer {
       }
     }
     if (frame.isCellSelected) {
-      this.#drawCells(frame, lines.map(({ from, to, y }) => ({ row: toRow((from + to) >>> 1), y })), Math.max(1 / this.#ratio, frame.viewport.rowHeight));
+      const cellLines = frame.cellGroups ? this.#getLines(frame, BLOCK_ROWS) : lines;
+      this.#drawCells(frame, cellLines, Math.max(1 / this.#ratio, frame.viewport.rowHeight), (index, id) => {
+        const line = cellLines[index];
+        if (!line) return false;
+        const { from, to } = line;
+        if (frame.cellGroups) return frame.cellGroups.get(id)?.some((mask) => {
+          for (let block = from / BLOCK_ROWS; block < to / BLOCK_ROWS; block += 1) if (hasRow(mask, block)) return true;
+          return false;
+        }) ?? false;
+        const step = getStep(from, to);
+        for (let position = from; position < to; position += step) if (frame.isCellSelected!(toRow(Math.floor(position)), id)) return true;
+        return false;
+      });
     }
     if (frame.focus !== null) {
       const y = this.#snap((frame.focus.position - frame.viewport.top) * frame.viewport.rowHeight);

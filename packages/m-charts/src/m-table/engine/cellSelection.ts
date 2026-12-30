@@ -2,8 +2,10 @@ import { defineRows, getRows, getRowsCount, hasSameRows, RowList, type Rows } fr
 import { rowMaskLength, uniteInto, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createSourceSelection, type SourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import { ensureSortedUniqueSelectionSourceIndices, rowsToSourceIndices } from '../../xy-plot/core/selection.js';
+import { BLOCK_ROWS } from '../core/levels.js';
 import { hasRow, resizeRowMask, type TableRowOrder } from '../core/rows.js';
 import type { TableCellRange } from '../core/types.js';
+import { ROWS_PER_STEP, type RowWork } from '../core/work.js';
 import type { TableCellRequest } from './tableCommands.js';
 
 const SMALL_BLOCK = 8192;
@@ -49,22 +51,58 @@ export function clipCellRanges(ranges: readonly TableCellRange[], rowCount: numb
   });
 }
 
+function addToColumns<T>(index: Map<string, T[]>, range: TableCellRange, value: T): void {
+  for (const id of range.columnIds) {
+    const list = index.get(id);
+    if (list) list.push(value);
+    else index.set(id, [value]);
+  }
+}
+
 /** Look up only the cells being drawn. A large block keeps its mask, even when passed back in update. */
 export function indexCells(ranges: readonly TableCellRange[], sourceOf: (row: number) => number) {
   const byColumn = new Map<string, SourceSelection[]>();
   const blocks = ranges.map((range) => {
     const rows = getRows(range, 'sourceIndices')!;
     const sources = rows instanceof RowList ? { has: (index: number) => hasRow(rows.mask, index) } : createSourceSelection(rows, 0);
-    for (const id of range.columnIds) {
-      const list = byColumn.get(id);
-      if (list) list.push(sources);
-      else byColumn.set(id, [sources]);
-    }
+    addToColumns(byColumn, range, sources);
     return { range, rows, sources };
   });
   return {
     ranges,
     has: (row: number, id: string) => byColumn.get(id)?.some((sources) => sources.has(sourceOf(row))) ?? false,
+    /** One bit per overview block, shared by every column in the range. */
+    *overview(order: TableRowOrder, ownSource: boolean): RowWork<Map<string, RowMask[]>> {
+      const groups = new Map<string, RowMask[]>();
+      for (const { range, rows, sources } of blocks) {
+        const mask = new Uint32Array(rowMaskLength(Math.ceil(order.count / BLOCK_ROWS)));
+        const mark = (position: number) => {
+          const block = Math.floor(position / BLOCK_ROWS);
+          mask[block >>> 5]! |= 1 << (block & 31);
+        };
+        if (order.isPlain && ownSource) {
+          if (rows instanceof RowList) {
+            for (let word = 0; word < rows.mask.length; word += 1) {
+              if (rows.mask[word]) mark(word * 32);
+              if (word % ROWS_PER_STEP === 0) yield;
+            }
+          } else for (const row of rows) if (row < order.count) mark(row);
+        } else {
+          for (let start = 0; start < order.count; start += ROWS_PER_STEP) {
+            const list = order.read(start, Math.min(start + ROWS_PER_STEP, order.count));
+            for (let i = 0; i < list.length; i += 1) {
+              if (!sources.has(sourceOf(list[i]!))) continue;
+              mark(start + i);
+              // One hit is enough for all positions in this block.
+              i += BLOCK_ROWS - 1 - (start + i) % BLOCK_ROWS;
+            }
+            yield;
+          }
+        }
+        addToColumns(groups, range, mask);
+      }
+      return groups;
+    },
     /** The union of the rows with a copyable cell. Plain tables can copy a few values without scanning all the data. */
     rowsToCopy(columnIds: Set<string>, order: TableRowOrder, rowCount: number, ownSource: boolean, limit: number): RowMask | number[] {
       const visible = blocks.filter(({ range }) => range.columnIds.some((id) => columnIds.has(id)));

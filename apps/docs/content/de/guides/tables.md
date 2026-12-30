@@ -1,7 +1,7 @@
 ---
 title: Tabellen
 description: Scrolle, sortiere, wähle aus und zoome in Hunderten Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
-source: 3e0dc4cebf0a
+source: 8a9ed5e1a6fa
 ---
 
 `createTablePlot` zeigt Zeilen und Spalten mit den Werten der anderen Diagramme. Datenformat, Gesten,
@@ -252,9 +252,13 @@ Du kannst jeden Eintrag überschreiben oder auch nur `drag: 'select-cells'` und
 | Zelle fokussieren und beide Auswahlen behalten | Klicken oder tippen |
 | Einen Block markieren | Mit links ziehen, auf dem Touchscreen halten und ziehen |
 | Eine Zelle oder einen weiteren Block hinzufügen | `Strg` oder `⌘` + klicken oder ziehen |
-| Den letzten Block erweitern oder verkleinern | `Umschalt` + Pfeiltaste oder Klick |
+| Den aktiven Block erweitern oder verkleinern | `Umschalt` + Pfeiltaste, Klick, Bild auf, Bild ab, Pos1 oder Ende |
 | Zeilen auswählen | Mit rechts ziehen oder Kästchen nutzen |
 | Ziehen abbrechen, dann Zell- und zuletzt Zeilenauswahl aufheben | `Esc`, ein Schritt pro Tastendruck |
+
+Verschiebst du nur den Fokus, bleiben alle Blöcke erhalten. Die fokussierte Zelle
+ist der neue Startpunkt. Der nächste Bereich mit `Umschalt` ersetzt die Auswahl.
+Hältst du beim `Umschalt`-Klick zusätzlich `Strg` oder `⌘` gedrückt, kommt der Bereich dazu.
 
 Gib die Zeilen wie bei `selectRows` an und ergänze die Spalten-IDs. Bei Positionen
 zählen beide Enden mit. Beim Sortieren, Verschieben und Filtern behält ein Block
@@ -279,7 +283,8 @@ und Zellen markiert, zählt die letzte Auswahl in der Tabelle. Ein anderer Fokus
 oder ein Update von einem verknüpften Diagramm ändert daran nichts. Mit
 `target: 'cells'` oder `target: 'rows'` wählst du bei beiden Befehlen ausdrücklich
 aus. Ohne Auswahl kopiert `copySelection()` beim Standard `'auto'` die fokussierte
-Zelle. `getSelectionText()` liefert dann eine leere Zeichenkette.
+Zelle als reinen Text mit allen Tabulatoren und Zeilenumbrüchen.
+`getSelectionText()` liefert dann eine leere Zeichenkette.
 
 Der Text übernimmt Reihenfolge und Formatierung der Tabelle. Er enthält die
 ausgewählten Zeilen und Wertespalten, auch außerhalb des Bildausschnitts.
