@@ -130,7 +130,8 @@ the defaults of a scatter plot, except for these:
   After moving only the focus it starts a new range there and applies `kind`.
 - `scroll` with a wheel takes `axis: 'x' | 'y'`.
 - `move` takes `to`, such as `'down'` or `'last-row'`, and `extend: true` to select on the
-  way. With `target: 'cells'` it extends the last block. The default is `'rows'`.
+  way. The default is `target: 'rows'`. With `target: 'cells'` you adjust the active block.
+  If you moved the focus on its own, the new block starts there and replaces the selection.
 - `headerGestures` changes the header, where a press can `sort` and a drag can `reorder` or
   `scroll`. `checkboxGestures` changes the boxes before the rows.
 - In the event `gesture`, `plotId` is the id of the column. `getCellAtPoint(point)` returns

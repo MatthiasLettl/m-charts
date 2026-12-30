@@ -441,7 +441,8 @@ and has larger targets for fingers.
   [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). A list of all
   rows in their order only follows for the overview, or when you look at many places. A radix sort makes it in the
   background. Above about 500 million rows, it would not fit into the memory of a browser, so the table goes on
-  looking for the rows in view.
+  looking for the rows in view. While the sorted overview uses a sample, it can miss
+  individual cell marks. Copying still includes those cells.
 - A row selection is one bit per row. It only becomes a list when you read `sourceIndices`. The marks next to the
   scrollbar come from counts, also in a sorted table.
 - A cell block stores its rows once for all its columns. A short drag needs only a short list of row numbers.

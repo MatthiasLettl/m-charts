@@ -30,7 +30,7 @@ const CELL_GROUPS = [
       { action: 'Focus a cell', keys: ['Click'] },
       { action: 'Select cells', keys: ['Left drag'] },
       { action: 'Add a block', keys: ['Ctrl', 'Left drag'] },
-      { action: 'Extend the last block', keys: ['Shift', 'Arrow keys'] },
+      { action: 'Extend the active block', keys: ['Shift', 'Arrow keys'] },
       { action: 'Select rows', keys: ['Right drag'] },
       { action: 'Clear cells, then rows', keys: ['Esc'] },
     ],

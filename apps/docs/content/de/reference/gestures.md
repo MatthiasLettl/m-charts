@@ -1,7 +1,7 @@
 ---
 title: Gesten
 description: Alle Namen, Aktionen, Einstellungen und Standards der Gesten.
-source: 29b2454225ff
+source: 0aa01578a566
 ---
 
 Wie du sie nutzt, beschreibt [Gesten](/guides/gestures/). Was diese Seite über Streudiagramme sagt, gilt auch
@@ -127,7 +127,8 @@ eines Streudiagramms, außer hier:
   Hast du nur den Fokus verschoben, beginnt dort ein neuer Bereich und `kind` bestimmt, ob er hinzukommt.
 - `scroll` mit dem Mausrad nimmt `axis: 'x' | 'y'`.
 - `move` nimmt `to`, etwa `'down'` oder `'last-row'`, und `extend: true`, um dabei auszuwählen.
-  Mit `target: 'cells'` erweiterst du den letzten Block. Der Standard ist `'rows'`.
+  Der Standard ist `target: 'rows'`. Mit `target: 'cells'` änderst du den aktiven Block.
+  Hast du nur den Fokus verschoben, beginnt dort ein neuer Block und ersetzt die Auswahl.
 - `headerGestures` ändert den Kopf, wo ein Druck `sort` und Ziehen `reorder` oder `scroll` auslösen kann.
   `checkboxGestures` ändert die Kästchen vor den Zeilen.
 - Im Ereignis `gesture` ist `plotId` die ID der Spalte. `getCellAtPoint(point)` liefert die Zelle.

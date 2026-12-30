@@ -36,7 +36,7 @@ export interface TableFrame {
   readonly geometry: TableGeometry;
   readonly hoverRow: number;
   readonly cellGroups: ReadonlyMap<string, readonly RowMask[]> | null;
-  readonly isCellSelected: ((row: number, columnId: string) => boolean) | null;
+  readonly cells: { has(row: number, id: string): boolean; hasColumn(id: string): boolean } | null;
   readonly looks: TableRowLooks;
   /** Where a row is, or -1 while it is hidden. */
   getPosition(row: number): number;
@@ -192,9 +192,9 @@ export class TableRenderer {
       }
       context.globalAlpha = 1;
     });
-    if (frame.isCellSelected) this.#drawCells(frame, rows, height, (index, id) => {
+    if (frame.cells) this.#drawCells(frame, rows, height, (index, id) => {
       const position = first + index;
-      return position >= 0 && position < order.count && frame.isCellSelected!(rows[index]?.row ?? order.getRow(position), id);
+      return position >= 0 && position < order.count && frame.cells!.has(rows[index]?.row ?? order.getRow(position), id);
     });
     if (checkboxWidth > 0) this.#drawCheckboxes(frame, rows, height);
     if (readColor !== undefined && rowColor === 'mark') {
@@ -228,7 +228,7 @@ export class TableRenderer {
     });
     const color = theme.selectionColor;
     const edge = Math.min(1.5, height);
-    const marks = visible.map(({ id }) => rows.map((_, index) => has(index, id)));
+    const marks = visible.map(({ id }) => frame.cells!.hasColumn(id) ? rows.map((_, index) => has(index, id)) : []);
     visible.forEach(({ from, id, to }, column) => {
       const width = to - from;
       const selected = marks[column]!;
@@ -359,7 +359,7 @@ export class TableRenderer {
         if (color !== null) this.#fill(color, 0, y, MARK_WIDTH, height);
       }
     }
-    if (frame.isCellSelected) {
+    if (frame.cells) {
       const cellLines = frame.cellGroups ? this.#getLines(frame, BLOCK_ROWS) : lines;
       this.#drawCells(frame, cellLines, Math.max(1 / this.#ratio, frame.viewport.rowHeight), (index, id) => {
         const line = cellLines[index];
@@ -370,7 +370,7 @@ export class TableRenderer {
           return false;
         }) ?? false;
         const step = getStep(from, to);
-        for (let position = from; position < to; position += step) if (frame.isCellSelected!(toRow(Math.floor(position)), id)) return true;
+        for (let position = from; position < to; position += step) if (frame.cells!.has(toRow(Math.floor(position)), id)) return true;
         return false;
       });
     }

@@ -39,7 +39,7 @@ export const getTableTexts = createTexts({
   'Select cells': 'Zellen auswählen',
   'Focus a cell': 'Eine Zelle fokussieren',
   'Add a block': 'Einen Block hinzufügen',
-  'Extend the last block': 'Den letzten Block erweitern',
+  'Extend the active block': 'Den aktiven Block erweitern',
   'Clear cells, then rows': 'Erst Zell-, dann Zeilenauswahl aufheben',
   'Copy the last selection': 'Die letzte Auswahl kopieren',
   'Cell blocks': 'Zellblöcke',

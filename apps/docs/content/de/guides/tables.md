@@ -1,7 +1,7 @@
 ---
 title: Tabellen
 description: Scrolle, sortiere, wähle aus und zoome in Hunderten Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
-source: 8a9ed5e1a6fa
+source: 4a8b91c3dfd5
 ---
 
 `createTablePlot` zeigt Zeilen und Spalten mit den Werten der anderen Diagramme. Datenformat, Gesten,
@@ -345,7 +345,8 @@ und hat größere Ziele für Finger.
   [Floyd und Rivest](https://doi.org/10.1145/360680.360691) (1975). Eine Liste aller
   Zeilen in ihrer Reihenfolge folgt nur für die Übersicht, oder wenn du dir viele Stellen ansiehst. Ein Radixsort
   erstellt sie im Hintergrund. Ab etwa 500 Millionen Zeilen passt sie nicht mehr in den Speicher eines Browsers.
-  Dann sucht die Tabelle weiter nur die sichtbaren Zeilen.
+  Dann sucht die Tabelle weiter nur die sichtbaren Zeilen. Solange die sortierte Übersicht
+  eine Stichprobe zeigt, können einzelne Zellmarkierungen fehlen. Beim Kopieren sind diese Zellen dabei.
 - Die Zeilenauswahl braucht ein Bit pro Zeile. Zur Liste wird sie erst, wenn du `sourceIndices` liest. Die Markierungen
   neben der Bildlaufleiste entstehen aus Zählungen, auch in einer sortierten Tabelle.
 - Ein Zellblock speichert seine Zeilen einmal für alle Spalten. Für wenige Zeilen genügt eine kurze Liste ihrer Nummern.

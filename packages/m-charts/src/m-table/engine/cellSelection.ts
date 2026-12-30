@@ -71,6 +71,8 @@ export function indexCells(ranges: readonly TableCellRange[], sourceOf: (row: nu
   return {
     ranges,
     has: (row: number, id: string) => byColumn.get(id)?.some((sources) => sources.has(sourceOf(row))) ?? false,
+    hasColumn: (id: string) => byColumn.has(id),
+    isSmall: blocks.every(({ rows }) => !(rows instanceof RowList) && rows.length <= SMALL_BLOCK),
     /** One bit per overview block, shared by every column in the range. */
     *overview(order: TableRowOrder, ownSource: boolean): RowWork<Map<string, RowMask[]>> {
       const groups = new Map<string, RowMask[]>();

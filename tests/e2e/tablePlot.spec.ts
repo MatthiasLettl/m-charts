@@ -150,6 +150,26 @@ test('a key can select from the same row anchor as a checkbox, Space or a right 
   await call(page, 'close');
 });
 
+test('moving a cell focus through the header or hiding it keeps the checkbox anchor', async ({ page }) => {
+  await call(page, 'open', { cells: true, checkboxes: true, count: 10 });
+  const checkRange = async (position: number) => {
+    await page.keyboard.down('Shift');
+    await page.mouse.click(20, rowY(position));
+    await page.keyboard.up('Shift');
+  };
+  await page.mouse.click(20, rowY(2));
+  await page.mouse.click(X.name, rowY(0));
+  for (const key of ['ArrowUp', 'Shift+ArrowRight', 'ArrowDown', 'ArrowDown']) await page.keyboard.press(key);
+  await checkRange(3);
+  expect((await read(page)).selected).toEqual([2, 3]);
+  await page.mouse.click(X.name, rowY(5));
+  await page.keyboard.press('ArrowDown');
+  await call(page, 'run', 'zoomToRows', { sourceIndices: [0, 2, 4, 7, 9] });
+  await checkRange(3);
+  expect((await read(page)).selected).toEqual([2, 3, 4, 7]);
+  await call(page, 'close');
+});
+
 test('moving focus keeps the row anchor for a range key, while Shift+arrows start at the moved focus', async ({ page }) => {
   await call(page, 'open', { gestures: { 'shift+key:space': { action: 'select', range: true } } });
   await page.locator('#host').focus();
@@ -302,6 +322,18 @@ test('a range from a new focus replaces or appends, and Shift navigation always 
   await page.mouse.click(X.name, rowY(0));
   await page.keyboard.press('Shift+ArrowDown');
   expect(await ranges()).toEqual([[['name'], [0, 1]]]);
+  await call(page, 'close');
+});
+
+test('a filter hiding the active corner keeps the earlier blocks on Shift+arrow', async ({ page }) => {
+  await call(page, 'open', { cells: true, count: 10 });
+  await drag(page, [X.name, rowY(0)], [X.name, rowY(1)]);
+  await page.keyboard.down('Control');
+  await drag(page, [X.value, rowY(4)], [X.value, rowY(6)]);
+  await page.keyboard.up('Control');
+  await call(page, 'run', 'zoomToRows', { sourceIndices: [0, 1, 5, 6, 7, 9] });
+  await page.keyboard.press('Shift+ArrowDown');
+  expect((await call(page, 'readCells')).ranges).toEqual([[['name'], [0, 1]], [['value'], [6, 7]]]);
   await call(page, 'close');
 });
 

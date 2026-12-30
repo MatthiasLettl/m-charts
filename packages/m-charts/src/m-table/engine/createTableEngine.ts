@@ -924,7 +924,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     renderer.draw({
       brush, flash: flash && { row: flash.row, strength: 1 - elapsed / FLASH_MS },
       cellGroups: getCellGroups(),
-      isCellSelected: cells.ranges.length && !brush?.replaceCells ? cells.has : null,
+      cells: cells.ranges.length && !brush?.replaceCells ? cells : null,
       focus: isFocusVisible && focus !== null && focus.position >= 0 ? focus : null, fonts, geometry, getLevels, getLook, getPosition, hoverRow, looks: rowLooks, order,
       rowColor: optionsState.rowColor ?? 'mark', selected: selectedMask, selectedCounts: selectedCounts?.order === order && selectedCounts.mask === selectedMask ? selectedCounts.counts : null,
       theme, viewport,
@@ -946,8 +946,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (cellGroups) return cellGroups.marks;
     const state = { cells, order, marks: null as TableFrame['cellGroups'] };
     cellGroups = state;
-    const work = cells.overview(order, isOwnSource());
-    if (order.count <= MAX_SYNC_SORT_ROWS) state.marks = runNow(work);
+    const ownSource = isOwnSource();
+    const work = cells.overview(order, ownSource);
+    if (order.count <= MAX_SYNC_SORT_ROWS || (order.isPlain && ownSource && cells.isSmall)) state.marks = runNow(work);
     else schedule('cell-groups', async () => {
       state.marks = await runInSlices(work, () => !disposed && cellGroups === state, true);
     });
@@ -1673,12 +1674,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     isElement: (target) => elements.element.contains(target as Node | null),
     markCells(start, end, { extend, kind = 'replace', preview }) {
       const { boxes } = geometry;
-      let anchor = extend ? cellAnchor : null;
+      const anchor = extend ? cellAnchor : null;
       let from = anchor ? commands.getRowPosition(anchor.sourceIndex) : start.position;
       let a = boxes.findIndex(({ column }) => column.id === (anchor?.columnId ?? start.columnId ?? end.columnId));
-      // If the original corner disappeared behind a filter, extend from the current focus.
+      // When the corner is hidden, restart just the active block at the current focus.
       if (anchor && (from < 0 || a < 0)) {
-        anchor = null;
         from = start.position;
         a = boxes.findIndex(({ column }) => column.id === start.columnId);
       }
