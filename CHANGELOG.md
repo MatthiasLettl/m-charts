@@ -4,24 +4,36 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.8.0
 
-- Tables can select and copy blocks of cells independently of rows. Add
-  `TABLE_CELL_GESTURES` to either preset, or use `selectCells`, `clearCellSelection`
-  and `setFocusedCell` directly. `cellselectionchange` reports the blocks.
-  `copySelection` and `getSelectionText` can target cells or rows.
-  Keyboard focus follows the same row through a sort and clears when a filter hides it.
-- Table key bindings now accept `{ action: 'select', range: true }` to select
-  through the focused row using the same anchor as a Shift-click.
-- The map demo can show Zurich streets, aerial imagery and 3D terrain from
-  PMTiles. Download the demo files or open compatible files in the browser
-  without uploading them. The world map remains the default.
-- Vector maps in the demo and the explorer no longer stay blank when the
-  browser cannot fetch MapLibre's worker as a separate `.mjs` file.
-- In the map demo, **Your sources** opens PMTiles from local files and direct
-  URLs, with optional worldwide examples for each layer. **Terrain** adds
-  elevation colors and shading to street maps. Switch between 2D and 3D
-  next to the compass.
+Tables can [select and copy blocks of cells](https://m-charts.matthiaslettl.com/docs/guides/tables/#select-and-copy)
+without changing the selected rows or linked charts. Both gesture presets keep
+their defaults.
+
+- Add `TABLE_CELL_GESTURES` to either preset. Drag to select a block, hold Ctrl
+  or ⌘ while dragging to add another, and use Shift with the arrow keys to resize
+  the active block.
+- Use `selectCells` and `clearCellSelection` to change the blocks.
+  `cellselectionchange` reports them and `selectedCellRanges` restores them.
+- Move keyboard focus with `setFocusedCell` without changing either selection.
+  Focus follows the same row through a sort and clears when a filter hides it.
+- When both cells and rows are selected, `copySelection` and `getSelectionText`
+  use the last selection you made in the table. Pass `target: 'cells'` or
+  `target: 'rows'` to choose explicitly.
+  The tab-separated text follows the table order. Overlapping cells appear once.
+  Unselected cells within the copied rows and columns stay empty.
+- Bind `{ action: 'select', range: true }` to a key to select a range of rows.
+  The range starts at the same row as a Shift-click and ends at the focused row.
+
+**Map demo**
+
+- Open PMTiles from a local file or URL under **Your sources**. Local files stay
+  in the browser. Try Zurich streets, aerial imagery and 3D terrain or choose
+  worldwide examples. The world map remains the default.
+- **Terrain** adds elevation colors and shading to street maps. Switch between
+  2D and 3D next to the compass.
+- Vector maps in the demo and the explorer no longer stay blank when the browser
+  cannot fetch MapLibre's worker as a separate `.mjs` file.
 
 ## 1.7.0
 
