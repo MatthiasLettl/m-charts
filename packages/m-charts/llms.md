@@ -1222,6 +1222,10 @@ plot.on('viewportundorequest', () => {
 map as you zoom in. With a basemap set the projection there instead. Only a
 globe shows places beyond 85 degrees north and south. A flat map ends there.
 
+Dragging a globe turns it and never changes its size. The same zoom shows a larger
+globe closer to the poles, so its zoom falls on the way there. It can therefore go
+below `minZoom`, which applies at the equator.
+
 `altitudeKey` names a column with meters. A row then stands above its place on the
 ground, which shows once the map is tilted. `segment` layers also take
 `endAltitudeKey`. A view that fits all rows stays above the highest of them. For

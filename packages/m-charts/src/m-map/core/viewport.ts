@@ -392,6 +392,9 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
     zoom: zoom ?? viewport.zoom,
   });
   const projection: MapProjection = globeness > 0 ? 'globe' : 'mercator';
+  // Farther away from the poles than any drag gets, the ground follows the pointer exactly.
+  const reachesPole = camera.radiusPx * (90 - Math.abs(viewport.center.y)) * DEGREES < Math.hypot(width, height) * 2.5;
+  if (projection === 'globe' && reachesPole && next.zoom === viewport.zoom) return turnGlobe(camera, next, from, to);
   const anchor = camera.unproject(from.x, from.y);
   if (anchor === null) {
     // Next to the globe or above the horizon. Move by the same distance at the center.
@@ -408,7 +411,6 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
     const offset = moved.unproject(to.x, Math.max(to.y, Math.min(from.y, moved.horizonY)));
     return offset === null ? next : withCenter(next, { x: target.x - offset.x, y: target.y - offset.y });
   }
-  if (next.zoom === viewport.zoom && Math.abs(anchor.x) > WORLD_UNITS / 4) return turnBehindPole(camera, next, from, to);
   // A move on the globe also turns it, so approach the center step by step.
   let result = next;
   for (let round = 0; round < 6; round += 1) {
@@ -425,20 +427,18 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
 }
 
 /**
- * Following the ground behind a pole would turn the whole globe around once it is dragged across. Instead, a drag there
- * turns the globe around the pole and stops at it.
+ * Turns the globe by how far a drag went, like MapLibre. The ground cannot follow the pointer everywhere without turning
+ * the globe around at once, since north stays up.
  */
-function turnBehindPole(camera: MapCamera, next: ResolvedMapViewport, from: Point, to: Point): ResolvedMapViewport {
-  const { radiusPx, viewport } = camera;
-  const { center: { y: latitude }, bearing } = viewport;
-  const pole = camera.projectPosition({ x: 0, y: latitude < 0 ? -90 : 90 });
+function turnGlobe({ height, originX, radiusPx, viewport, width }: MapCamera, next: ResolvedMapViewport, from: Point, to: Point): ResolvedMapViewport {
+  const { bearing, center: { y: latitude }, pitch } = viewport;
   const [sin, cos] = [Math.sin(bearing * DEGREES), Math.cos(bearing * DEGREES)];
-  const [right, down] = [to.x - from.x, to.y - from.y];
-  // Close to the pole a few pixels would turn it around.
-  const turn = (right * cos - down * sin) / Math.max(radiusPx / 3, Math.hypot(from.x - pole.x, from.y - pole.y));
+  const [right, down] = [(to.x - from.x) / radiusPx, (to.y - from.y) / radiusPx / Math.cos(Math.min(60, pitch) * DEGREES)];
+  // Close to a pole that is in view, a few pixels would turn it around.
+  const slowest = Math.min(0.5, Math.hypot(width, height) / 4 / radiusPx);
+  const east = (down * sin - right * cos) / Math.max(slowest, Math.cos(latitude * DEGREES));
   return keepGlobeSize(viewport, next, {
-    x: camera.originX + turn / (2 * Math.PI) * WORLD_UNITS,
-    y: latToUnits(latitude + (right * sin + down * cos) / radiusPx / DEGREES),
+    x: originX + east / (2 * Math.PI) * WORLD_UNITS, y: latToUnits(latitude + (right * sin + down * cos) / DEGREES),
   });
 }
 

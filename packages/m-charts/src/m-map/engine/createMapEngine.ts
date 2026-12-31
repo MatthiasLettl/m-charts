@@ -705,7 +705,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       const { bearing, center, pitch, zoom } = start.viewport;
       return changeView(moveMapViewport(start, {
         bearing: bearing + bearingDelta, from, pitch: pitch + pitchDelta, to,
-        zoom: Math.min(maxZoom(), Math.max(getLowestZoom(minZoom(), center.y, getProjection()), zoom + zoomDelta)),
+        zoom: zoomDelta === 0 ? zoom : Math.min(maxZoom(), Math.max(getLowestZoom(minZoom(), center.y, getProjection()), zoom + zoomDelta)),
       }), reason, phase);
     },
     panFromDrag({ currentPointerCssX, currentPointerCssY, startPointerCssX, startPointerCssY, startViewport }) {

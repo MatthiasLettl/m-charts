@@ -9,8 +9,8 @@ should remain unchanged.
 - A small globe, such as on a phone, grew when it was dragged towards a pole, and
   stayed large. It now keeps its size. For that, `minZoom` applies at the equator
   and falls towards the poles, like in MapLibre.
-- Dragging a globe across a pole no longer turns it around at once. It stops at the
-  pole, and a drag behind it turns the globe evenly.
+- A drag turns a small globe evenly, like MapLibre, and stops at the poles. Before, it
+  could turn around at once, above all near a pole.
 
 **Demo**
 

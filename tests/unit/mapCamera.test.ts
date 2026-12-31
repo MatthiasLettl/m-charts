@@ -126,19 +126,30 @@ for (const [name, state] of Object.entries(states)) {
   assert.equal(clampMapViewport({ center: { x: 0, y: 80 }, zoom: -9 }, 0, 22, 'mercator').zoom, 0);
 }
 
-// Behind a pole a drag stops there, and sideways it turns the globe evenly around it.
-for (const side of [-1, 1]) {
-  const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 12, y: 84 * side }, zoom: -2.3 } }, 390, 844);
-  const from = { x: 205, y: 422 - 42 * side };
-  let before = 12;
-  for (let step = 1; step <= 10; step += 1) {
-    const across = clampMapViewport(moveMapViewport(camera, { from, to: { x: from.x, y: from.y + 10 * step * side } }), 0, 22, 'globe');
-    near(across.center.x, 12, 1e-6, 'direction');
-    assert.ok(Math.abs(across.center.y) > 84);
-    const { x } = moveMapViewport(camera, { from, to: { x: from.x + 8 * step, y: from.y } }).center;
-    assert.ok(x > before && x < before + 12);
-    before = x;
+// A drag turns a globe evenly wherever it starts, also from the ground just in front of a pole or behind it, and stops at the pole.
+for (const side of [-1, 1]) for (const latitude of [28, 84]) for (const start of [-60, -42, -10, 0, 40]) {
+  const viewport = { center: { x: 12, y: latitude * side }, zoom: latitude === 28 ? 0.8 : -2.3 };
+  const camera = new MapCamera({ projection: 'globe', viewport }, 390, 844);
+  const from = { x: 195, y: 422 + start * side };
+  const dragBy = (x: number, y: number) =>
+    clampMapViewport(moveMapViewport(camera, { from, to: { x: from.x + x, y: from.y + y } }), 0, 22, 'globe').center;
+  for (let step = 1; step <= 15; step += 1) {
+    for (const direction of [-1, 1]) {
+      const [before, after] = [dragBy(0, 8 * direction * (step - 1)), dragBy(0, 8 * direction * step)];
+      near(after.x, 12, 1e-6, 'direction');
+      assert.ok((after.y - before.y) * direction >= 0 && Math.abs(after.y - before.y) < 5);
+    }
+    const turned = dragBy(8 * (step - 1), 0).x - dragBy(8 * step, 0).x;
+    near(turned - 360 * Math.round(turned / 360), 8 / camera.radiusPx * 180 / Math.PI / Math.max(0.5, Math.cos(latitude * Math.PI / 180)), 1e-6, 'turn');
   }
+}
+// Large, and away from the poles, the ground stays below the pointer.
+{
+  const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 12, y: 28 }, zoom: 6 } }, 800, 600);
+  const viewport = moveMapViewport(camera, { from: { x: 200, y: 150 }, to: { x: 420, y: 330 } });
+  const ground = new MapCamera({ projection: 'globe', viewport }, 800, 600).projectPosition(camera.unprojectPosition(200, 150)!);
+  near(ground.x, 420, 0.1, 'ground x');
+  near(ground.y, 330, 0.1, 'ground y');
 }
 
 // Fits, rectangles and the way between two views.
