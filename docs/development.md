@@ -536,7 +536,7 @@ pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts
 pnpm test:e2e:gpu
 ```
 
-The first command reports the WebGL2 renderer and WebGPU adapter. The second
+The first command reports the WebGPU adapter and WebGL2 renderer. The second
 runs the full browser suite. Both start their own demo server and run headless.
 On macOS, GPU tests use full Chromium in headless mode for WebGPU canvas
 screenshots. Install the full browser with the command above even if you

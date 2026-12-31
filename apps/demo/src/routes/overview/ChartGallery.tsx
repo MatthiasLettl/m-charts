@@ -4,6 +4,7 @@ import { Link, useLocation } from 'react-router-dom';
 
 import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
 import { createThemeAwareTo } from '../../state/themeMode.ts';
+import { useWebgpuSupport } from '../../state/webgpuSupport.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getOverviewTexts } from '../../intl/texts/overview.ts';
@@ -66,9 +67,10 @@ export function ChartGallery() {
   const t = useTexts(getOverviewTexts);
   const { search } = useLocation();
   const { themeMode, themePreference } = useThemeMode();
-  const isStrong = 'gpu' in navigator && navigator.hardwareConcurrency > 4 && !matchMedia('(pointer: coarse)').matches;
+  const isStrong = useWebgpuSupport() === 'available' && navigator.hardwareConcurrency > 4 && !matchMedia('(pointer: coarse)').matches;
   const createTarget = (id: string, values: Params = {}) => {
     const params = new URLSearchParams(search);
+    params.delete('renderer');
     for (const [key, value] of Object.entries(values)) params.set(key, value);
     return createThemeAwareTo(`/m-${id}`, `?${params}`, themePreference, { preserveKeys: Object.keys(values) });
   };

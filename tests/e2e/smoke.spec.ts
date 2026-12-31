@@ -185,6 +185,10 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     }
   }
 
+  // Not even an address with a renderer passes it on.
+  await page.goto('/?mode=hover&axis=x&renderer=webgl2&theme=dark');
+  await expect(card('scatter').getByRole('link', { name: 'Open scatter' })).toHaveAttribute('href', withTheme(scatter));
+
   // Tab visits the variant links, then the Open button.
   const focusedOutline = () =>
     page.evaluate(() => {
