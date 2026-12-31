@@ -139,6 +139,12 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   const footer = page.getByRole('contentinfo');
   await expect(footer.getByRole('link', { name: 'Explorer' })).toHaveAttribute('href', '/explorer?theme=dark');
   await expect(footer.getByRole('link', { name: 'Lab' })).toHaveAttribute('href', '/lab?theme=dark');
+  const explorerCard = page.getByRole('region', { name: 'What is in your data?' });
+  await expect(explorerCard.getByRole('link', { name: 'Open the explorer' })).toHaveAttribute('href', '/explorer?theme=dark');
+  await expect(explorerCard.getByRole('link', { name: 'See wind turbines' })).toHaveAttribute('href', '/explorer?theme=dark&sample=wind');
+  const labCard = page.getByRole('region', { name: 'How far does your device go?' });
+  await expect(labCard.getByRole('link', { name: 'Open the lab' })).toHaveAttribute('href', '/lab?theme=dark&experiment=wall');
+  await expect(labCard.getByRole('link', { name: 'Test my device' })).toHaveAttribute('href', '/lab?theme=dark&experiment=test');
   await expect(page.locator('.prototype-card-title')).toHaveText([
     'Scatter',
     'Lines',
@@ -150,7 +156,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 
   const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
   for (const name of ['Open the explorer', 'Open your own CSV or Parquet file in the explorer']) {
-    await expect(page.getByRole('link', { name })).toHaveAttribute('href', '/explorer?theme=dark');
+    await expect(page.getByRole('link', { name }).first()).toHaveAttribute('href', '/explorer?theme=dark');
   }
 
   // No link names a renderer, so that each chart picks the one for the device.
@@ -239,6 +245,9 @@ test('the clips play one after the other until one is picked', async ({ page }) 
   await page.getByRole('button', { name: 'Play again' }).click();
   await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible();
   await expect(page.getByText("view.updateStyle('hot'")).toBeVisible();
+  await page.getByRole('link', { name: 'See all charts' }).click();
+  await expect(page).toHaveURL('/#chart-gallery');
+  await expect(page.locator('#chart-gallery')).toBeInViewport();
   // The whole picture is a link.
   await video('rules').click({ force: true });
   await expect(page).toHaveURL('/lab?experiment=rules');

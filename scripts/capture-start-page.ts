@@ -4,7 +4,7 @@
  *   pnpm dev --port 5292
  *   pnpm exec tsx scripts/capture-start-page.ts http://localhost:5292
  *
- * Add `cards`, `card-map`, `previews`, `preview-map`, `lab`, `icon` or `website` for only a part
+ * Add `cards`, `card-map`, `previews`, `preview-map`, `explorer`, `lab`, `icon` or `website` for only a part
  * of them. `website` takes the general picture in full size and upright for phones, for pages about m-charts elsewhere.
  * Needs a GPU with WebGPU. Run it again when the explorer or the charts look different.
  */
@@ -27,6 +27,7 @@ type Point = readonly [x: number, y: number];
 
 /** What the plots keep free for their axes. */
 const SCATTER_MARGIN: Margin = { bottom: 50, left: 104, right: 12, top: 12 };
+const HISTOGRAM_MARGIN: Margin = { bottom: 42, left: 96, right: 12, top: 12 };
 
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'], channel: 'chromium' });
 const encoder = await browser.newPage();
@@ -179,6 +180,27 @@ async function openExplorer(sample: 'rides' | 'wind', viewport: { height: number
 async function take(page: Page, area: Box, width: number, height: number): Promise<Picture> {
   const png = await page.screenshot({ clip: cut(area, width / height) });
   return { height, source: `data:image/png;base64,${png.toString('base64')}`, width };
+}
+
+/** Linked charts of the wind turbines with a few days selected. Only the plots, as the page has several languages. */
+async function captureExplorer(): Promise<void> {
+  const page = await openExplorer('wind', { height: 1400, width: 1400 });
+  await page.getByRole('radio', { name: 'Select' }).click();
+  const lines = page.getByRole('region', { name: 'Power by Time' }).locator('canvas').first();
+  await drag(page, lines, SCATTER_MARGIN, [0.29, 0.01], [0.41, 0.99], 'left');
+  const pictures = [await take(page, inside(await boxOf(lines), SCATTER_MARGIN), 724, 598)];
+  for (const canvas of await page.getByRole('region', { name: 'Distributions' }).locator('canvas').all()) {
+    pictures.push(await take(page, inside(await boxOf(canvas), HISTOGRAM_MARGIN), 366, 188));
+  }
+  await page.close();
+  const sheet = await browser.newPage({ deviceScaleFactor: 2, viewport: { height: 654, width: 1162 } });
+  await sheet.setContent(`<style>
+    body { background: #09090b; display: grid; gap: 17px 16px; grid-template-columns: auto auto; margin: 0; padding: 28px }
+    img { border-radius: 10px; box-shadow: 0 0 0 1px #27272a; display: block }
+    img:first-child { grid-row: span 3 }
+  </style>${pictures.map(({ height, source, width }) => `<img height="${height}" src="${source}" width="${width}">`).join('')}`);
+  await save(sheet, 'explorer', { height: 654, width: 1162, x: 0, y: 0 }, 0.7);
+  await sheet.close();
 }
 
 /** What the plots of a link preview show, side by side. */
@@ -384,6 +406,7 @@ for (const theme of THEMES) {
   await Promise.all((['scatter', 'line', 'map', 'histogram', 'parallel', 'table'] as const)
     .filter((chart) => [undefined, 'cards', `card-${chart}`].includes(only)).map((chart) => captureCard(theme, chart)));
 }
+if (only === undefined || only === 'explorer') await captureExplorer();
 if (only === undefined || only === 'lab') await captureLab();
 await Promise.all([
   ['histogram', '<strong>Histograms</strong> over millions of rows'],

@@ -40,6 +40,7 @@ const CLIPS = [
   },
 ] as const;
 const LAST = CLIPS.length - 1;
+const CAPTION_LINK = cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE);
 /** The explorer has words in its picture. */
 const getName = (id: (typeof CLIPS)[number]['id'], language: Language) => (id === 'linked' ? `${id}-${language}` : id);
 
@@ -252,10 +253,11 @@ export function ClipTour({ explorerTo, labTo }: { explorerTo: string; labTo: str
         </div>
       </div>
       <figcaption className="mt-3 text-sm text-muted-foreground">
-        {t('Filmed in this demo, picture by picture, with simulated data. Coastlines: Natural Earth.')}{' '}
-        <Link className={cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE)} to={explorerTo}>
-          {t('Open your own CSV or Parquet file in the explorer')}
-        </Link>
+        {t('Four examples of many, filmed in this demo with simulated data. Coastlines: Natural Earth.')}
+        <span className="mt-1.5 flex flex-wrap gap-x-5 gap-y-1.5">
+          <a className={CAPTION_LINK} href="#chart-gallery">{t('See all charts')}</a>
+          <Link className={CAPTION_LINK} to={explorerTo}>{t('Open your own CSV or Parquet file in the explorer')}</Link>
+        </span>
       </figcaption>
     </figure>
   );
