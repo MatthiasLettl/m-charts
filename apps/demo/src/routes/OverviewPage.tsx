@@ -11,19 +11,17 @@ import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { BrandLink, GithubMark } from './DemoRouteChrome.tsx';
 import { ChartGallery } from './overview/ChartGallery.tsx';
+import { InstallCommand } from './overview/CopyButton.tsx';
+import { DocsLinks } from './overview/DocsLinks.tsx';
 import { ExplorerTour } from './overview/ExplorerTour.tsx';
 import { LabBanner } from './overview/LabBanner.tsx';
-import { QuickStart } from './overview/QuickStart.tsx';
+import { AgentStart, CodeStart } from './overview/QuickStart.tsx';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { LanguageSwitch } from '../intl/LanguageSwitch.tsx';
-import { LinkText } from '../intl/LinkText.tsx';
-import { getOverviewTexts, overviewLinkTexts } from '../intl/texts/overview.ts';
+import { getOverviewTexts } from '../intl/texts/overview.ts';
 
 const NPM_URL = 'https://www.npmjs.com/package/@matthiaslettl/m-charts';
-const INLINE_LINK = cn(
-  'rounded-sm font-medium whitespace-nowrap text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground',
-  FOCUS_OUTLINE,
-);
+const FOOTER_LINK = cn('rounded-sm px-2 py-1 text-muted-foreground no-underline hover:text-foreground', FOCUS_OUTLINE);
 const WIDTH = 'mx-auto w-full max-w-[77rem] px-4 sm:px-6';
 
 /** Topic, what m-charts does, what stays with the application. */
@@ -53,7 +51,7 @@ const ROLES = [
 
 export function OverviewPage() {
   const t = useTexts(getOverviewTexts);
-  const docsUrl = useDocsUrl();
+  const docsUrl = useDocsUrl()();
   const { search } = useLocation();
   const { themePreference } = useThemeMode();
   const explorerTo = createThemeAwareTo('/explorer', search, themePreference, { preserveKeys: ['renderer'] });
@@ -82,12 +80,12 @@ export function OverviewPage() {
         </div>
       </header>
 
-      <main aria-labelledby="overview-title" className="flex-1">
+      <main aria-labelledby="overview-title" className="flex-1 pb-20 lg:pb-32">
         <div className="relative isolate">
           <div aria-hidden="true" className="plot-paper absolute inset-x-0 top-0 -z-10 h-[34rem]" />
           <div className={cn(WIDTH, 'pt-10 pb-10 sm:pt-14 lg:pt-18 lg:pb-12')}>
             <p className="m-0 mb-4 font-mono text-xs leading-relaxed text-muted-foreground sm:mb-5 sm:text-[0.8125rem]">
-              {t('Open source · WebGL2 · WebGPU · Rust/WASM')}
+              {t('Open source (MIT) · WebGL2 · WebGPU · Rust/WASM')}
             </p>
             <h1
               className="m-0 max-w-[50rem] text-[2.125rem] leading-[1.06] font-semibold tracking-[-0.03em] text-balance sm:text-5xl lg:text-[3.5rem] xl:text-6xl"
@@ -97,21 +95,28 @@ export function OverviewPage() {
             </h1>
             <div className="mt-5 flex flex-wrap items-end justify-between gap-x-12 gap-y-6 lg:mt-6">
               <p className="m-0 max-w-[44rem] text-base leading-relaxed text-pretty text-muted-foreground sm:text-[1.0625rem]">
-                {t('m-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming, selecting and filtering. You style individual rows, assign gestures and decide how your app responds to events. It works with any framework or none. Open source under the MIT license:')}{' '}
-                <a className={INLINE_LINK} href={REPOSITORY_URL} rel="noreferrer" target="_blank">MatthiasLettl/m-charts</a>.
+                {t('m-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming, selecting and filtering. You style individual rows, assign gestures and decide how your app responds to events. It works with any framework or none.')}
               </p>
-              <div className="grid gap-2.5 max-sm:w-full sm:flex lg:pb-1.5">
-                <Button asChild size="lg">
-                  <Link to={explorerTo}>
-                    {t('Open the explorer')}
-                    <ArrowRight aria-hidden="true" />
-                  </Link>
-                </Button>
-                <Button asChild size="lg" variant="outline"><a href="#chart-gallery">{t('Browse charts')}</a></Button>
+              <div className="grid gap-2.5 max-sm:w-full lg:pb-1.5">
+                <div className="grid gap-2.5 sm:flex sm:*:flex-1">
+                  <Button asChild size="lg">
+                    <Link to={explorerTo}>
+                      {t('Open the explorer')}
+                      <ArrowRight aria-hidden="true" />
+                    </Link>
+                  </Button>
+                  <Button asChild size="lg" variant="outline"><a href="#chart-gallery">{t('Browse charts')}</a></Button>
+                </div>
+                <InstallCommand className="rounded-md py-0.5 pr-1 pl-3" />
               </div>
             </div>
           </div>
           <div className={WIDTH}><ExplorerTour explorerTo={explorerTo} /></div>
+        </div>
+
+        <div className={cn(WIDTH, 'pt-18 lg:pt-28')}>
+          <div aria-hidden="true" className="ruler mb-8 lg:mb-12" />
+          <ChartGallery />
         </div>
 
         <div className={cn(WIDTH, 'pt-18 lg:pt-28')}><LabBanner labTo={labTo} /></div>
@@ -135,7 +140,7 @@ export function OverviewPage() {
                 <tr className="border-t border-border max-sm:block max-sm:py-5 max-sm:first:border-t-0 max-sm:first:pt-0" key={topic} role="row">
                   <th className="py-4 pr-4 align-top font-semibold max-sm:mb-2 max-sm:block max-sm:p-0 max-sm:text-base" role="rowheader" scope="row">{t(topic)}</th>
                   {([['m-charts', library], [t('You decide'), app]] as const).map(([side, answer]) => (
-                    <td className="py-4 pr-8 align-top text-pretty last:pr-0 max-sm:grid max-sm:grid-cols-[5.5rem_1fr] max-sm:p-0 max-sm:not-first:mt-1.5" key={side} role="cell">
+                    <td className="py-4 pr-8 align-top text-pretty last:pr-0 max-sm:grid max-sm:grid-cols-[6rem_1fr] max-sm:p-0 max-sm:not-first:mt-1.5" key={side} role="cell">
                       <span aria-hidden="true" className="text-sm leading-[1.6] text-muted-foreground sm:hidden">{side}</span>
                       <span>{t(answer)}</span>
                     </td>
@@ -146,32 +151,34 @@ export function OverviewPage() {
           </table>
         </Section>
 
-        <Section
-          id="start"
-          text={(
-            <LinkText
-              german={overviewLinkTexts}
-              link={({ children }) => <a className={INLINE_LINK} href={docsUrl} rel="noreferrer" target="_blank">{children}</a>}
-              text="m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest: {#link}the documentation{/link} also comes as a single file for it."
-            />
-          )}
-          title={t('Start with your own rows')}
-        >
-          <QuickStart />
-        </Section>
-
-        <div className={cn(WIDTH, 'pt-18 pb-20 lg:pt-28 lg:pb-32')}>
+        <section aria-labelledby="start-title" className={cn(WIDTH, 'pt-18 lg:pt-28')}>
           <div aria-hidden="true" className="ruler mb-8 lg:mb-12" />
-          <ChartGallery />
-        </div>
+          {/* Two ways next to each other. The card grows, so that both columns end together. */}
+          <div className="grid gap-x-12 gap-y-10 lg:grid-cols-12">
+            <div className="flex min-w-0 flex-col lg:col-span-6 xl:col-span-5">
+              <SectionIntro
+                id="start-title"
+                text={t('m-charts gives you fast building blocks, not a ready-made dashboard. Let your coding agent build the rest, or start from the example.')}
+                title={t('Start with your own rows')}
+              />
+              <AgentStart />
+            </div>
+            <div className="min-w-0 lg:col-span-6 xl:col-span-7"><CodeStart /></div>
+          </div>
+          <DocsLinks />
+        </section>
       </main>
 
       <footer className="border-t border-border">
         <div className={cn(WIDTH, 'flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-8 text-sm text-muted-foreground')}>
           <span>m-charts · MIT</span>
           <nav aria-label={t('More')} className="-mx-2 flex flex-wrap">
+            {/* Phones have no room for them in the header. */}
+            {([[t('Explorer'), explorerTo], [t('Lab'), labTo]] as const).map(([label, to]) => (
+              <Link className={FOOTER_LINK} key={label} to={to}>{label}</Link>
+            ))}
             {([[t('Docs'), docsUrl], ['npm', NPM_URL], [t('Source on GitHub'), REPOSITORY_URL]] as const).map(([label, url]) => (
-              <a className={cn('rounded-sm px-2 py-1 no-underline hover:text-foreground', FOCUS_OUTLINE)} href={url} key={label} rel="noreferrer" target="_blank">
+              <a className={FOOTER_LINK} href={url} key={label} rel="noreferrer" target="_blank">
                 {label}
               </a>
             ))}
@@ -183,17 +190,25 @@ export function OverviewPage() {
 }
 
 /** What it is about on the left, the details on the right. */
-function Section({ children, id, text, title }: { children: ReactNode; id: string; text: ReactNode; title: string }) {
+function Section({ children, id, text, title }: { children: ReactNode; id: string; text: string; title: string }) {
   return (
     <section aria-labelledby={`${id}-title`} className={cn(WIDTH, 'pt-18 lg:pt-28')}>
       <div aria-hidden="true" className="ruler mb-8 lg:mb-12" />
       <div className="grid gap-x-12 gap-y-8 lg:grid-cols-12">
         <div className="lg:col-span-4">
-          <h2 className="m-0 text-[1.75rem] leading-[1.15] font-semibold tracking-[-0.02em] text-balance sm:text-4xl lg:text-[2.125rem]" id={`${id}-title`}>{title}</h2>
-          <p className="m-0 mt-4 max-w-[34rem] text-base leading-relaxed text-pretty text-muted-foreground">{text}</p>
+          <SectionIntro id={`${id}-title`} text={text} title={title} />
         </div>
         <div className="min-w-0 lg:col-span-8">{children}</div>
       </div>
     </section>
+  );
+}
+
+function SectionIntro({ id, text, title }: { id: string; text: string; title: string }) {
+  return (
+    <>
+      <h2 className="m-0 text-[1.75rem] leading-[1.15] font-semibold tracking-[-0.02em] text-balance sm:text-4xl lg:text-[2.125rem]" id={id}>{title}</h2>
+      <p className="m-0 mt-4 max-w-[34rem] text-base leading-relaxed text-pretty text-muted-foreground">{text}</p>
+    </>
   );
 }

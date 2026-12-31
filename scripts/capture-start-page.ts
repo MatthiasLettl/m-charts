@@ -144,7 +144,11 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
     colorScheme: theme, deviceScaleFactor: 2, viewport: chart === 'parallel' ? { height: 1800, width: 820 } : { height: 790, width: 1120 },
   });
   let plot: Locator;
-  if (chart === 'parallel') {
+  if (chart === 'scatter') {
+    await page.goto(`${base}/explorer?points=1000000`);
+    await page.locator('main[data-charts="ready"]').waitFor({ timeout: 60_000 });
+    plot = page.getByRole('region', { name: 'Fare by Distance' }).locator('canvas').first();
+  } else if (chart === 'parallel') {
     // The rides show best what this chart is for.
     await page.goto(`${base}/explorer?points=1000000`);
     await page.locator('main[data-charts="ready"]').waitFor({ timeout: 60_000 });
@@ -160,17 +164,17 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
   } else if (chart === 'table') {
     plot = await openTable(page, 'rowColor=mark&checkboxes=off&columns=ride:90:h,info:36:h,pickup:150:h,driver:120,zone:110,distance:160,duration:160,fare:160', 720);
   } else {
-    await page.goto(`${base}/m-${chart}?renderer=webgpu&points=1000000`);
-    plot = page.locator(chart === 'scatter' ? '[data-testid="scatter-fast-hit-region"]' : '.histogram-fast-engine-overlay').last();
+    await page.goto(`${base}/m-histogram?renderer=webgpu&points=1000000`);
+    plot = page.locator('.histogram-fast-engine-overlay').last();
     await plot.waitFor({ timeout: 90_000 });
     await page.getByRole('button', { name: /^Signal value/u }).first().click();
   }
   await hideLabels(page);
-  await page.waitForTimeout(['line', 'parallel', 'table'].includes(chart) ? 1500 : 6000);
+  await page.waitForTimeout(['line', 'parallel', 'scatter', 'table'].includes(chart) ? 1500 : 6000);
   const box = await boxOf(plot);
   // The large histogram is the last of three.
   const area = chart === 'histogram' ? { height: box.height * 0.5, width: box.width * 0.83, x: box.x + box.width * 0.14, y: box.y + box.height * 0.42 }
-    : chart === 'line' ? inside(box, SCATTER_MARGIN) : chart === 'table' ? { ...box, height: box.width * 9 / 16 } : box;
+    : chart === 'line' || chart === 'scatter' ? inside(box, SCATTER_MARGIN) : chart === 'table' ? { ...box, height: box.width * 9 / 16 } : box;
   // Thin lines everywhere make the file of the map large.
   await save(page, `card-${chart}-${theme}`, cut(area), chart === 'map' ? 0.4 : undefined);
   await page.close();
@@ -186,11 +190,11 @@ async function openGalaxy(page: Page): Promise<Box> {
 }
 
 /** The galaxy with room for words on its left. */
-async function captureLab(theme: (typeof THEMES)[number]): Promise<void> {
-  const page = await browser.newPage({ colorScheme: theme, deviceScaleFactor: 2, reducedMotion: 'reduce', viewport: { height: 720, width: 2000 } });
+async function captureLab(): Promise<void> {
+  const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, reducedMotion: 'reduce', viewport: { height: 720, width: 2000 } });
   const box = await openGalaxy(page);
   const [height, width] = [440, 1232];
-  await save(page, `lab-${theme}`, { height, width, x: box.x + box.width / 2 - width * 0.68, y: box.y + (box.height - height) / 2 }, 0.6);
+  await save(page, 'lab', { height, width, x: box.x + box.width / 2 - width * 0.68, y: box.y + (box.height - height) / 2 }, 0.6);
   await page.close();
 }
 
@@ -421,8 +425,8 @@ for (const theme of THEMES) {
   }
   await Promise.all((['scatter', 'line', 'map', 'histogram', 'parallel', 'table'] as const)
     .filter((chart) => [undefined, 'cards', `card-${chart}`].includes(only)).map((chart) => captureCard(theme, chart)));
-  if (only === undefined || only === 'lab') await captureLab(theme);
 }
+if (only === undefined || only === 'lab') await captureLab();
 await Promise.all([
   ['histogram', '<strong>Histograms</strong> over millions of rows'],
   ['lab', '<strong>Play with millions of points</strong> and see how far your device goes'],

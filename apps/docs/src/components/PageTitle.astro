@@ -21,14 +21,14 @@ const text = language === 'de'
 </div>
 
 <script>
-  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy-page]')) {
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy-page], [data-copy-from]')) {
     const label = button.querySelector('span')!;
     const idle = label.textContent;
     let timer = 0;
     button.addEventListener('click', async () => {
-      const { copied, copyPage, failed } = button.dataset;
+      const { copied, copyFrom, copyPage, failed } = button.dataset;
       // Safari only allows copying that starts within the click, so it gets a promise of the text.
-      const text = fetch(copyPage!).then(async (response) => {
+      const text = copyFrom ? new Blob([document.querySelector(copyFrom)!.textContent], { type: 'text/plain' }) : fetch(copyPage!).then(async (response) => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         return new Blob([await response.text()], { type: 'text/plain' });
       });
