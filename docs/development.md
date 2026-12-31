@@ -25,9 +25,10 @@ canonical link and link preview from `apps/demo/src/pageMeta.ts`, plus
 and unknown URLs return status 404. `scripts/capture-start-page.ts` takes the
 pictures of the link previews. Run it when the charts look different, and add new
 charts to it. `apps/demo/src/capture/flightCharts.ts` draws the general picture, which
-the start page, the READMEs and the documentation share, and `docs/pictures/charts.jpg`,
-the same flights without logo and headline for pages elsewhere. The sources of the map are
-too small to read there, so such a page has to name them next to the picture:
+the start page, the READMEs and the documentation share. `docs/pictures/charts-wide.webp`
+is the same picture in full size and `charts-tall.webp` an upright one for phones, both for
+pages elsewhere. The upright one does not name the sources of the map, so such a page has to
+name them next to it:
 [VersaTiles](https://versatiles.org),
 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) and
 [ESA WorldCover 2021](https://doi.org/10.5281/zenodo.7254221)
