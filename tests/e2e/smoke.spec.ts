@@ -267,6 +267,7 @@ test('the start page says when the browser refuses to copy', async ({ page }) =>
 test('a chart from the overview draws with WebGL2 where WebGPU is missing', async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => undefined }));
   await page.goto('/?theme=dark');
+  await expect(page.getByRole('link', { name: 'Formulas (Scatter)' })).toHaveAttribute('href', '/m-scatter?formulas=1&theme=dark');
   await page.getByRole('link', { name: 'Open scatter' }).click();
   await expect(page.getByTestId('renderer-switch')).toHaveAttribute('data-resolved-renderer', 'webgl2');
   await expect(page.getByTestId('scatter-fast-interaction-surface')).toHaveAttribute('data-plot-ready', 'true');
@@ -278,7 +279,9 @@ test('overview links land on a chart with a million rows', async ({ page }) => {
     process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
     'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
   );
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'hardwareConcurrency', { configurable: true, get: () => 8 }));
   await page.goto('/?theme=dark');
+  await expect(page.getByRole('link', { name: 'Formulas (Scatter)' })).toHaveAttribute('href', '/m-scatter?formulas=1&points=10000000&theme=dark');
   await page.getByRole('link', { name: 'Open scatter' }).click();
   await expect(page.getByTestId('renderer-switch')).toHaveAttribute('data-resolved-renderer', 'webgpu');
   await expect(page.getByTestId('scatter-fast-chart-shell')).toHaveAttribute('data-record-count', '1000000');
