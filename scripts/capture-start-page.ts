@@ -5,7 +5,7 @@
  *   pnpm exec tsx scripts/capture-start-page.ts http://localhost:5292
  *
  * Add `tour`, `tour-de`, `cards`, `card-map`, `previews`, `preview-map`, `lab`, `icon` or `website` for only a part
- * of them. `website` is a picture of the charts without words, for pages about m-charts elsewhere.
+ * of them. `website` takes the general picture in full size and upright for phones, for pages about m-charts elsewhere.
  * Needs a GPU with WebGPU. Run it again when the explorer or the charts look different.
  */
 import { readFile, writeFile } from 'node:fs/promises';
@@ -16,6 +16,7 @@ import { chromium, type Locator, type Page } from '@playwright/test';
 const base = process.argv[2] ?? 'http://localhost:5173';
 const demo = new URL('../apps/demo/', import.meta.url);
 const assets = new URL('src/assets/', demo);
+const sharedPictures = new URL('../docs/pictures/', import.meta.url);
 /** The drawing for 48 pixels and more. */
 const LOGO = new URL('../docs/logo/mark.svg', import.meta.url);
 const THEMES = ['light', 'dark'] as const;
@@ -31,7 +32,7 @@ const HISTOGRAM_MARGIN: Margin = { bottom: 28, left: 96, right: 12, top: 6 };
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'], channel: 'chromium' });
 const encoder = await browser.newPage();
 
-async function save(page: Page, name: string, clip: Box, quality = 0.82): Promise<void> {
+async function save(page: Page, name: string, clip: Box, quality = 0.82, folder = assets): Promise<void> {
   const png = await page.screenshot({ clip });
   const webp = await encoder.evaluate(async ({ quality: level, source }) => {
     const image = new Image();
@@ -42,7 +43,7 @@ async function save(page: Page, name: string, clip: Box, quality = 0.82): Promis
     return canvas.toDataURL('image/webp', level);
   }, { quality, source: `data:image/png;base64,${png.toString('base64')}` });
   const bytes = Buffer.from(webp.slice(webp.indexOf(',') + 1), 'base64');
-  await writeFile(new URL(`${name}.webp`, assets), bytes);
+  await writeFile(new URL(`${name}.webp`, folder), bytes);
   console.log(`${name}: ${Math.round(clip.width * 2)} x ${Math.round(clip.height * 2)}, ${Math.round(bytes.length / 1000)} KB`);
 }
 
@@ -339,22 +340,34 @@ async function openFlights(body: string, style: string, viewport: { height: numb
   return page;
 }
 
-/** The link preview of the start page and the picture of the READMEs: most kinds of charts with the same selection. */
-async function captureGeneralPreview(): Promise<void> {
-  const page = await openFlights(`
+/** Four charts, two in a row. */
+const getTiles = (left: number, top: number) => ['scatter', 'histogram', 'parallel', 'table'].map((chart, index) =>
+  `<div data-chart="${chart}" style="height: 148px; left: ${left + index % 2 * 248}px; top: ${top + Math.floor(index / 2) * 164}px; width: 232px"></div>`).join('');
+const WORDS = `
+    i { inset: 0; position: absolute }
+    header { align-items: center; display: flex; position: absolute }
+    header svg { background: #18181b; border-radius: 22% }
+    header b { font-weight: 700; letter-spacing: -0.05em; line-height: 1 }
+    p { color: #d4d4d8; letter-spacing: -0.02em; line-height: 1.22; position: absolute }
+    p strong { color: #fafafa; display: block; font-weight: 650 }`;
+
+/** Most kinds of charts with the same selection, next to the name and what it is for. */
+const openWide = async () => openFlights(`
     <div data-chart="map" data-opacity="0.9" data-scale="2.2" data-view="13.8,47.9,3.75" style="height: 630px; left: 430px; top: 0; width: 770px"></div>
     <i></i><header>${await readFile(LOGO, 'utf8')}<b>m-charts</b></header>
     <p><strong>Explore millions of rows</strong> without giving up control</p><code>npm i @matthiaslettl/m-charts</code>
-    ${['scatter', 'histogram', 'parallel', 'table'].map((chart, index) =>
-      `<div data-chart="${chart}" style="height: 148px; left: ${48 + index % 2 * 248}px; top: ${278 + Math.floor(index / 2) * 164}px; width: 232px"></div>`).join('')}`, `
-    i { background: linear-gradient(90deg, #09090b 37%, #09090b00 60%); inset: 0; position: absolute }
-    header { align-items: center; display: flex; gap: 18px; left: 44px; position: absolute; top: 40px }
-    header svg { background: #18181b; border-radius: 22%; height: 72px; width: 72px }
-    header b { font-size: 66px; font-weight: 700; letter-spacing: -0.05em; line-height: 1 }
-    p { color: #d4d4d8; font-size: 35px; letter-spacing: -0.02em; line-height: 1.22; left: 46px; position: absolute; top: 126px; width: 480px }
-    p strong { color: #fafafa; font-weight: 650 }
+    ${getTiles(48, 278)}`, `${WORDS}
+    i { background: linear-gradient(90deg, #09090b 37%, #09090b00 60%) }
+    header { gap: 18px; left: 44px; top: 40px }
+    header svg { height: 72px; width: 72px }
+    header b { font-size: 66px }
+    p { font-size: 35px; left: 46px; top: 126px }
     code { color: #a1a1aa; font: 500 18px/32px "Geist Mono Variable"; left: 47px; position: absolute; top: 220px }
     small { bottom: 10px; font-size: 12px; right: 12px }`, PREVIEW);
+
+/** The link preview of the start page and the picture of the READMEs. */
+async function captureGeneralPreview(): Promise<void> {
+  const page = await openWide();
   const png = await page.screenshot();
   // Half as large, for smooth lines.
   await page.close();
@@ -366,17 +379,26 @@ async function captureGeneralPreview(): Promise<void> {
   console.log(`preview-explorer: ${Math.round(picture.length / 1000)} KB`);
 }
 
-/** Only charts, large enough to stay clear in a narrow card. */
+const TALL = { height: 716, width: 536 };
+
+/** The same for other websites: in full size, and upright for phones. There, the page has to name the sources of the map. */
 async function captureWebsite(): Promise<void> {
-  const page = await openFlights(`
-    <div data-chart="map" data-opacity="1" data-scale="2.6" data-view="12.5,47.4,3.35" style="inset: 0"></div>
-    <div data-chart="scatter" style="height: 197px; right: 20px; top: 20px; width: 260px"></div>
-    <div data-chart="parallel" style="bottom: 20px; height: 197px; right: 20px; width: 260px"></div>`, `
-    small { bottom: 8px; font-size: 11px; left: 8px }`, { height: 450, width: 800 });
-  const picture = await page.screenshot({ quality: 88, type: 'jpeg' });
-  await page.close();
-  await writeFile(new URL('../docs/pictures/charts.jpg', import.meta.url), picture);
-  console.log(`charts: ${Math.round(picture.length / 1000)} KB`);
+  const wide = await openWide();
+  await save(wide, 'charts-wide', { ...PREVIEW, x: 0, y: 0 }, undefined, sharedPictures);
+  await wide.close();
+  const tall = await openFlights(`
+    <div data-chart="map" data-opacity="0.9" data-scale="2.2" data-view="10.5,43.2,3.2" style="height: 596px; left: 0; top: 120px; width: 536px"></div>
+    <i></i><header>${await readFile(LOGO, 'utf8')}<b>m-charts</b></header>
+    <p><strong>Explore millions of rows</strong> without giving up control</p>
+    ${getTiles(28, 376)}`, `${WORDS}
+    i { background: linear-gradient(#09090b 26%, #09090b00 42%) }
+    header { gap: 16px; left: 26px; top: 28px }
+    header svg { height: 62px; width: 62px }
+    header b { font-size: 57px }
+    p { font-size: 32px; left: 28px; top: 104px }
+    small { display: none }`, TALL);
+  await save(tall, 'charts-tall', { ...TALL, x: 0, y: 0 }, undefined, sharedPictures);
+  await tall.close();
 }
 
 /** Phones round its corners themselves. */

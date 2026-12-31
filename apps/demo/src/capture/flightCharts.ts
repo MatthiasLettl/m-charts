@@ -103,8 +103,8 @@ const DRAW: Readonly<Record<string, (tile: HTMLElement) => Promise<unknown>>> = 
       checkboxes: false, clientView: { view: createTableClientDataView({ columns }) }, columns, label: 'Flights', selectedSourceIndices,
       sort: [{ columnId: 'longitude', direction: 'ascending' }],
       spec: { columns: [
-        { align: 'left', format: (_value, row) => `${flights[series[row]!]!.from} → ${flights[series[row]!]!.to}`, key: 'series', label: 'Flight', width: 168 },
-        { bar: true, domain: { max: 12_000, min: 0 }, format: (value) => (Number(value) / 1000).toFixed(1), key: 'altitude', label: 'km', width: 64 },
+        { align: 'left', format: (_value, row) => `${flights[series[row]!]!.from} → ${flights[series[row]!]!.to}`, key: 'series', label: 'Flight', width: 162 },
+        { bar: true, domain: { max: 12_000, min: 0 }, format: (value) => `${(Number(value) / 1000).toPrecision(2)} km`, key: 'altitude', label: 'Altitude', width: 70 },
         { key: 'longitude', width: 80 },
       ] },
       theme: { selectionColor: '#ffbf5c' },
