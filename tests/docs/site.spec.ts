@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+import { AGENT_PROMPT } from '../../apps/docs/agentPrompt.ts';
 import { BASE, LANGUAGES, pageUrl, SLUGS } from '../../apps/docs/pages.ts';
 
 const EXAMPLES = readdirSync('apps/docs/src/examples').filter((file) => file.endsWith('.ts')).map((file) => file.slice(0, -3));
@@ -147,7 +148,7 @@ for (const language of LANGUAGES) {
   });
 }
 
-test('copies a page, downloads everything and switches the language', async ({ page }) => {
+test('copies a page and the prompt, downloads everything and switches the language', async ({ page }) => {
   await page.goto(pageUrl('en', 'guides/scatter'));
   await page.getByRole('button', { name: 'Copy page as Markdown' }).click();
   await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
@@ -159,7 +160,12 @@ test('copies a page, downloads everything and switches the language', async ({ p
   await expect(page.getByRole('heading', { level: 1, name: 'Streudiagramme' })).toBeVisible();
 
   await page.goto(pageUrl('de', 'index'));
-  const link = page.getByRole('link', { name: 'Alles herunterladen' });
+  const link = page.getByRole('link', { name: 'Doku als Datei laden' });
+  const { x } = (await link.boundingBox())!;
+  await page.getByRole('button', { name: 'Prompt kopieren' }).click();
+  await expect(page.locator('.download').getByRole('button', { name: 'Kopiert' })).toBeVisible();
+  expect((await link.boundingBox())!.x).toBe(x);
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(AGENT_PROMPT);
   const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
   const { version } = JSON.parse(readFileSync('packages/m-charts/package.json', 'utf8')) as { version: string };
   expect(download.suggestedFilename()).toBe(`m-charts-${version}.md`);

@@ -163,24 +163,45 @@ site-search button[data-close-modal] { color: var(--sl-color-gray-1); padding: 0
 .download {
   border: 1px solid var(--sl-color-gray-5);
   border-radius: 0.75rem;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1rem;
-  justify-content: space-between;
-  align-items: center;
   padding: 1.25rem;
 }
 .download p { margin: 0; }
-.download small { color: var(--sl-color-gray-3); display: block; }
-.download a {
-  background: var(--sl-color-white);
+.download p:first-child > * { display: block; }
+.download p:first-child span { color: var(--sl-color-gray-2); margin-top: 0.25rem; }
+.download small { color: var(--sl-color-gray-3); display: block; margin-top: 0.75rem; }
+#agent-prompt {
+  background: var(--track);
+  color: var(--sl-color-white);
   border-radius: 0.5rem;
-  color: var(--sl-color-black);
+  font-family: var(--sl-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.625;
+  margin-top: 1rem;
+  overflow-wrap: anywhere;
+  padding: 1rem;
+  white-space: pre-line;
+}
+#agent-prompt span { white-space: nowrap; }
+.download div { display: flex; flex-wrap: wrap; gap: 0.625rem; margin-top: 1rem; }
+.download a, .download button {
+  background: var(--sl-color-bg);
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+  color: var(--sl-color-white);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--sl-text-sm);
   font-weight: 500;
+  line-height: 1.5;
   margin: 0;
-  padding: 0.6rem 1rem;
+  padding: 0.55rem 1rem;
+  text-align: center;
   text-decoration: none;
 }
+.download a:hover { background: var(--sl-color-gray-6); }
+.download button { background: var(--sl-color-white); border-color: transparent; color: var(--sl-color-black); }
+.download button:hover { opacity: 0.9; }
+@media (max-width: 30rem) { .download a, .download button { flex: 1 0 100%; } }
 
 /* On phones, the copy button lies over the code. */
 @media (max-width: 40rem) {

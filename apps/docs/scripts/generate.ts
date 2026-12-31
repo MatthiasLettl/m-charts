@@ -5,6 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import GithubSlugger from 'github-slugger';
+import { AGENT_PROMPT } from '../agentPrompt.ts';
 import {
   absoluteUrl, BASE, GROUPS, LANGUAGES, markdownUrl, MOVED_PACKAGE_FILES, PACKAGE_FILES, pageUrl, type Language,
 } from '../pages.ts';
@@ -140,17 +141,24 @@ function createCompleteFile(pages: Page[], render: (page: Page, target: RenderTa
   return { changed, text };
 }
 
-/** The box on the start page. */
+/** The box on the start page: the prompt for agents in a project, and the file for all others. */
 function renderDownload(language: Language, version: string, changed: string): string {
   const date = new Intl.DateTimeFormat(language === 'de' ? 'de-DE' : 'en-GB', { dateStyle: 'long', timeZone: 'UTC' })
     .format(new Date(changed));
   const text = language === 'de'
-    ? { button: 'Alles herunterladen', note: `Version ${version}, zuletzt geändert am ${date}, auf Englisch`,
-      title: 'Die ganze Dokumentation in einer Datei' }
-    : { button: 'Download everything', note: `Version ${version}, last changed on ${date}`,
-      title: 'The whole documentation in one file' };
-  return `<div class="download"><p><strong>${text.title}</strong><small>${text.note}</small></p>${
-    ''}<a href="${BASE}/llms-full.txt" download="m-charts-${version}.md">${text.button}</a></div>`;
+    ? { copied: 'Kopiert', copy: 'Prompt kopieren', download: 'Doku als Datei laden', failed: 'Nicht kopiert',
+      note: 'Der Prompt lässt deinen Agenten m-charts installieren und die Doku im Paket lesen. Für Chats ohne Zugriff auf dein Projekt lädst du die Doku als Datei herunter.',
+      title: 'Mit deinem Coding-Agenten', version: `Version ${version}, zuletzt geändert am ${date}, auf Englisch` }
+    : { copied: 'Copied', copy: 'Copy prompt', download: 'Download docs as a file', failed: 'Not copied',
+      note: 'The prompt tells your agent to install m-charts and read the documentation in the package. For chats without access to your project, download the documentation as a file.',
+      title: 'With your coding agent', version: `Version ${version}, last changed on ${date}` };
+  // An empty line would end the HTML in Markdown. Addresses break after a slash, and the name never at its hyphen.
+  const prompt = AGENT_PROMPT.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
+    .replace(/(?:@matthiaslettl\/)?m-charts\/?|[^:/]\//gu, (part) => `<span>${part}</span>${part.endsWith('/') ? '<wbr>' : ''}`).replaceAll('\n', '&#10;');
+  return `<div class="download"><p><strong>${text.title}</strong><span>${text.note.replaceAll('m-charts', 'm-\u2060charts')}</span></p>${
+    ''}<p id="agent-prompt" lang="en">${prompt}</p><div>${
+    ''}<button type="button" data-copy-from="#agent-prompt" data-copied="${text.copied}" data-failed="${text.failed}"><span aria-live="polite">${text.copy}</span></button>${
+    ''}<a href="${BASE}/llms-full.txt" download="m-charts-${version}.md">${text.download}</a></div><small>${text.version}</small></div>`;
 }
 
 /** The short directory from https://llmstxt.org. */

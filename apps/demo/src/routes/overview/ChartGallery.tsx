@@ -26,14 +26,13 @@ type Params = Readonly<Record<string, string>>;
 type Variant<Label extends string = string> = readonly [label: Label, params: Params];
 interface ChartFamily {
   readonly description: string;
-  /** Whether a server can send its rows. */
-  readonly hasServerStream?: false;
   /** Whether only the charts next to it use the renderer. */
   readonly hasRenderer?: false;
   readonly id: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
   readonly title: string;
   /** Several tables or lines of the same size. */
   readonly many: Variant;
+  /** Stands in the place of the formulas. Three links fit on one line of most cards. */
   readonly other?: Variant;
 }
 
@@ -51,7 +50,7 @@ const FAMILIES = [
   },
   {
     description: 'Positions, paths, and directions on any map: flat, as a globe, or over mountains.',
-    hasServerStream: false, id: 'map', title: 'Map',
+    id: 'map', title: 'Map',
     many: ['Globe', { projection: 'globe' }],
     other: ['Zurich in 3D', { basemap: 'satellite', heights: 'real', layers: 'paths,positions', map: '8.6,47.3,10,168,76', terrain: 'true' }],
   },
@@ -66,7 +65,7 @@ const FAMILIES = [
   },
   {
     description: 'Scroll, sort, and select every row, or flatten the rows until all of them fit on the screen.',
-    hasRenderer: false, hasServerStream: false, id: 'table', title: 'Table',
+    hasRenderer: false, id: 'table', title: 'Table',
     many: ['All rows at a glance', { sort: 'fare.desc', view: 'overview' }], other: ['Search names', { table: 'people' }],
   },
 ] as const satisfies readonly ChartFamily[];
@@ -118,9 +117,8 @@ export function ChartGallery() {
           const variants: readonly Variant[] = [
             [t(many[0]), { ...rows, ...many[1] }],
             [t('Streaming'), { ...MILLION, webgpuData: 'stream-local' }],
-            ...('hasServerStream' in family ? [] : [[t('Server stream'), { webgpuData: 'stream-function' }] as const]),
-            ...('other' in family ? [[t(family.other[0]), family.other[1]] as const] : []),
-            [t('Formulas'), { formulas: '1', points: isStrong ? '10000000' : MILLION.points }],
+            'other' in family ? [t(family.other[0]), family.other[1]]
+              : [t('Formulas'), { formulas: '1', points: isStrong ? '10000000' : MILLION.points }],
           ];
           return (
             <article

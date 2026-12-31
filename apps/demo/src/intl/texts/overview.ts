@@ -5,10 +5,10 @@ export const getOverviewTexts = createTexts({
   'Docs': 'Doku',
   'Site': 'Website',
   'm-charts on GitHub': 'm-charts auf GitHub',
-  'Open source · WebGL2 · WebGPU · Rust/WASM': 'Open Source · WebGL2 · WebGPU · Rust/WASM',
+  'Open source (MIT) · WebGL2 · WebGPU · Rust/WASM': 'Open Source (MIT) · WebGL2 · WebGPU · Rust/WASM',
   'Explore millions of rows without giving up control': 'Millionen Zeilen erkunden, ohne die Kontrolle abzugeben',
-  'm-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming, selecting and filtering. You style individual rows, assign gestures and decide how your app responds to events. It works with any framework or none. Open source under the MIT license:':
-    'm-charts ist eine Diagrammbibliothek, die im Browser die schwere Arbeit übernimmt: Zeichnen, Zusammenfassen, Zoomen, Auswählen und Filtern. Du gestaltest einzelne Zeilen, belegst Gesten und entscheidest, wie deine App auf Ereignisse reagiert. Das funktioniert mit jedem Framework oder ganz ohne. Open Source unter der MIT-\u2060Lizenz:',
+  'm-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming, selecting and filtering. You style individual rows, assign gestures and decide how your app responds to events. It works with any framework or none.':
+    'm-charts ist eine Diagrammbibliothek, die im Browser die schwere Arbeit übernimmt: Zeichnen, Zusammenfassen, Zoomen, Auswählen und Filtern. Du gestaltest einzelne Zeilen, belegst Gesten und entscheidest, wie deine App auf Ereignisse reagiert. Das funktioniert mit jedem Framework oder ganz ohne.',
   'Open the explorer': 'Explorer öffnen',
   'Browse charts': 'Diagramme ansehen',
 
@@ -44,9 +44,29 @@ export const getOverviewTexts = createTexts({
   'Selection outlines, tooltips, legends and menus: your app draws them': 'Auswahlrahmen, Tooltips, Legenden und Menüs: die zeichnet deine App',
 
   'Start with your own rows': 'Leg mit deinen eigenen Zeilen los',
+  'm-charts gives you fast building blocks, not a ready-made dashboard. Let your coding agent build the rest, or start from the example.':
+    'm-charts liefert dir schnelle Bausteine, kein fertiges Dashboard. Lass den Rest deinen Coding-Agenten bauen oder starte mit dem Beispiel.',
+  'With your coding agent': 'Mit deinem Coding-Agenten',
+  'The prompt tells your agent to install m-charts and read the documentation in the package. For chats without access to your project, download the documentation as a file.':
+    'Der Prompt lässt deinen Agenten m-\u2060charts installieren und die Doku im Paket lesen. Für Chats ohne Zugriff auf dein Projekt lädst du die Doku als Datei herunter.',
+  'Copy prompt': 'Prompt kopieren',
+  'Download docs as a file': 'Doku als Datei laden',
+  'Write it yourself': 'Selbst schreiben',
+  'Read up on it': 'Nachlesen',
+  'The documentation is searchable and has running examples.': 'Die Doku ist durchsuchbar und zeigt laufende Beispiele.',
+  'Open the documentation': 'Doku öffnen',
+  'Your first chart': 'Dein erstes Diagramm',
+  'From an empty project to a million points.': 'Vom leeren Projekt zu einer Million Punkten.',
+  'Recipes': 'Rezepte',
+  'Load data, link charts, change gestures and colors.': 'Daten laden, Diagramme verknüpfen, Gesten und Farben ändern.',
+  'How it works': 'So funktioniert es',
+  'Why it is fast, and what happens to your rows.': 'Warum es schnell ist und was mit deinen Zeilen passiert.',
+  'Reference': 'Referenz',
+  'Every option, command and event.': 'Jede Option, jeder Befehl und jedes Ereignis.',
   'Copy the install command': 'Installationsbefehl kopieren',
   'Copy the example': 'Beispiel kopieren',
   'Copied': 'Kopiert',
+  'Not copied': 'Nicht kopiert',
   'Example': 'Beispiel',
   'More': 'Mehr',
   'Source on GitHub': 'Quellcode auf GitHub',
@@ -89,7 +109,7 @@ export const getOverviewTexts = createTexts({
   'Table': 'Tabelle',
   'Scroll, sort, and select every row, or flatten the rows until all of them fit on the screen.':
     'Scrolle, sortiere und wähle jede Zeile aus, oder mach die Zeilen flacher, bis alle auf den Bildschirm passen.',
-  'All rows at a glance': 'Alle Zeilen auf einen Blick',
+  'All rows at a glance': 'Alle Zeilen im Blick',
   'Multiple tables': 'Mehrere Tabellen',
   '50 turbines': '50 Windräder',
   'Areas': 'Flächen',
@@ -99,7 +119,6 @@ export const getOverviewTexts = createTexts({
   'Formulas': 'Formeln',
   'Pre-aggregated bars': 'Fertige Balken',
   'Streaming': 'Streaming',
-  'Server stream': 'Server-Stream',
   '{$chart} variants': 'Varianten: {$chart}',
   '{$chart} {$renderer} variants': 'Varianten: {$chart} mit {$renderer}',
   'Open scatter': 'Streudiagramm öffnen',
@@ -112,9 +131,3 @@ export const getOverviewTexts = createTexts({
     'Wo sich viele Zeilen ein Pixel teilen, lässt ein Diagramm weg, was andere verdecken, oder zeigt stattdessen die Dichte. Eine Auswahl nutzt trotzdem alle Zeilen. Quellen des Kartenbilds:',
   'modified': 'verändert',
 });
-
-/** Texts with links in them. */
-export const overviewLinkTexts = {
-  'm-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest: {#link}the documentation{/link} also comes as a single file for it.':
-    'm-charts liefert dir schnelle Bausteine, kein fertiges Dashboard. Den Rest kann dein Coding-Agent bauen: {#link}Die Doku{/link} gibt es für ihn auch als eine einzige Datei.',
-} as const;

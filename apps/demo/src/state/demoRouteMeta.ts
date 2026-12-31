@@ -4,8 +4,11 @@ import { SITE_URL } from '../pageMeta.ts';
 
 export const REPOSITORY_URL = 'https://github.com/MatthiasLettl/m-charts';
 /** The documentation belongs to the hosted site. `pnpm dev` only serves the demo. */
-export const getDocsUrl = (language: Language, theme: ThemePreference) =>
-  `${import.meta.env.DEV ? SITE_URL : ''}/docs/${language === 'en' ? '' : `${language}/`}${theme === 'system' ? '' : `?${THEME_PARAM_NAME}=${theme}`}`;
+export const getDocsUrl = (language: Language, theme: ThemePreference, page = '') =>
+  `${import.meta.env.DEV ? SITE_URL : ''}/docs/${language === 'en' ? '' : `${language}/`}${page && `${page}/`}${theme === 'system' ? '' : `?${THEME_PARAM_NAME}=${theme}`}`;
+
+/** All of it in one file, for agents. */
+export const DOCS_FILE_URL = `${import.meta.env.DEV ? SITE_URL : ''}/docs/llms-full.txt`;
 
 export function describeRouteVariant({
   barMode = false,

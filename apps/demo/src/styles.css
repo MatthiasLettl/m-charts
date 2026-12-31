@@ -73,7 +73,8 @@
   -moz-osx-font-smoothing: grayscale;
 }
 
-:root[data-theme="dark"] {
+/* The start page also has a part that is always dark. */
+[data-theme="dark"] {
   --background: #09090b;
   --foreground: #fafafa;
   --card: #111113;

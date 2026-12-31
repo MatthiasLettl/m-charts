@@ -356,6 +356,7 @@ Pages are Markdown with a few directives, each on a line of its own:
 | `::type{name="ClientDataFilter"}` | A type as code |
 | `::code{name="hover"}` | A code block of the English page, so that a German page does not repeat it |
 | `::source{name="drawOverlays"}` | A file from `src/examples/parts` |
+| `::download{}` | The box for coding agents, with the download of everything and the prompt from `agentPrompt.ts`, which the start page of the demo shows too |
 
 Every TypeScript block of an English page has a name, as in ` ```ts hover `. The check adds
 imports and the variables that the text explains, and compares the block with the

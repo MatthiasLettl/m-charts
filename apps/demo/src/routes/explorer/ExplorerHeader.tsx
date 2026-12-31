@@ -32,7 +32,7 @@ export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButt
   sentence: readonly [short: string, long: string] | null;
 }) {
   const t = useTexts(getExplorerTexts);
-  const docsUrl = useDocsUrl();
+  const docsUrl = useDocsUrl()();
   const gpuName = shortenGpuName(gpu?.gpu);
   const links = (
     <>

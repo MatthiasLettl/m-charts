@@ -9,6 +9,8 @@ import {
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
   PARALLEL_AXIS_MIN_DISPLAY_VALUE,
 } from '../../packages/m-charts/src/m-parallel/core/index.ts';
+import { AGENT_PROMPT } from '../../apps/docs/agentPrompt.ts';
+import { SLUGS } from '../../apps/docs/pages.ts';
 import { answerMapTiles } from './basemapTiles.ts';
 import { countRowTasks, readRowTasks } from './rowTasks.ts';
 import { chooseTheme } from './theme.ts';
@@ -168,8 +170,17 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       name: 'Explore millions of rows without giving up control',
     }),
   ).toBeVisible();
-  await expect(page.getByText('MIT license')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'MatthiasLettl/m-charts' })).toBeVisible();
+  await expect(page.getByText('Open source (MIT)')).toBeVisible();
+  // Every part of the documentation is a page that exists.
+  const docs = page.getByRole('region', { name: 'Read up on it' }).getByRole('listitem').getByRole('link');
+  await expect(docs).toHaveCount(4);
+  const pages = (await docs.evaluateAll((links) => links.map((link) => new URL((link as HTMLAnchorElement).href))))
+    .map(({ pathname, search }) => `${pathname}${search}`.replace(/^\/docs\/(.+)\/\?theme=dark$/u, '$1'));
+  expect(pages.filter((slug) => !SLUGS.includes(slug))).toEqual([]);
+  // Phones have no room for these two in the header.
+  const footer = page.getByRole('contentinfo');
+  await expect(footer.getByRole('link', { name: 'Explorer' })).toHaveAttribute('href', '/explorer?theme=dark');
+  await expect(footer.getByRole('link', { name: 'Lab' })).toHaveAttribute('href', '/lab?theme=dark');
   await expect(page.locator('.prototype-card-title')).toHaveText([
     'Scatter',
     'Lines',
@@ -186,7 +197,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 
   // The table draws the same way everywhere. Only the bars above it follow the choice.
   await expect(card('table').getByRole('link', { exact: true, name: 'Open table' })).toHaveAttribute('href', '/m-table?renderer=webgpu&points=1000000&theme=dark');
-  await expect(card('table').getByRole('group', { name: 'Table variants' }).getByRole('link')).toHaveCount(4);
+  await expect(card('table').getByRole('group', { name: 'Table variants' }).getByRole('link')).toHaveCount(3);
   await expect(card('table').getByRole('link', { name: 'Search names (Table)' })).toHaveAttribute('href', '/m-table?renderer=webgpu&table=people&theme=dark');
   await expect(card('table').getByRole('link', { name: 'All rows at a glance (Table)' }))
     .toHaveAttribute('href', '/m-table?renderer=webgpu&points=1000000&sort=fare.desc&view=overview&theme=dark');
@@ -220,7 +231,6 @@ test('overview links only custom plot routes and preserves theme', async ({ page
           '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&tables=multi&theme=dark',
         ],
         ['Streaming', '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Server stream', '/m-scatter?mode=hover&axis=x&renderer=webgpu&webgpuData=stream-function&theme=dark'],
       ],
     ],
     [
@@ -230,7 +240,6 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       [
         ['50 turbines', '/m-line?renderer=webgpu&points=1000000&turbines=50&theme=dark'],
         ['Streaming', '/m-line?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Server stream', '/m-line?renderer=webgpu&webgpuData=stream-function&theme=dark'],
         ['Areas', '/m-line?renderer=webgpu&viz=area&theme=dark'],
       ],
     ],
@@ -251,7 +260,6 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       [
         ['Multiple tables', '/m-histogram?renderer=webgpu&points=1000000&tables=multi&theme=dark'],
         ['Streaming', '/m-histogram?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Server stream', '/m-histogram?renderer=webgpu&webgpuData=stream-function&theme=dark'],
         ['Pre-aggregated bars', '/m-histogram?renderer=webgpu&histMode=bar&theme=dark'],
       ],
     ],
@@ -265,7 +273,6 @@ test('overview links only custom plot routes and preserves theme', async ({ page
           '/m-parallel?renderer=webgpu&points=1000000&tables=multi&theme=dark',
         ],
         ['Streaming', '/m-parallel?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Server stream', '/m-parallel?renderer=webgpu&webgpuData=stream-function&theme=dark'],
       ],
     ],
   ];
@@ -274,9 +281,9 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       card(chart).getByRole('link', { name: `Open ${title.toLowerCase()} (WebGPU)` }),
     ).toHaveAttribute('href', openHref);
     const group = variants(chart, title, 'WebGPU');
-    await expect(group.getByRole('link')).toHaveCount(links.length + 1);
+    await expect(group.getByRole('link')).toHaveCount(3);
     // Strong computers start with ten times as many rows.
-    await expect(group.getByRole('link', { name: 'Formulas' })).toHaveAttribute('href', /[?&]formulas=1&points=10{6,7}&theme=dark$/u);
+    if (links.length < 3) await expect(group.getByRole('link', { name: 'Formulas' })).toHaveAttribute('href', /[?&]formulas=1&points=10{6,7}&theme=dark$/u);
     for (const [name, href] of links) {
       await expect(
         group.getByRole('link', { exact: true, name: `${name} (${title}, WebGPU)` }),
@@ -320,7 +327,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       return { name: element.textContent?.trim(), style: style.outlineStyle };
     });
   for (const name of [
-    'Multiple tables (Scatter, WebGL2)', 'Streaming (Scatter, WebGL2)', 'Server stream (Scatter, WebGL2)', 'Formulas (Scatter, WebGL2)',
+    'Multiple tables (Scatter, WebGL2)', 'Streaming (Scatter, WebGL2)', 'Formulas (Scatter, WebGL2)',
     'Open scatter (WebGL2)',
   ]) {
     await page.keyboard.press('Tab');
@@ -366,14 +373,35 @@ test('the tour of the explorer plays once and stops when a step is picked', asyn
   await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('the start page copies the install command and the example', async ({ context, page }) => {
+test('the start page copies the install command, the prompt and the example, and offers the documentation as a file', async ({ context, page }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto('/');
-  await page.getByRole('button', { name: 'Copy the install command' }).click();
+  const install = page.getByRole('button', { name: 'Copy the install command' });
+  await expect(install).toHaveCount(2);
+  await install.first().click();
   await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('npm install @matthiaslettl/m-charts');
+  expect(await page.getByRole('region', { name: 'With your coding agent' }).locator('p[lang]').textContent()).toBe(AGENT_PROMPT);
+  await page.getByRole('button', { name: 'Copy prompt' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(AGENT_PROMPT);
+  const file = page.getByRole('link', { name: 'Download docs as a file' });
+  await expect(file).toHaveAttribute('href', /\/docs\/llms-full\.txt$/u);
+  await expect(file).toHaveAttribute('download', /^m-charts-\d+\.\d+\.\d+\.md$/u);
   await page.getByRole('button', { name: 'Copy the example' }).click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^import \{[^]*plot\.on\('selectionchange'/u);
+});
+
+test('the start page says when the browser refuses to copy', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new DOMException('Refused', 'NotAllowedError'));
+  });
+  await page.goto('/');
+  const file = page.getByRole('link', { name: 'Download docs as a file' });
+  const { x } = (await file.boundingBox())!;
+  await page.getByRole('button', { name: 'Copy prompt' }).click();
+  await expect(page.getByRole('button', { name: 'Not copied' })).toBeVisible();
+  expect((await file.boundingBox())!.x).toBe(x);
+  await expect(page.getByRole('button', { name: 'Copy prompt' })).toBeVisible();
 });
 
 test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }) => {
