@@ -32,7 +32,7 @@ interface ChartFamily {
   readonly title: string;
   /** Several tables or lines of the same size. */
   readonly many: Variant;
-  /** Stands in the place of the formulas. More than three links would need a second line. */
+  /** Stands in the place of the formulas. Three links fit on one line of most cards. */
   readonly other?: Variant;
 }
 
