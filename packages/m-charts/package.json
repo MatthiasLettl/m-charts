@@ -20,8 +20,8 @@
     "*.md"
   ],
   "keywords": [
-    "webgl2",
     "webgpu",
+    "webgl2",
     "charts",
     "visualization",
     "scatterplot",

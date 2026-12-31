@@ -424,10 +424,10 @@ any chart with an X and a Y axis. The charts add what they draw and hover, and d
 not import each other.
 
 The shared engine accepts a backend adapter for renderer construction and
-context/device lifecycle. The existing `m-scatter` factory supplies WebGL2;
-`m-scatter-webgpu` supplies WebGPU without importing either renderer into the
-shared engine. Lines and maps follow the same split with `m-line` and
-`m-line-webgpu`, and `m-map` and `m-map-webgpu`.
+context/device lifecycle. `m-scatter-webgpu` supplies WebGPU and the existing
+`m-scatter` factory WebGL2, without importing either renderer into the shared
+engine. Lines and maps follow the same split with `m-line-webgpu` and `m-line`,
+and `m-map-webgpu` and `m-map`.
 Renderer implementations remain in their respective `core` packages.
 
 The WebGPU entry point re-exports the WebGL2 scatter contract and keeps the same
@@ -437,14 +437,14 @@ import from `@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-sc
 and device recovery then report through the shared lifecycle events. Its
 creation-only renderer options and asynchronous startup gates are the documented
 backend-specific additions.
-The histogram engine follows the same separation: `m-histogram` remains the
-unchanged WebGL2-compatible entry point, while `m-histogram-webgpu` is its
-export/type superset and swaps in the asynchronous WebGPU renderer.
+The histogram engine follows the same separation: `m-histogram-webgpu` brings the
+asynchronous WebGPU renderer and is an export/type superset of `m-histogram`,
+which remains the unchanged WebGL2-compatible entry point.
 Both support the creation-only aggregation backend selector.
-Parallel follows the same compatibility model: `m-parallel` retains WebGL2
-with pairwise density aggregated in float textures, while `m-parallel-webgpu`
-injects asynchronous compute-shader density, exact selection finalization,
-rendered-line hover, and axis viewport rendering. Both share the density bins,
+Parallel follows the same compatibility model: `m-parallel-webgpu` injects
+asynchronous compute-shader density, exact selection finalization, rendered-line
+hover, and axis viewport rendering, while `m-parallel` retains WebGL2 with
+pairwise density aggregated in float textures. Both share the density bins,
 colors, automatic mode choice and creation options.
 Parallel Shift-hover through `@matthiaslettl/m-charts` highlights every active record within 3 CSS pixels
 of the pointer (or a caller's tighter tolerance), including overlapping paths
