@@ -1,5 +1,5 @@
 import { ArrowRight } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
 import { SegmentedControl, SegmentedControlItem } from '../../components/ui/segmented-control.tsx';
@@ -12,8 +12,7 @@ import { createThemeAwareTo } from '../../state/themeMode.ts';
 import { useWebgpuSupport, type WebgpuSupport } from '../../state/webgpuSupport.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
-import { LinkText } from '../../intl/LinkText.tsx';
-import { getOverviewTexts, overviewLinkTexts } from '../../intl/texts/overview.ts';
+import { getOverviewTexts } from '../../intl/texts/overview.ts';
 
 // scripts/capture-start-page.ts takes these pictures from the running charts.
 const PICTURES = import.meta.glob<string>('../../assets/card-*.webp', { eager: true, import: 'default' });
@@ -176,14 +175,18 @@ export function ChartGallery() {
         })}
       </div>
       <p className="m-0 mt-5 max-w-3xl text-sm leading-relaxed text-pretty text-muted-foreground">
-        <LinkText
-          german={overviewLinkTexts}
-          link={({ children }) => <a className={cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE)} href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">{children}</a>}
-          text="Where many rows share a pixel, a chart leaves out what others cover, or shows the density instead. Selections still use all rows. The picture of the map uses data from {#link}OpenStreetMap{/link}."
-        />
+        {t('Where many rows share a pixel, a chart leaves out what others cover, or shows the density instead. Selections still use all rows. Sources of the map picture:')}{' '}
+        <SourceLink href="https://versatiles.org">VersaTiles</SourceLink>,{' '}
+        <SourceLink href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</SourceLink>,{' '}
+        <SourceLink href="https://doi.org/10.5281/zenodo.7254221">ESA WorldCover 2021</SourceLink>{' '}
+        (<SourceLink href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</SourceLink>), {t('modified')}.
       </p>
     </section>
   );
+}
+
+function SourceLink({ children, href }: { children: ReactNode; href: string }) {
+  return <a className={cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE)} href={href} rel="noreferrer" target="_blank">{children}</a>;
 }
 
 function RendererChoice({ onChoose, renderer, support }: {

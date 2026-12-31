@@ -146,14 +146,13 @@ test('the histogram keeps its selection in the language menu, and the language i
 });
 
 test('messages about too many rows are in the language of the page', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
   await page.addInitScript(() => {
-    const { getParameter } = WebGL2RenderingContext.prototype;
-    WebGL2RenderingContext.prototype.getParameter = function (key) { return key === this.MAX_TEXTURE_SIZE ? 2048 : getParameter.call(this, key); };
+    // The least that every device has to offer.
+    Object.defineProperty(GPUSupportedLimits.prototype, 'maxStorageBufferBindingSize', { get: () => 2 ** 27 });
   });
-  for (const chart of ['m-scatter', 'm-parallel']) {
-    await page.goto(`/${chart}?renderer=webgl2&points=5000000&lang=de`);
-    await expect(page.getByRole('alert')).toContainText('Dieses Gerät schafft mit WebGL2 höchstens 4.194.304 Zeilen.');
-  }
+  await page.goto('/m-scatter?renderer=webgpu&points=40000000&lang=de');
+  await expect(page.getByRole('alert')).toContainText('Dieses Gerät kann mit WebGPU keine 40.000.000 Zeilen zeichnen.');
 });
 
 test('the header shows its long sentence only where all of it fits', async ({ page }) => {

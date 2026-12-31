@@ -16,8 +16,6 @@ export const problemsGerman = {
   'WebGL2 is unavailable in this browser.': 'WebGL2 ist in diesem Browser nicht verfügbar.',
   'This device cannot draw {$count :number} rows with WebGPU. Choose a smaller dataset.':
     'Dieses Gerät kann mit WebGPU keine {$count :number} Zeilen zeichnen. Wähle einen kleineren Datensatz.',
-  'This device supports up to {$count :number} rows per WebGL2 texture. Choose a smaller dataset or use WebGPU.':
-    'Dieses Gerät schafft mit WebGL2 höchstens {$count :number} Zeilen. Wähle einen kleineren Datensatz oder nutze WebGPU.',
   'This device does not have the memory for so many rows. Choose a smaller dataset.':
     'Dieses Gerät hat nicht genug Speicher für so viele Zeilen. Wähle einen kleineren Datensatz.',
   'The server did not send the rows. Try again later or choose another source.':

@@ -14,6 +14,11 @@ fast, and leaves the look and the behavior to you.
 
 ![Flights on a map and in a scatter plot, a histogram, parallel coordinates and a table, with the same selection highlighted in all of them](https://raw.githubusercontent.com/MatthiasLettl/m-charts/main/apps/demo/public/preview-explorer.jpg)
 
+<sub>Simulated flights. Map: [VersaTiles](https://versatiles.org),
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright),
+[ESA WorldCover 2021](https://doi.org/10.5281/zenodo.7254221)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), modified.</sub>
+
 **A good fit** if you have many rows, want your own design, or react to what people do in
 a chart. You style single rows, assign every gesture and listen to typed events. It works
 with any framework or none.
