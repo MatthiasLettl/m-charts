@@ -69,9 +69,8 @@ export function parseDemoRows(params: URLSearchParams, largeSizes: readonly numb
   return Number.isSafeInteger(rows) && rows > 0 ? Math.min(largeSizes.at(-1) ?? getDemoSizes().at(-1)!, rows) : SIZES[0]!;
 }
 
-/** Whether a renderer has to be asked first if it can draw so many rows. */
-const needsRowCheck = (rows: number, renderer: ResolvedDemoRenderer) =>
-  rows > (renderer === 'webgpu' ? ALWAYS_BOUND_ROWS : 2048 ** 2);
+/** Whether a renderer has to be asked first if it can draw so many rows. WebGL2 has no limit for them but the memory. */
+const needsRowCheck = (rows: number, renderer: ResolvedDemoRenderer) => renderer === 'webgpu' && rows > ALWAYS_BOUND_ROWS;
 
 /** Keeps the number apart from the text, so that a page can tell it in its language. */
 class RowsError extends RangeError {
@@ -83,7 +82,6 @@ class RowsError extends RangeError {
 /** Throws when the renderer cannot draw so many rows on this device. */
 export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): Promise<void> {
   if (!needsRowCheck(rows, renderer)) return;
-  if (renderer === 'webgl2') return checkWebglRows(rows);
   const { limits } = await diagnoseWebgpuSupport();
   // Without an adapter the chart shows its own message.
   if (limits !== undefined && Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) < rows * 4) {
@@ -131,19 +129,6 @@ export async function loadLargeRows<Rows>(rows: number, rowBytes: readonly numbe
   } catch (error) {
     // The browser has words of its own when it cannot allocate an array.
     throw error instanceof RangeError ? new Error(TOO_LARGE, { cause: error }) : error;
-  }
-}
-
-/** Scatter and parallel plots read one texture pixel per row. */
-function checkWebglRows(rows: number) {
-  const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 1;
-  const gl = canvas.getContext('webgl2', { powerPreference: 'high-performance' });
-  if (gl === null) throw new Error('WebGL2 is unavailable in this browser.');
-  const side = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
-  gl.getExtension('WEBGL_lose_context')?.loseContext();
-  if (rows > side * side) {
-    throw new RowsError('This device supports up to {$count :number} rows per WebGL2 texture. Choose a smaller dataset or use WebGPU.', side * side);
   }
 }
 

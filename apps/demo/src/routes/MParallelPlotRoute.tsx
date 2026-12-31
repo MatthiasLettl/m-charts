@@ -112,7 +112,7 @@ import {
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { LargeFilters } from '../components/LargeFilters.tsx';
 import { describeRouteVariant, parseStreamKind } from '../state/demoRouteMeta.ts';
-import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes, useRowCheck } from '../state/demoRows.ts';
+import { isLargeSize, loadLargeRows, parseDemoRows, ROWS_PARAM, useLargeSizes } from '../state/demoRows.ts';
 import { getFirstRows, listRows, NO_ROWS } from '../state/selectedRows.ts';
 import { loadSecondaryRows, PRIMARY_TABLE } from '../data/benchmarkTables.ts';
 import { getLargeViewOptions } from '../data/largeRows.ts';
@@ -492,9 +492,6 @@ export function MParallelPlotRoute() {
     setSeenStreamRendererKey(streamRendererKey);
     if (streamRendererKey !== null && datasetState.status === 'loaded') setDatasetState({ status: 'loading' });
   }
-  // This only holds back a stream, so a renderer switch keeps loaded rows.
-  const webglCapacityError = useRowCheck(expectedRenderer === 'webgl2' && webgpuStreamingKind !== 'function' ? webgpuPointCount : null, 'webgl2');
-  const waitsForCheck = webgpuStreaming && webglCapacityError !== null;
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const webgpuStreamingSource =
     datasetState.status === 'loaded' && datasetState.datasetKind === 'generated'
@@ -598,7 +595,6 @@ export function MParallelPlotRoute() {
   }, []);
 
   useEffect(() => {
-    if (waitsForCheck) return;
     let isActive = true;
     const startedAt = performance.now();
     const controller = new AbortController();
@@ -681,7 +677,6 @@ export function MParallelPlotRoute() {
     // A stream is consumed once. A renderer switch replays it from the start.
     streamRendererKey,
     tableMode,
-    waitsForCheck,
     webgpuPointCount,
     webgpuStreaming,
     webgpuStreamingKind,
@@ -1183,7 +1178,7 @@ export function MParallelPlotRoute() {
       <section className="workspace">
         <div className="workspace-grid parallel-workspace-grid">
           <section className="parallel-main-panel" aria-label={t('Parallel fast chart panel')}>
-            {datasetState.status === 'loading' && typeof webglCapacityError !== 'string' ? (
+            {datasetState.status === 'loading' ? (
               <div className="workspace-placeholder" role="status">
                 {t('Loading parallel dataset...')}{datasetState.share === undefined ? null : ` ${t.number(datasetState.share, { maximumFractionDigits: 0, style: 'percent' })}`}
               </div>
@@ -1193,12 +1188,7 @@ export function MParallelPlotRoute() {
                 {t.known(datasetState.message)}
               </div>
             ) : null}
-            {datasetState.status !== 'error' && typeof webglCapacityError === 'string' ? (
-              <div className="workspace-placeholder lc-status-error" role="alert">
-                {webglCapacityError}
-              </div>
-            ) : null}
-            {datasetState.status === 'loaded' && webglCapacityError === null ? (
+            {datasetState.status === 'loaded' ? (
               <>
                 {bufferState.status === 'building' || bufferState.status === 'idle' ? (
                   <div className="workspace-placeholder" role="status">

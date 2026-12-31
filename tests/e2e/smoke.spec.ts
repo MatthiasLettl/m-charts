@@ -1965,19 +1965,29 @@ test('m-scatter aggregate modes render sparse alternate x-axis values', async ({
   }
 });
 
-test('WebGL2 rejects oversized point textures before preparing large datasets', async ({ page }) => {
+test('WebGL2 draws more rows than a texture has pixels', async ({ page }) => {
+  test.setTimeout(120_000);
   await page.addInitScript(() => {
-    const original = WebGL2RenderingContext.prototype.getParameter;
-    WebGL2RenderingContext.prototype.getParameter = function (key) {
-      return key === this.MAX_TEXTURE_SIZE ? 4096 : original.call(this, key);
-    };
+    Object.defineProperty(navigator, 'deviceMemory', { value: 8 });
+    const { getParameter, texImage2D, texStorage2D } = WebGL2RenderingContext.prototype;
+    const refused: number[] = [];
+    const isTooLarge = (sides: readonly unknown[]) => sides.some((side) => Number(side) > 4096) && refused.push(...sides.map(Number)) > 0;
+    Object.assign(window, { refused });
+    Object.assign(WebGL2RenderingContext.prototype, {
+      getParameter(this: WebGL2RenderingContext, key: number) { return key === this.MAX_TEXTURE_SIZE ? 4096 : getParameter.call(this, key); },
+      texImage2D(this: WebGL2RenderingContext, ...values: unknown[]) { if (!isTooLarge(values.length > 6 ? values.slice(3, 5) : [])) Reflect.apply(texImage2D, this, values); },
+      texStorage2D(this: WebGL2RenderingContext, ...values: unknown[]) { if (!isTooLarge(values.slice(3, 5))) Reflect.apply(texStorage2D, this, values); },
+    });
   });
-  for (const chart of ['scatter', 'parallel']) {
-    await page.goto(`/m-${chart}?renderer=webgl2&points=25000000`);
-    await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
-    const sizes = page.getByTestId(`${chart}-webgpu-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`);
-    await sizes.getByRole('button', { name: '10M' }).click();
+  for (const [chart, shell, canvas] of [
+    ['scatter', 'scatter-fast-chart-shell', '.scatter-fast-webgl-canvas'], ['parallel', 'parallel-fast-chart-layout', '.parallel-fast-webgl-canvas-base'],
+  ] as const) {
+    await page.goto(`/m-${chart}?renderer=webgl2&points=17000000`);
+    await expect(page.getByTestId(shell)).toHaveAttribute('data-record-count', '17000000', { timeout: 50_000 });
+    await expect(page.getByTestId(shell)).toHaveAttribute('data-render-state', 'ready', { timeout: 50_000 });
+    await assertCanvasHasNonBackgroundPixels(page, canvas);
     await expect(page.getByRole('alert')).toHaveCount(0);
+    expect(await page.evaluate(() => (window as unknown as { refused: number[] }).refused)).toEqual([]);
   }
 });
 
@@ -2270,27 +2280,6 @@ test('m-parallel replays a local stream after each renderer switch', async ({ pa
   expect(await page.evaluate(() => (window as unknown as { __streamSwitchErrors: string[] }).__streamSwitchErrors)).toEqual([]);
 });
 
-test('m-parallel retries a failed WebGL2 capacity check after a renderer switch', async ({ page }) => {
-  test.skip(
-    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
-    'The WebGPU option is disabled without a WebGPU adapter.',
-  );
-  await page.addInitScript(() => {
-    const original = WebGL2RenderingContext.prototype.getParameter;
-    WebGL2RenderingContext.prototype.getParameter = function (key) {
-      return key === this.MAX_TEXTURE_SIZE ? 4096 : original.call(this, key);
-    };
-  });
-  await page.goto('/m-parallel?renderer=webgl2&points=25000000');
-  await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
-  await page.getByTestId('renderer-switch').locator('[role="radio"][value="webgpu"]').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('renderer')).toBe('webgpu');
-  await expect(page.getByTestId('parallel-fast-chart-layout')).toHaveAttribute('data-record-count', '25000000', { timeout: 60_000 });
-  await expect(page.getByText('rows per WebGL2 texture')).toHaveCount(0);
-  await page.getByTestId('renderer-switch').locator('[role="radio"][value="webgl2"]').click();
-  await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
-});
-
 test('m-parallel applies a theme change made while a renderer switch starts the new plot', async ({ page }) => {
   test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
   await gateWebgpuAdapter(page);
@@ -2312,32 +2301,6 @@ test('m-parallel applies a theme change made while a renderer switch starts the 
   await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
   await expect.poll(() => readCanvasCornerPixel(page, '.parallel-fast-webgpu-canvas-base'))
     .toEqual(PLOT_LIGHT_BACKGROUND);
-});
-
-test('m-parallel checks WebGL2 limits before reloading a stream on an explicit switch', async ({ page }) => {
-  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
-  test.setTimeout(120_000);
-  await page.addInitScript(() => {
-    const getParameter = WebGL2RenderingContext.prototype.getParameter;
-    WebGL2RenderingContext.prototype.getParameter = function (key) {
-      return key === this.MAX_TEXTURE_SIZE ? 2048 : getParameter.call(this, key);
-    };
-  });
-  await countRowTasks(page);
-  await page.goto('/m-parallel?renderer=webgpu&points=10000000&webgpuData=stream-local');
-  const chart = page.getByTestId('parallel-fast-chart-layout');
-  const rendererSwitch = page.getByTestId('renderer-switch');
-  await expect(chart).toHaveAttribute('data-renderer', 'webgpu-parallel-density', { timeout: 60_000 });
-  await expect(rendererSwitch).toHaveAttribute('data-resolved-renderer', 'webgpu');
-  await expect(page.getByTestId('parallel-webgpu-stream-progress')).toHaveAttribute('data-loaded-count', '10000000', { timeout: 60_000 });
-  const tasks = await readRowTasks(page);
-  expect(tasks).toBeGreaterThan(100);
-
-  // The WebGPU plot is still mounted when WebGL2 is requested. The reload must
-  // use the requested renderer, not the one the old plot resolved.
-  await rendererSwitch.locator('[role="radio"][value="webgl2"]').click();
-  await expect(page.getByRole('alert')).toContainText('4,194,304 rows per WebGL2 texture');
-  expect(await readRowTasks(page)).toBe(tasks);
 });
 
 test('m-parallel axes never show the same label twice', async ({ page }) => {
