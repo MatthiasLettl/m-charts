@@ -92,7 +92,7 @@ export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): P
 }
 
 /** Asks the graphics card for the memory of so many rows, and gives it back. */
-async function hasGpuMemory(rows: number, rowBytes: readonly number[]): Promise<boolean> {
+export async function hasGpuMemory(rows: number, rowBytes: readonly number[]): Promise<boolean> {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   const size = rows * Math.max(...rowBytes);
   if (adapter === null || Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) < size) return false;

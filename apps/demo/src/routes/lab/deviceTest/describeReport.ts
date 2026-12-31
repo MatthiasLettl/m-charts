@@ -27,12 +27,15 @@ export function describeHeadline(report: TestReport, t: LabTexts): string {
   if (report.end === 'resized') return t('The test stopped because the size of the chart or the screen changed.');
   if (report.end === 'aborted') return best === null ? t('Test cancelled.') : t('Cancelled. Smooth up to {$count :number} points so far.', { count: best });
   if (best === null) return t('Even the smallest level was too much for this device.');
-  return report.end === 'top' && report.later === null ? t('No limit found up to {$count :number} points.', { count: best }) : t('Smooth up to {$count :number} points.', { count: best });
+  if (report.end === 'top' && report.later === null && report.blockedAt === null) return t('No limit found up to {$count :number} points.', { count: best });
+  // The other reasons may have nothing to do with the number of points.
+  return report.end === 'failed' || (report.end === 'top' && report.later !== null) ? t('Smooth up to {$count :number} points.', { count: best })
+    : t('Limit reached: smooth up to {$count :number} points.', { count: best });
 }
 
 /** Why it ended there, and what else to know about the numbers. */
 export function describeNotes(report: TestReport, { isSoftware }: DeviceInfo, t: LabTexts): readonly string[] {
-  const { cause, end, failedAt, later, limitMs, screenMs, slowdown, steps, variants } = report;
+  const { blockedAt, cause, end, failedAt, later, limitMs, next, screenMs, slowdown, steps, variants } = report;
   const count = failedAt ?? 0;
   const hasBoth = variants.some(({ isSmall }) => isSmall) && variants.some(({ count: all }) => all < count);
   const notes = [
@@ -43,6 +46,9 @@ export function describeNotes(report: TestReport, { isSoftware }: DeviceInfo, t:
     end === 'memory' ? t('At {$count :number} points, the memory ran out.', { count }) : null,
     end === 'lost' ? t('At {$count :number} points, the graphics card gave up.', { count }) : null,
     end === 'failed' ? t('At {$count :number} points, the chart did not start.', { count }) : null,
+    end === 'closed' ? t('At {$count :number} points, the browser closed the page. That is probably where its memory ends.', { count }) : null,
+    blockedAt === null ? null : t('For {$count :number} points, this browser gets too little memory on the graphics card.', { count: blockedAt }),
+    end === 'top' && later === null && blockedAt === null && next.length === 0 ? t('The test ends here. This is not the limit of the device.') : null,
     cause === 'pixels' ? t('A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.') : null,
     cause === 'points' ? t('A quarter of the points helped most: the number of points is the limit.') : null,
     cause === 'renderer' ? t('The other renderer helped most. You can switch in the header.') : null,
@@ -52,6 +58,7 @@ export function describeNotes(report: TestReport, { isSoftware }: DeviceInfo, t:
       : t('Neither fewer pixels nor fewer points helped much. Other programs or the processor may be the limit.'),
     later === 'memory' ? t('After that, the memory ran out, and the test ended there.') : null,
     later === 'lost' ? t('After that, the graphics card gave up, and the test ended there.') : null,
+    later === 'closed' ? t('After that, the browser closed the page, probably for lack of memory, and the test ended there.') : null,
     later === 'failed' ? t('After that, the first level did not start again.') : null,
     isSoftware ? t('This browser draws without the graphics card. With one it would be much faster.') : null,
     slowdown !== null && slowdown > SLOWER ? t('At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.', {

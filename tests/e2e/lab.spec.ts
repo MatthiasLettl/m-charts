@@ -291,7 +291,7 @@ test('the device test finishes with numbers to copy', async ({ context, page }) 
   // It is no crash.
   await page.reload();
   await expect(page.getByTestId('lab-test-start')).toBeVisible();
-  await expect(page.getByTestId('lab-test-crash')).toHaveCount(0);
+  await expect(page.getByTestId('lab-test-result')).toHaveCount(0);
 });
 
 test('the device test stops within a second, and when the page is hidden', async ({ page }) => {
@@ -335,13 +335,21 @@ test('the device test stops within a second, and when the page is hidden', async
   await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the size of the chart or the screen changed.');
 });
 
-test('after a crash, the device test tells where the last one ended', async ({ page }) => {
-  await page.addInitScript(() => { if (sessionStorage.getItem('seen') === null) { sessionStorage.setItem('m-charts-lab-test', '25000000'); sessionStorage.setItem('seen', 'yes'); } });
+test('after a crash, the device test shows the results so far and where it ended', async ({ page }) => {
+  test.setTimeout(90_000);
   await open(page, 'experiment=test&renderer=webgl2');
-  await expect(page.getByTestId('lab-test-crash')).toContainText('25,000,000');
+  await page.getByTestId('lab-test-start').click();
+  await expect(page.getByTestId('lab-test-live').getByRole('row')).not.toHaveCount(0, { timeout: 60_000 });
+  // Only a browser that closes the page leaves this behind.
+  const left = await page.evaluate(() => sessionStorage.getItem('m-charts-lab-test')!);
+  await page.goto('/');
+  await page.evaluate((result) => sessionStorage.setItem('m-charts-lab-test', result), left);
+  await open(page, 'experiment=test&renderer=webgl2');
+  await expect(page.getByTestId('lab-test-result')).toContainText('Limit reached: smooth up to');
+  await expect(page.getByTestId('lab-test-card')).toContainText('the browser closed the page');
   await page.reload();
   await expect(page.getByTestId('lab-test-start')).toBeVisible();
-  await expect(page.getByTestId('lab-test-crash')).toHaveCount(0);
+  await expect(page.getByTestId('lab-test-result')).toHaveCount(0);
 });
 
 /** While `isFull` is set, the browser has no memory for rows. */

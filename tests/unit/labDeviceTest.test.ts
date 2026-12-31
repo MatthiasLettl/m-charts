@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 
 import { getLabTexts } from '../../apps/demo/src/intl/texts/lab.ts';
 import { easeInOut, fitSpan, getFarthestSpan, getFlightPlace, stayInSky, toPlace, toViewport } from '../../apps/demo/src/routes/lab/camera.ts';
-import { createCrashGuard } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
+import { createCrashGuard, type TestResult } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, writeReport, type DeviceInfo } from '../../apps/demo/src/routes/lab/deviceTest/describeReport.ts';
-import { findCause, runDeviceTest, type DeviceTestSetup, type Step, type StepResult } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
+import { findCause, runDeviceTest, type DeviceTestSetup, type Step, type StepResult, type TestReport } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
 import { createFrameMeter, getGaps, isNewPicture, isPicture, quantile, readDrawnPoints } from '../../apps/demo/src/state/frameMeter.ts';
 import { moveRange } from '../../apps/demo/src/routes/lab/steering.ts';
 import { getColumns, getTiles } from '../../apps/demo/src/routes/lab/wall.ts';
@@ -175,9 +175,19 @@ assert.equal(findCause('slow', base, [result({ count: 1000, isOtherRenderer: tru
 // The words say what happened, and that a sample is a sample.
 const t = getLabTexts('en');
 const device: DeviceInfo = { gpu: 'Test GPU', info: { renderer: 'webgpu' } as DeviceInfo['info'], isSoftware: false, looks: 'points', pixels: [100, 50], renderer: 'webgpu' };
-assert.equal(describeHeadline(slow.report, t), 'Smooth up to 10,000 points.');
+assert.equal(describeHeadline(slow.report, t), 'Limit reached: smooth up to 10,000 points.');
 assert.equal(describeHeadline(fast.report, t), 'No limit found up to 100,000 points.');
 assert.equal(describeHeadline(broken.report, t), 'Even the smallest level was too much for this device.');
+// The end of the test is not the limit of the device, unless the graphics card has no room for more.
+const END = 'The test ends here. This is not the limit of the device.';
+assert.ok(describeNotes(fast.report, device, t).includes(END) && !describeNotes(slow.report, device, t).includes(END));
+const open = await test((step) => result(step), undefined, { lookAhead: async () => ({ blockedAt: null, next: [500_000] }) });
+assert.deepEqual([open.report.next, describeHeadline(open.report, t), describeNotes(open.report, device, t).includes(END)], [[500_000], 'No limit found up to 100,000 points.', false]);
+const blocked = await test((step) => result(step), undefined, { lookAhead: async () => ({ blockedAt: 500_000, next: [] }) });
+assert.equal(describeHeadline(blocked.report, t), 'Limit reached: smooth up to 100,000 points.');
+assert.ok(describeNotes(blocked.report, device, t).includes('For 500,000 points, this browser gets too little memory on the graphics card.'));
+// Nobody asks for more after a level that did not work.
+await test((step) => result(step, { slowestMs: step.count > 50_000 ? 90 : 17 }), undefined, { lookAhead: () => assert.fail('asked') });
 assert.ok(describeNotes(warm.report, device, t).some((note) => note.includes('slower')));
 // The pictures per second can be fine while single ones take too long. The words name what counted.
 assert.ok(describeNotes(slow.report, device, t).some((note) => note.includes('longer than 35\u00A0ms')));
@@ -207,12 +217,23 @@ for (const isBetter of [true, false]) {
 }
 assert.match(writeReport(slow.report, device, getLabTexts('de')), /Test GPU · 100 × 50 px/u);
 
-// A level that never finished is known until someone cleared it.
+// The browser can close the page at any time. The report until then says where.
+const closed: TestReport[] = [];
+await test((step) => result(step, { slowestMs: step.count > 50_000 ? 90 : 17 }), undefined, { onStep: (_step, _phase, _results, ifClosed) => { closed.push(structuredClone(ifClosed)); } });
+assert.deepEqual(closed.slice(0, 4).map(({ end, failedAt, later, steps }) => [end, failedAt, later, steps.length]), [['closed', 1000, null, 0], ['closed', 10_000, null, 1], ['closed', 100_000, null, 2], ['closed', 100_000, null, 2]]);
+assert.deepEqual([describeHeadline(closed[1]!, t), describeNotes(closed[1]!, device, t)[0]], ['Limit reached: smooth up to 1,000 points.', 'At 10,000 points, the browser closed the page. That is probably where its memory ends.']);
+// While it looks for the reason or repeats the first level, the limit is already known.
+assert.ok(closed.length === 8 && closed.slice(4).every(({ end, failedAt, later }) => end === 'slow' && failedAt === 100_000 && later === 'closed'));
+
+// The result of a test that never finished is there until someone cleared it.
 const store = new Map<string, string>();
 const guard = createCrashGuard(() => ({ getItem: (key) => store.get(key) ?? null, removeItem: (key) => { store.delete(key); }, setItem: (key, value) => { store.set(key, value); } }));
-guard.enter(5000);
-assert.equal(guard.read(), 5000);
+const unfinished: TestResult = { device, report: closed[1]! };
+guard.enter(unfinished);
+assert.deepEqual(guard.read(), unfinished);
 guard.clear();
+assert.equal(guard.read(), null);
+store.set('m-charts-lab-test', '25000000');
 assert.equal(guard.read(), null);
 assert.equal(createCrashGuard(() => { throw new Error('refused'); }).read(), null);
 
