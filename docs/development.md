@@ -30,7 +30,7 @@ the same flights without logo and headline for pages elsewhere. The sources of t
 too small to read there, so such a page has to name them next to the picture:
 [VersaTiles](https://versatiles.org),
 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) and
-[ESA WorldCover 2021](https://esa-worldcover.org/en/data-access)
+[ESA WorldCover 2021](https://doi.org/10.5281/zenodo.7254221)
 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 
 The demo routes are:
@@ -78,7 +78,10 @@ The demo routes are:
   number of points until two runs in a row are too slow, then looks for the reason with
   a quarter of the pixels, a quarter of the points and the other renderer. Its points take
   five bytes each: two for each coordinate, on a grid, and one that tells the color. The
-  test never starts by itself.
+  test never starts by itself. It goes to 100 million points, or to 25 million on small
+  devices. A button goes on to a billion, or to 250 million with WebGL2, after the graphics
+  card was asked for the memory. Computers that are not known to be strong go one level at a
+  time. `crashGuard.ts` keeps the results in case that the browser closes the page.
 - `/m-scatter`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel` and `/m-table`, one route per chart, plus
   `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
   `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top

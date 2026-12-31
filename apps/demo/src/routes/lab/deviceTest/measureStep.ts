@@ -81,6 +81,17 @@ function countPictures() {
   };
 }
 
+/** Asks now and then. Reading a pixel would stop the page until the graphics card is done, and with it the button to cancel. */
+export async function waitForWebgl(gl: WebGL2RenderingContext, signal: AbortSignal) {
+  const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+  gl.flush();
+  while (fence !== null && gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+    await wait(0, signal);
+    signal.throwIfAborted();
+  }
+  gl.deleteSync(fence);
+}
+
 /** Waits until the graphics card has done all it was asked for. */
 async function drain({ plot }: Sky, host: HTMLElement, signal: AbortSignal) {
   if ('waitForGpuIdle' in plot) await until((plot.waitForGpuIdle as () => Promise<void>)(), signal);
@@ -88,14 +99,7 @@ async function drain({ plot }: Sky, host: HTMLElement, signal: AbortSignal) {
   for (const canvas of host.querySelectorAll('canvas')) {
     const gl = canvas.getContext('webgl2');
     if (gl === null) continue;
-    // Asks now and then. Reading a pixel would stop the page until the picture is there, and with it the button to cancel.
-    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    gl.flush();
-    while (fence !== null && gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) {
-      await wait(0, signal);
-      signal.throwIfAborted();
-    }
-    gl.deleteSync(fence);
+    await waitForWebgl(gl, signal);
     // WebGL2 says so only when asked, and goes on with an empty buffer.
     if (gl.getError() === gl.OUT_OF_MEMORY) throw new RangeError('The graphics card is out of memory.');
   }

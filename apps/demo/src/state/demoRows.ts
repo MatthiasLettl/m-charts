@@ -92,17 +92,23 @@ export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): P
 }
 
 /** Asks the graphics card for the memory of so many rows, and gives it back. */
-async function hasGpuMemory(rows: number, rowBytes: readonly number[]): Promise<boolean> {
+export async function hasGpuMemory(rows: number, rowBytes: readonly number[], signal?: AbortSignal): Promise<boolean> {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   const size = rows * Math.max(...rowBytes);
   if (adapter === null || Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) < size) return false;
   const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize: size, maxStorageBufferBindingSize: size } });
-  device.pushErrorScope('out-of-memory');
-  for (const bytes of rowBytes) device.createBuffer({ size: Math.ceil(rows * bytes / 4) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
-  const error = await device.popErrorScope();
-  // Its buffers go with it.
-  device.destroy();
-  return error === null;
+  const free = () => device.destroy();
+  try {
+    signal?.throwIfAborted();
+    signal?.addEventListener('abort', free);
+    device.pushErrorScope('out-of-memory');
+    for (const bytes of rowBytes) device.createBuffer({ size: Math.ceil(rows * bytes / 4) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
+    return await device.popErrorScope() === null;
+  } finally {
+    signal?.removeEventListener('abort', free);
+    // Its buffers go with it.
+    free();
+  }
 }
 
 /**

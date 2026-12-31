@@ -1,4 +1,4 @@
-import { Check, ChevronsUp, Copy, Gauge, RotateCcw, SlidersHorizontal, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronsUp, Copy, Gauge, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
@@ -9,13 +9,15 @@ import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
 import { shortenGpuName } from '../../state/demoGpu.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
-import { useLargeSizes } from '../../state/demoRows.ts';
+import { getLargeSizes, hasGpuMemory } from '../../state/demoRows.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
-import { createCrashGuard } from './deviceTest/crashGuard.ts';
+import { createCrashGuard, type TestResult } from './deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
 import { describeSwarm } from './deviceTest/describeSwarm.ts';
+import { findNextLevels } from './deviceTest/findNextLevels.ts';
+import { hasWebglMemory } from './deviceTest/hasWebglMemory.ts';
 import { GraphicsLostError, measureScreen, measureStep, until } from './deviceTest/measureStep.ts';
-import { runDeviceTest, type Step, type StepResult, type StopReason, type TestReport } from './deviceTest/runDeviceTest.ts';
+import { runDeviceTest, type Outlook, type Step, type StepResult, type StopReason, type TestReport } from './deviceTest/runDeviceTest.ts';
 import { LabChoice } from './LabControls.tsx';
 import { PROGRESS } from './progress.ts';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
@@ -25,16 +27,18 @@ import { findWebgpuProblem, IN_SOFTWARE, NOT_STARTED } from './webgpuAdapter.ts'
 import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } from './useLabRun.ts';
 
 const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000, 50_000_000, 100_000_000] as const;
-/** Only after asking, as they need a lot of memory. */
-const HUGE_LEVELS = [250_000_000, 500_000_000, 1_000_000_000] as const;
-/** The largest one that fits into a texture of WebGL2. */
-const MAX_WEBGL_COUNT = HUGE_LEVELS[0];
-const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000] as const;
+const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as const;
+/** The next level would take two buffers of 2 GB with WebGL2. */
+const MAX_WEBGL_COUNT = 250_000_000;
+/** Only after asking, as they need a lot of memory. Small devices get to the first ones that way, too. */
+const HUGE_LEVELS = [50_000_000, 100_000_000, MAX_WEBGL_COUNT, 500_000_000, 1_000_000_000] as const;
 /** Without a graphics card the page stands still for each picture, so these are small enough to cancel at any time. */
 const CPU_LEVELS = [1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000] as const;
 const LOOKS = ['points', 'density'] as const;
-/** The least it takes: coordinates and lights, in the page and on the graphics card. */
-const BYTES_PER_POINT = 10;
+/** The least it takes: coordinates and lights, in the page and on the graphics card. WebGL2 needs wider coordinates there. */
+const BYTES_PER_POINT = { webgl2: 14, webgpu: 10 } as const;
+/** Of the coordinates and lights on the graphics card with WebGPU. */
+const ROW_BYTES = [2, 2, 1] as const;
 
 type Phase = 'cause' | 'levels' | 'repeat';
 interface Running {
@@ -46,6 +50,9 @@ interface Running {
 }
 
 const guard = createCrashGuard();
+
+/** Without shared memory or a graphics card there is nothing more, and nobody knows why when the question fails. */
+const END: Outlook = { blockedAt: null, next: [] };
 
 type Pixels = DeviceInfo['pixels'];
 /** Those of the picture, without the room for axes. */
@@ -64,8 +71,8 @@ export function DeviceTestExperiment() {
   const [running, setRunning] = useState<Running | null>(null);
   /** What the running level draws with. The other renderer has its turn, too. */
   const [levelInfo, setLevelInfo] = useState<PlotInfo | null>(null);
-  const [done, setDone] = useState<{ readonly device: DeviceInfo; readonly report: TestReport } | null>(null);
-  const [crashedAt, setCrashedAt] = useState(guard.read);
+  /** At first the result of a test that ended with the page. */
+  const [done, setDone] = useState<TestResult | null>(guard.read);
   const testRef = useRef<AbortController | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   /** Whoever wants to change the test goes on at its button, once that is there. */
@@ -117,7 +124,6 @@ export function DeviceTestExperiment() {
     document.addEventListener('visibilitychange', hide, { signal });
     // Leaving the page is no crash.
     window.addEventListener('pagehide', guard.clear, { signal });
-    setCrashedAt(null);
     setDone(null);
     setLevelInfo(info);
     setRunning({ phase: 'screen', results: before, share: 0.02, step: null });
@@ -155,13 +161,24 @@ export function DeviceTestExperiment() {
       before, counts, screenMs, signal,
       hasOtherRenderer: (count) => canCompare && (info.renderer !== 'webgpu' || count <= MAX_WEBGL_COUNT),
       explain: (error) => (isMemoryError(error) ? 'memory' : error instanceof GraphicsLostError ? 'lost' : 'failed'),
-      async measure(step, stepSignal) {
-        guard.enter(step.count);
-        return measureStep(step, { looks, meter, onStart: setLevelInfo, renderer: info.renderer, signal: stepSignal, stage, themeMode });
+      async lookAhead(getIfClosed) {
+        if (!globalThis.crossOriginIsolated || isSoftware) return END;
+        const isWebgpu = info.renderer === 'webgpu';
+        return until(findNextLevels({
+          hasRoom(count) {
+            guard.enter({ device, report: getIfClosed(count) });
+            return isWebgpu ? hasGpuMemory(count, ROW_BYTES, signal) : hasWebglMemory(count, signal);
+          },
+          // Browsers hide how much memory and how many cores there are, so others go on one level at a time.
+          isStrong: !isSmall && getLargeSizes().at(-1) === HUGE_LEVELS.at(-1),
+          last: counts.at(-1)!, levels: HUGE_LEVELS.filter((count) => isWebgpu || count <= MAX_WEBGL_COUNT), signal,
+        }), signal).catch(() => END);
       },
-      onStep(step, phase, results) {
+      measure: (step, stepSignal) => measureStep(step, { looks, meter, onStart: setLevelInfo, renderer: info.renderer, signal: stepSignal, stage, themeMode }),
+      onStep(step, phase, results, ifClosed) {
         const share = phase === 'levels' ? (results.length - before.length + 0.5) / (counts.length + 1) : (counts.length + 0.5) / (counts.length + 1);
         if (signal.aborted) return;
+        guard.enter({ device, report: ifClosed });
         setRunning({ phase, results: [...results], share, step });
       },
     });
@@ -184,10 +201,8 @@ export function DeviceTestExperiment() {
   }, [create]);
 
   const levels = isSoftware ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
-  const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
-  const mostCount = Math.max(MAX_WEBGL_COUNT, ...useLargeSizes(info?.renderer === 'webgpu'));
-  const canGoOn = globalThis.crossOriginIsolated && done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
+  const next = done?.report.end === 'top' && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks ? done.report.next : [];
   return (
     <Stage
       background={toCssColor(SKY[themeMode])}
@@ -227,12 +242,6 @@ export function DeviceTestExperiment() {
           <div className="w-full max-w-[46rem] rounded-2xl border border-border bg-card p-5 text-foreground shadow-lg max-[24rem]:p-4 sm:p-7" data-testid="lab-test-card">
             {done === null ? (
               <>
-                {crashedAt === null ? null : (
-                  <p className="m-0 mb-5 flex gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm" data-testid="lab-test-crash" role="status">
-                    <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
-                    {t('Last time the page closed at {$count :number} points. That is probably where the memory of this browser ends.', { count: crashedAt })}
-                  </p>
-                )}
                 <h2 className="m-0 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{t('How many points can this device handle?')}</h2>
                 <p className="m-0 mt-3 text-[0.9375rem] leading-relaxed text-pretty text-muted-foreground">
                   {t('The test flies through a galaxy of {$from :number} to {$to :number} points and measures every picture. It usually takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
@@ -254,8 +263,8 @@ export function DeviceTestExperiment() {
                   isChangingRef.current = true;
                   setDone(null);
                 }}
-                mostCount={mostCount}
-                onMore={canGoOn ? () => void start(HUGE_LEVELS.filter((count) => count <= mostCount), done.report.steps) : null}
+                mostCount={next.at(-1) ?? null}
+                onMore={() => void start(next, done.report.steps)}
                 report={done.report}
                 t={t}
               />
@@ -295,7 +304,7 @@ function LiveResults({ results, t }: { results: readonly StepResult[]; t: LabTex
 }
 
 function Result({ device, isReady, mostCount, onAgain, onChange, onMore, report, t }: {
-  device: DeviceInfo; isReady: boolean; mostCount: number; onAgain: () => void; onChange: () => void; onMore: (() => void) | null; report: TestReport; t: LabTexts;
+  device: DeviceInfo; isReady: boolean; mostCount: number | null; onAgain: () => void; onChange: () => void; onMore: () => void; report: TestReport; t: LabTexts;
 }) {
   const [isCopied, setIsCopied] = useState(false);
   const text = useMemo(() => writeReport(report, device, t), [device, report, t]);
@@ -307,6 +316,11 @@ function Result({ device, isReady, mostCount, onAgain, onChange, onMore, report,
         {[device.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2', device.gpu, `${device.pixels[0]} × ${device.pixels[1]} px`, device.looks === 'density' ? t('Density') : t('Points')].filter((part) => part !== null).join(' · ')}
       </p>
       <h2 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-balance outline-hidden sm:text-3xl" data-testid="lab-test-result" ref={takeFocus} tabIndex={-1}>{headline}</h2>
+      {mostCount === null ? null : (
+        <Button className="mt-4 h-auto min-h-9 max-w-full py-2 whitespace-normal max-sm:w-full" data-testid="lab-test-more" disabled={!isReady} onClick={onMore}>
+          <ChevronsUp aria-hidden="true" />{t('Go on to {$count} (at least {$gigabytes :number} GB of memory)', { count: t.compact(mostCount), gigabytes: mostCount * BYTES_PER_POINT[device.renderer] / 1e9 })}
+        </Button>
+      )}
       {steps.length === 0 ? null : (
         <div className="-mx-5 mt-5 overflow-x-auto px-5 max-[24rem]:-mx-4 max-[24rem]:px-4 sm:-mx-7 sm:px-7">
           <table className="w-full border-collapse text-[0.8125rem] tabular-nums max-[24rem]:text-xs sm:whitespace-nowrap">
@@ -348,6 +362,7 @@ function Result({ device, isReady, mostCount, onAgain, onChange, onMore, report,
       <div className="mt-6 flex flex-wrap gap-2">
         <Button
           data-testid="lab-test-copy"
+          variant={mostCount === null ? 'default' : 'outline'}
           onClick={() => {
             void navigator.clipboard?.writeText(text).then(() => {
               setIsCopied(true);
@@ -357,11 +372,6 @@ function Result({ device, isReady, mostCount, onAgain, onChange, onMore, report,
         >
           {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{isCopied ? t('Copied') : t('Copy result')}
         </Button>
-        {onMore === null ? null : (
-          <Button data-testid="lab-test-more" disabled={!isReady} onClick={onMore} variant="outline">
-            <ChevronsUp aria-hidden="true" />{t('Go on to {$count} (at least {$gigabytes :number} GB of memory)', { count: t.compact(mostCount), gigabytes: mostCount * BYTES_PER_POINT / 1e9 })}
-          </Button>
-        )}
         <Button disabled={!isReady} onClick={onAgain} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>
         <Button data-testid="lab-test-change" onClick={onChange} variant="outline"><SlidersHorizontal aria-hidden="true" />{t('Change the test')}</Button>
       </div>

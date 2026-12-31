@@ -21,15 +21,26 @@ export interface StepResult extends Step {
   readonly startMs: number;
 }
 
-/** Why the test stopped where it did. `mixed` when both runs had problems, but not the same one. */
-export type EndReason = LevelProblem | Problem | StopReason | 'mixed' | 'top';
+/**
+ * Why the test stopped where it did. `mixed` when both runs had problems, but not the same one, and `closed` when the browser
+ * closed the page.
+ */
+export type EndReason = LevelProblem | Problem | StopReason | 'closed' | 'mixed' | 'top';
 /** Pictures came too slowly, new points followed too late, or the complete picture took too long. */
 type LevelProblem = 'incomplete' | 'late' | 'slow';
 /** What an error of a level means. */
 export type Problem = 'failed' | 'lost' | 'memory';
 export type Cause = 'points' | 'pixels' | 'renderer' | 'unknown';
 
-export interface TestReport {
+/** What comes after the last level, when that one worked. */
+export interface Outlook {
+  /** The next level, when the graphics card has no room for it. It did not run. */
+  readonly blockedAt: number | null;
+  /** The levels that the test can go on with. */
+  readonly next: readonly number[];
+}
+
+export interface TestReport extends Outlook {
   /** Null when there is no limit to explain. */
   readonly cause: Cause | null;
   readonly end: EndReason;
@@ -38,7 +49,7 @@ export interface TestReport {
   /** One picture in twenty may take longer than this many milliseconds. */
   readonly limitMs: number;
   /** What ended the test after its last level, while it looked for the cause or ran the first level again. */
-  readonly later: Problem | null;
+  readonly later: Problem | 'closed' | null;
   /** Milliseconds between two pictures of the screen. */
   readonly screenMs: number;
   readonly steps: readonly StepResult[];
@@ -66,8 +77,11 @@ export interface DeviceTestSetup {
   /** Whether the other renderer can draw so many points. */
   readonly hasOtherRenderer: (count: number) => boolean;
   readonly explain: (error: unknown) => Problem;
+  /** Asked once, after a last level that worked. `getIfClosed` is the report in case that the browser closes the page while asked for `count` points. */
+  readonly lookAhead?: (getIfClosed: (count: number) => TestReport) => Promise<Outlook>;
   readonly measure: (step: Step, signal: AbortSignal) => Promise<StepResult>;
-  readonly onStep: (step: Step, phase: 'cause' | 'levels' | 'repeat', results: readonly StepResult[]) => void;
+  /** `ifClosed` is the report in case that the browser closes the page during this step. */
+  readonly onStep: (step: Step, phase: 'cause' | 'levels' | 'repeat', results: readonly StepResult[], ifClosed: TestReport) => void;
   readonly screenMs: number;
   /** Aborted with a `StopReason`. */
   readonly signal: AbortSignal;
@@ -99,7 +113,7 @@ export function findCause(problem: LevelProblem, base: StepResult, variants: rea
  * Raises the number of points until two runs in a row are too slow, looks for the reason, and runs the first level
  * again. It knows nothing about browsers: `measure` does the work.
  */
-export async function runDeviceTest({ before = [], counts, explain, hasOtherRenderer, measure, onStep, screenMs, signal }: DeviceTestSetup): Promise<TestReport> {
+export async function runDeviceTest({ before = [], counts, explain, hasOtherRenderer, lookAhead, measure, onStep, screenMs, signal }: DeviceTestSetup): Promise<TestReport> {
   const limitMs = getLimit(screenMs);
   const steps: StepResult[] = [...before];
   const variants: StepResult[] = [];
@@ -107,10 +121,12 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
   let slowdown: number | null = null;
   let cause: Cause | null = null;
   let later: Problem | null = null;
-  const finish = (end: EndReason): TestReport => ({ cause, end, failedAt, later, limitMs, screenMs, slowdown, steps, variants });
+  let end: EndReason = 'top';
+  let outlook: Outlook = { blockedAt: null, next: [] };
+  const finish = (reason: EndReason): TestReport => ({ ...outlook, cause, end: reason, failedAt, later, limitMs, screenMs, slowdown, steps, variants });
   const stopped = () => finish(signal.reason === 'hidden' || signal.reason === 'resized' ? signal.reason : 'aborted');
   const attempt = async (step: Step, phase: 'cause' | 'levels' | 'repeat'): Promise<StepResult | Problem> => {
-    onStep(step, phase, steps);
+    onStep(step, phase, steps, phase === 'levels' ? { ...finish('closed'), failedAt: step.count } : { ...finish(end), later: 'closed' });
     try {
       return await measure(step, signal);
     } catch (error) {
@@ -118,7 +134,6 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
     }
   };
 
-  let end: EndReason = 'top';
   let limit: StepResult | null = null;
   for (const count of counts) {
     if (signal.aborted) return stopped();
@@ -163,6 +178,11 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
     // A screen shows nothing faster than its own rate, so smaller changes would be chance.
     if (typeof run === 'string') later = run;
     else slowdown = Math.max(run.slowestMs, screenMs) / Math.max(first.slowestMs, screenMs);
+  }
+  if (end === 'top' && later === null && lookAhead !== undefined) {
+    const found = await lookAhead((count) => ({ ...finish('closed'), failedAt: count }));
+    if (signal.aborted) return stopped();
+    outlook = found;
   }
   return finish(end);
 }

@@ -101,8 +101,6 @@ export const getLabTexts = createTexts({
   'Cancel': 'Abbrechen',
   'Draws more and more points until this device cannot keep up, and says why. Nothing leaves your browser.':
     'Zeichnet immer mehr Punkte, bis dieses Gerät nicht mehr mitkommt, und sagt dir, warum. Nichts verlässt deinen Browser.',
-  'Last time the page closed at {$count :number} points. That is probably where the memory of this browser ends.':
-    'Beim letzten Mal schloss sich die Seite bei {$count :number} Punkten. Vermutlich endet dort der Speicher dieses Browsers.',
   'How many points can this device handle?': 'Wie viele Punkte schafft dieses Gerät?',
   'The test flies through a galaxy of {$from :number} to {$to :number} points and measures every picture. It usually takes less than a minute. Keep this page visible.':
     'Der Test fliegt durch eine Galaxie mit {$from :number} bis {$to :number} Punkten und misst jedes Bild. Meist dauert er weniger als eine Minute. Lass diese Seite sichtbar.',
@@ -136,7 +134,7 @@ export const getLabTexts = createTexts({
   'Copy result': 'Ergebnis kopieren',
   'Test again': 'Noch einmal testen',
   'Change the test': 'Test ändern',
-  'Go on to {$count} (at least {$gigabytes :number} GB of memory)': 'Weiter bis {$count} (mindestens {$gigabytes :number} GB Speicher)',
+  'Go on to {$count} (at least {$gigabytes :number} GB of memory)': 'Weiter bis {$count} (ab {$gigabytes :number} GB Speicher)',
   'The test stopped because the page was hidden.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
   'The test stopped because the size of the chart or the screen changed.': 'Der Test wurde beendet, weil sich die Diagrammgröße oder die Bildschirmauflösung geändert hat.',
   'Some comparisons could not run, so the cause is unclear.': 'Manche Vergleiche liefen nicht, deshalb ist der Grund unklar.',
@@ -145,6 +143,7 @@ export const getLabTexts = createTexts({
   'Even the smallest level was too much for this device.': 'Schon die kleinste Stufe war zu viel für dieses Gerät.',
   'No limit found up to {$count :number} points.': 'Bis {$count :number} Punkte keine Grenze gefunden.',
   'Smooth up to {$count :number} points.': 'Flüssig bis {$count :number} Punkte.',
+  'Limit reached: smooth up to {$count :number} points.': 'Grenze erreicht: flüssig bis {$count :number} Punkte.',
   'At {$count :number} points, more than one picture in 20 took longer than {$limit}\u00A0ms in both runs. That is when movement starts to look choppy.':
     'Bei {$count :number} Punkten dauerte in beiden Durchläufen mehr als eins von 20 Bildern länger als {$limit}\u00A0ms. Ab da ruckelt die Bewegung.',
   'At {$count :number} points, movement was smooth, but the chart often took longer than {$limit}\u00A0ms to draw the points anew. Until then it moves the last picture, which gets blurred and has empty edges.':
@@ -154,6 +153,11 @@ export const getLabTexts = createTexts({
   'At {$count :number} points, the memory ran out.': 'Bei {$count :number} Punkten reichte der Speicher nicht mehr.',
   'At {$count :number} points, the graphics card gave up.': 'Bei {$count :number} Punkten gab die Grafikkarte auf.',
   'At {$count :number} points, the chart did not start.': 'Bei {$count :number} Punkten startete das Diagramm nicht.',
+  'At {$count :number} points, the browser closed the page. That is probably where its memory ends.':
+    'Bei {$count :number} Punkten hat der Browser die Seite geschlossen. Vermutlich endet dort sein Speicher.',
+  'This browser has no room for {$count :number} points on the graphics card.': 'Für {$count :number} Punkte hat dieser Browser auf der Grafikkarte keinen Platz.',
+  'The test ends here. This is not the limit of the device.': 'Hier endet der Test. Die Grenze des Geräts ist das nicht.',
+  'After that, the browser closed the page, probably for lack of memory, and the test ended there.': 'Danach hat der Browser die Seite geschlossen, vermutlich aus Speichermangel, und der Test endete dort.',
   'After that, the memory ran out, and the test ended there.': 'Danach reichte der Speicher nicht mehr, und der Test endete dort.',
   'After that, the graphics card gave up, and the test ended there.': 'Danach gab die Grafikkarte auf, und der Test endete dort.',
   'After that, the first level did not start again.': 'Danach startete die erste Stufe nicht mehr.',
