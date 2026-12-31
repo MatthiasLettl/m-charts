@@ -20,8 +20,8 @@ import { createHistogramRendererTheme, getFastScatterTheme, getMapTheme, getPara
 const ROWS = 1_000_000;
 const AIRPORT = 'Frankfurt';
 const AMBER = [1, 0.75, 0.36, 1] as const;
-const AXES = [['hour', 0, 24], ['longitude', -180, 180], ['latitude', -60, 85], ['heading', 0, 360], ['speed', 150, 950], ['altitude', 0, 12_500]] as const;
-/** Sorted by longitude, the first of five rows of different flights, some of them selected. */
+const AXES = [['hour', 0, 24], ['longitude', -180, 180], ['latitude', -90, 90], ['heading', 0, 360], ['speed', 150, 950], ['altitude', 0, 12_500]] as const;
+/** Sorted by longitude, the first of four rows of different flights, some of them selected. */
 const FIRST_TABLE_ROW = 461_293;
 const renderer = 'webgpu';
 
@@ -116,4 +116,5 @@ const DRAW: Readonly<Record<string, (tile: HTMLElement) => Promise<unknown>>> = 
 // The table draws its text only once.
 await document.fonts.load('16px "Geist Variable"');
 await Promise.all(Array.from(document.querySelectorAll<HTMLElement>('[data-chart]'), (tile) => DRAW[tile.dataset.chart!]!(tile)));
+await document.fonts.ready;
 document.body.dataset.ready = '';
