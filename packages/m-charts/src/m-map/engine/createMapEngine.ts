@@ -699,13 +699,15 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       });
       return hover;
     },
-    moveViewport({ bearingDelta = 0, from, phase = 'commit', pitchDelta = 0, reason = 'programmatic', startViewport, to = from, zoomDelta = 0 }) {
+    moveViewport({ bearingDelta = 0, from, phase = 'commit', pitchDelta = 0, reason = 'programmatic', startViewport, to = from, zoomDelta }) {
       if (disposed || !hasSize()) return null;
       const start = createCamera(startViewport ?? getViewport());
       const { bearing, center, pitch, zoom } = start.viewport;
       return changeView(moveMapViewport(start, {
         bearing: bearing + bearingDelta, from, pitch: pitch + pitchDelta, to,
-        zoom: zoomDelta === 0 ? zoom : Math.min(maxZoom(), Math.max(getLowestZoom(minZoom(), center.y, getProjection()), zoom + zoomDelta)),
+        ...(zoomDelta !== undefined && {
+          zoom: Math.min(maxZoom(), Math.max(getLowestZoom(minZoom(), center.y, getProjection()), zoom + zoomDelta)),
+        }),
       }), reason, phase);
     },
     panFromDrag({ currentPointerCssX, currentPointerCssY, startPointerCssX, startPointerCssY, startViewport }) {

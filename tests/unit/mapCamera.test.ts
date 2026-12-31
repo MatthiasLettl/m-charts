@@ -143,6 +143,13 @@ for (const side of [-1, 1]) for (const latitude of [28, 84]) for (const start of
     near(turned - 360 * Math.round(turned / 360), 8 / camera.radiusPx * 180 / Math.PI / Math.max(0.5, Math.cos(latitude * Math.PI / 180)), 1e-6, 'turn');
   }
 }
+// Two fingers that zoom move the ground the same way before, at and after the scale of the start.
+{
+  const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, 390, 844);
+  const [below, same, above] = [-1e-4, 0, 1e-4].map((zoom) => moveMapViewport(camera, { from: { x: 271, y: 422 }, to: { x: 119, y: 422 }, zoom }).center.x);
+  near(below!, same!, 0.1, 'smaller');
+  near(above!, same!, 0.1, 'larger');
+}
 // Large, and away from the poles, the ground stays below the pointer.
 {
   const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 12, y: 28 }, zoom: 6 } }, 800, 600);

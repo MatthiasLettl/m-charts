@@ -591,7 +591,7 @@ function attachMapBindings(plot: MapPlotInstance, options: DefaultMapBindingsOpt
       startViewport: pinchViewport,
       ...(pinchAction.action === 'rotate'
         ? { pitchDelta: (startCenter.y - center.y) * PINCH_PITCH_DEGREES_PER_PX }
-        : { to: center, zoomDelta: pinchAction.action === 'zoom' ? Math.log2(scale) : 0 }),
+        : { to: center, ...(pinchAction.action === 'zoom' && { zoomDelta: Math.log2(scale) }) }),
     });
   };
   disposables.add(createTouchGestures(inputTarget, {

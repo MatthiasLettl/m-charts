@@ -64,7 +64,7 @@ export interface MapViewportMove {
   /** The current view by default. */
   readonly startViewport?: MapViewport;
   readonly to?: { readonly x: number; readonly y: number };
-  /** 1 doubles the scale. */
+  /** 1 doubles the scale. Without it, a move turns a small globe by its distance, and the ground may not follow exactly. */
   readonly zoomDelta?: number;
 }
 

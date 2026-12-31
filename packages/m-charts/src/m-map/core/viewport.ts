@@ -379,6 +379,7 @@ export interface MapMove {
   /** Position on the screen before and after in CSS pixels. */
   readonly from: Point;
   readonly to?: Point;
+  /** With a zoom, also the same one, the ground follows exactly. Otherwise a small globe turns by the distance. */
   readonly zoom?: number;
 }
 
@@ -394,7 +395,7 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
   const projection: MapProjection = globeness > 0 ? 'globe' : 'mercator';
   // Farther away from the poles than any drag gets, the ground follows the pointer exactly.
   const reachesPole = camera.radiusPx * (90 - Math.abs(viewport.center.y)) * DEGREES < Math.hypot(width, height) * 2.5;
-  if (projection === 'globe' && reachesPole && next.zoom === viewport.zoom) return turnGlobe(camera, next, from, to);
+  if (projection === 'globe' && reachesPole && zoom === undefined) return turnGlobe(camera, next, from, to);
   const anchor = camera.unproject(from.x, from.y);
   if (anchor === null) {
     // Next to the globe or above the horizon. Move by the same distance at the center.

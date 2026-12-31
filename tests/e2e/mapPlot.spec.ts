@@ -318,6 +318,25 @@ test('two fingers move, zoom and turn the map', async ({ page }) => {
   await call(page, 'close');
 });
 
+test('two fingers move a small globe the same way with and without a change of the scale', async ({ page }) => {
+  await call(page, 'open', 'webgl2', { minZoom: 0, projection: 'globe' });
+  const touch = (type: 'touchEnd' | 'touchMove' | 'touchStart', ...points: [number, number][]) =>
+    cdp.send('Input.dispatchTouchEvent', { touchPoints: points.map(([x, y], id) => ({ id, x, y })), type });
+  const pinch = async (change: number) => {
+    await call(page, 'view', { center: { x: 0, y: 0 }, zoom: 0 }, 'globe');
+    await touch('touchStart', [350, 200]);
+    await touch('touchStart', [350, 200], [450, 200]);
+    for (let step = 1; step <= 5; step += 1) await touch('touchMove', [350 - 10 * step, 200], [450 - 10 * step + change, 200]);
+    await touch('touchEnd');
+    return (await call(page, 'read')).viewport.center.x;
+  };
+  const same = await pinch(0);
+  expect(same).toBeGreaterThan(20);
+  // One pixel moves the middle by half a pixel.
+  for (const change of [-1, 1]) expect(Math.abs(await pinch(change) - same)).toBeLessThan(2);
+  await call(page, 'close');
+});
+
 test('markers move with the pointer and the keyboard', async ({ page }) => {
   await call(page, 'open', 'webgl2');
   await call(page, 'setMarkers', [{ draggable: true, id: 'port', label: 'Port', x: 4, y: 54 }, { id: 'fixed', x: 3.5, y: 54 }]);
