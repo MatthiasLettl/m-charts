@@ -1,7 +1,7 @@
 # Agent Notes
 
 - Keep changes focused and do not revert unrelated user or agent edits.
-- This repo contains the `m-charts` WebGL2 and WebGPU library, its demo app,
+- This repo contains the `m-charts` WebGPU and WebGL2 library, its demo app,
   documentation site, tests, and benchmark helpers. Keep additions within that scope; do not
   add alternate charting libraries, local env files, generated datasets, or
   unrelated demo routes.
@@ -19,6 +19,9 @@
   `apps/demo/src/intl/texts`.
 - The demo's Tailwind CSS only scans the files listed with `@source` in
   `apps/demo/src/index.css`; add new Tailwind-styled files there.
+- In visible texts and documentation, name WebGPU before WebGL2, without a slash
+  between them: "WebGPU or WebGL2" for one chart, "WebGPU and WebGL2" for both.
+  Sentences that are about WebGL2 may start with it.
 - Preserve public API compatibility. Prefer compatibility exports over
   renaming exported types, commands, events, option fields, payload fields,
   binding names, adapter names, or constants.
@@ -30,7 +33,7 @@ root to install dependencies and generate the local demo data. For browser
 tests, install the matching Chromium once per Playwright revision with
 `pnpm exec playwright install chromium` if missing.
 
-On a WebGPU-capable machine, use `pnpm test:e2e:gpu` for WebGL2 and WebGPU
+On a WebGPU-capable machine, use `pnpm test:e2e:gpu` for WebGPU and WebGL2
 coverage. Keep automated runs headless. Use `--headed` only on explicit request.
 For interactive checks, prefer an available in-app browser. Use headless
 Playwright when the check requires hardware rendering the preview cannot provide.

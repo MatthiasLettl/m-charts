@@ -51,7 +51,7 @@ test('the pages are English until the visitor picks German, and links keep the c
 
   await page.locator('a[href^="/m-histogram"]').first().click();
   await expect(page).toHaveURL(/\/m-histogram\?.*lang=de/u);
-  await expect(page).toHaveTitle('Histogramm (WebGL2 und WebGPU) — m-charts');
+  await expect(page).toHaveTitle('Histogramm (WebGPU und WebGL2) — m-charts');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'de');
   await choose(page, 'English');

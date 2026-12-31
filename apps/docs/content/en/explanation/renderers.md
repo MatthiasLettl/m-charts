@@ -115,7 +115,7 @@ If the graphics card goes away again before the chart has a picture, the chart t
 
 ## What it needs
 
-- WebGL2 or WebGPU, except for tables. Browsers without both, from before about 2021, are not
+- WebGPU or WebGL2, except for tables. Browsers without both, from before about 2021, are not
   supported.
 - An element with a height. Without one there is nothing to draw on.
 - If your site sets a content security policy, WebAssembly needs

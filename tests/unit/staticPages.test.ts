@@ -13,7 +13,7 @@ const files = createStaticPages(indexHtml);
 assert.equal(files['index.html'], indexHtml);
 
 const scatter = files['m-scatter/index.html']!;
-assert.match(scatter, /<title>Scatter plot \(WebGL2 &amp; WebGPU\) — m-charts<\/title>/u);
+assert.match(scatter, /<title>Scatter plot \(WebGPU &amp; WebGL2\) — m-charts<\/title>/u);
 assert.ok(scatter.includes(`<link rel="canonical" href="${site}/m-scatter" />`));
 assert.ok(scatter.includes(`<meta property="og:url" content="${site}/m-scatter" />`));
 assert.equal(scatter.split(PAGES['/m-scatter']!.description).length - 1, 3);

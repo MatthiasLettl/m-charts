@@ -4414,7 +4414,7 @@ If the graphics card goes away again before the chart has a picture, the chart t
 
 ### What it needs
 
-- WebGL2 or WebGPU, except for tables. Browsers without both, from before about 2021, are not
+- WebGPU or WebGL2, except for tables. Browsers without both, from before about 2021, are not
   supported.
 - An element with a height. Without one there is nothing to draw on.
 - If your site sets a content security policy, WebAssembly needs
@@ -6645,7 +6645,7 @@ or `axisviewportchange` in parallel coordinates.
 
 ## Fixed renderers
 
-Imports that always use WebGL2 or always WebGPU, without waiting for the choice.
+Imports that always use WebGPU or always WebGL2, without waiting for the choice.
 
 The functions on the other pages choose between WebGPU and WebGL2 and are asynchronous. The
 functions here belong to one renderer and return the chart at once. You need them only in

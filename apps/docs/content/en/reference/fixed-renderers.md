@@ -1,6 +1,6 @@
 ---
 title: Fixed renderers
-description: Imports that always use WebGL2 or always WebGPU, without waiting for the choice.
+description: Imports that always use WebGPU or always WebGL2, without waiting for the choice.
 ---
 
 The functions on the other pages choose between WebGPU and WebGL2 and are asynchronous. The

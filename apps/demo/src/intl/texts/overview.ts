@@ -5,7 +5,7 @@ export const getOverviewTexts = createTexts({
   'Docs': 'Doku',
   'Site': 'Website',
   'm-charts on GitHub': 'm-charts auf GitHub',
-  'Open source (MIT) · WebGL2 · WebGPU · Rust/WASM': 'Open Source (MIT) · WebGL2 · WebGPU · Rust/WASM',
+  'Open source (MIT) · WebGPU · WebGL2 · Rust/WASM': 'Open Source (MIT) · WebGPU · WebGL2 · Rust/WASM',
   'Explore millions of rows without giving up control': 'Millionen Zeilen erkunden, ohne die Kontrolle abzugeben',
   'm-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming, selecting and filtering. You style individual rows, assign gestures and decide how your app responds to events. It works with any framework or none.':
     'm-charts ist eine Diagrammbibliothek, die im Browser die schwere Arbeit übernimmt: Zeichnen, Zusammenfassen, Zoomen, Auswählen und Filtern. Du gestaltest einzelne Zeilen, belegst Gesten und entscheidest, wie deine App auf Ereignisse reagiert. Das funktioniert mit jedem Framework oder ganz ohne.',
@@ -83,15 +83,8 @@ export const getOverviewTexts = createTexts({
     'Der Explorer: Wähle in einem Diagramm aus, und die anderen folgen. Er öffnet auch deine eigenen CSV- und Parquet-Dateien.',
 
   'Chart gallery': 'Diagramme',
-  'WebGPU is not available in this browser, so the cards open the WebGL2 versions.':
-    'WebGPU ist in diesem Browser nicht verfügbar. Die Karten öffnen deshalb die Versionen mit WebGL2.',
-  'Every chart runs on WebGPU and WebGL2. Only the table needs neither. Pick a renderer.':
-    'Jedes Diagramm läuft mit WebGPU und WebGL2. Nur die Tabelle braucht keins von beiden. Wähle einen Renderer.',
-  'Renderer': 'Renderer',
-  'up to {$count} rows': 'bis {$count} Zeilen',
-  'checking…': 'wird geprüft …',
-  'not available': 'nicht verfügbar',
-  'in every browser': 'in jedem Browser',
+  'Every chart runs on WebGPU or WebGL2, whichever suits your device. Only the table needs neither.':
+    'Jedes Diagramm läuft mit WebGPU oder WebGL2, je nachdem, was zu deinem Gerät passt. Nur die Tabelle braucht keins von beiden.',
   'Scatter': 'Streudiagramm',
   'Zoom, pan, lasso, and measure in point, bubble, and heat map views.': 'Zoomen, verschieben, mit dem Lasso auswählen und messen: als Punkte, Blasen oder Heatmap.',
   'Lines': 'Linien',
@@ -120,7 +113,6 @@ export const getOverviewTexts = createTexts({
   'Pre-aggregated bars': 'Fertige Balken',
   'Streaming': 'Streaming',
   '{$chart} variants': 'Varianten: {$chart}',
-  '{$chart} {$renderer} variants': 'Varianten: {$chart} mit {$renderer}',
   'Open scatter': 'Streudiagramm öffnen',
   'Open lines': 'Linien öffnen',
   'Open map': 'Karte öffnen',

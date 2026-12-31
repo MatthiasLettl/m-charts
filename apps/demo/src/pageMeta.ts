@@ -21,22 +21,22 @@ const pages = {
   '/': {
     description: 'Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, maps, histograms, parallel coordinates and tables, with per-row styling, configurable gestures and typed events.',
     preview: EXPLORER_PREVIEW,
-    title: 'm-charts — WebGL2 & WebGPU charts',
+    title: 'm-charts — WebGPU & WebGL2 charts',
   },
   '/explorer': {
     description: 'Explore a million rows or your own CSV and Parquet files in the browser: select in one chart and the others follow.',
     preview: EXPLORER_PREVIEW,
-    title: 'Explorer (WebGL2 & WebGPU) — m-charts',
+    title: 'Explorer (WebGPU & WebGL2) — m-charts',
   },
   '/lab': {
     description: 'Fly into a galaxy of millions of stars, watch half a million rows arrive per second, and find out how many points your device can handle. All in the browser.',
     preview: { alt: 'm-charts: a spiral galaxy made of five million points.', image: '/preview-lab.jpg' },
-    title: 'Lab (WebGL2 & WebGPU) — m-charts',
+    title: 'Lab (WebGPU & WebGL2) — m-charts',
   },
   '/m-histogram': {
-    description: 'Try an interactive histogram on WebGL2 or WebGPU: zoom, brush, and select bins over millions of rows in the browser.',
+    description: 'Try an interactive histogram on WebGPU or WebGL2: zoom, brush, and select bins over millions of rows in the browser.',
     preview: { alt: 'm-charts: histogram of a million values, with bars stacked by category.', image: '/preview-histogram.jpg' },
-    title: 'Histogram (WebGL2 & WebGPU) — m-charts',
+    title: 'Histogram (WebGPU & WebGL2) — m-charts',
   },
   '/m-histogram-fixture': {
     description: FIXTURE_DESCRIPTION,
@@ -45,19 +45,19 @@ const pages = {
     title: 'Histogram fixture — m-charts',
   },
   '/m-line': {
-    description: 'Try an interactive line chart on WebGL2 or WebGPU: zoom, hover, and select among millions of measurements in the browser, with every spike visible.',
+    description: 'Try an interactive line chart on WebGPU or WebGL2: zoom, hover, and select among millions of measurements in the browser, with every spike visible.',
     preview: { alt: 'm-charts: power of three wind turbines as lines, with every spike visible.', image: '/preview-line.jpg' },
-    title: 'Line chart (WebGL2 & WebGPU) — m-charts',
+    title: 'Line chart (WebGPU & WebGL2) — m-charts',
   },
   '/m-map': {
-    description: 'Try an interactive map on WebGL2 or WebGPU: millions of positions and paths, flat, on a globe or over mountains in 3D, in the browser.',
+    description: 'Try an interactive map on WebGPU or WebGL2: millions of positions and paths, flat, on a globe or over mountains in 3D, in the browser.',
     preview: { alt: 'm-charts: a million positions of flights over Europe as paths on a map, colored by altitude.', image: '/preview-map.jpg' },
-    title: 'Map (WebGL2 & WebGPU) — m-charts',
+    title: 'Map (WebGPU & WebGL2) — m-charts',
   },
   '/m-parallel': {
-    description: 'Try interactive parallel coordinates on WebGL2 or WebGPU: brush, zoom, and compare millions of rows across many axes in the browser.',
+    description: 'Try interactive parallel coordinates on WebGPU or WebGL2: brush, zoom, and compare millions of rows across many axes in the browser.',
     preview: { alt: 'm-charts: a million taxi rides as parallel coordinates, colored by zone.', image: '/preview-parallel.jpg' },
-    title: 'Parallel coordinates (WebGL2 & WebGPU) — m-charts',
+    title: 'Parallel coordinates (WebGPU & WebGL2) — m-charts',
   },
   '/m-parallel-fixture': {
     description: FIXTURE_DESCRIPTION,
@@ -66,9 +66,9 @@ const pages = {
     title: 'Parallel coordinates fixture — m-charts',
   },
   '/m-scatter': {
-    description: 'Try an interactive scatter plot on WebGL2 or WebGPU: zoom, hover, and select among millions of points in the browser.',
+    description: 'Try an interactive scatter plot on WebGPU or WebGL2: zoom, hover, and select among millions of points in the browser.',
     preview: { alt: 'm-charts: a million taxi rides as a scatter plot, colored by zone.', image: '/preview-scatter.jpg' },
-    title: 'Scatter plot (WebGL2 & WebGPU) — m-charts',
+    title: 'Scatter plot (WebGPU & WebGL2) — m-charts',
   },
   '/m-scatter-fixture': {
     description: FIXTURE_DESCRIPTION,

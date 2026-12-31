@@ -243,7 +243,7 @@ pnpm benchmark:streaming --charts scatter,line --rows 25000000 --batch 262144
 | Map, points | 9 → 51 | 11 → 51 |
 | Histogram | 30 → 278 | 30 → 294 |
 | Parallel coordinates | 42 → 129 | 31 → 104 |
-| Table, draws without WebGL and WebGPU | | 57 → 581 |
+| Table, draws without WebGPU and WebGL2 | | 57 → 581 |
 
 The page answers after at most 71 milliseconds meanwhile. With `--styled` the rows get filters, formulas and a look of their own,
 with `--gestures` someone zooms and hovers while they arrive, and with `--server` they come from a server on this computer.

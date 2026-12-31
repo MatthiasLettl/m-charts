@@ -37,10 +37,8 @@ they are too small to read in a narrow place. Such a page has to name them next 
 The demo routes are:
 
 - `/`: what m-charts does and what it leaves to the application, a way
-  into the explorer, a first example, and one card per chart. One switch picks
-  WebGPU or WebGL2 for all cards and starts with WebGPU when the browser supports
-  it. `scripts/capture-start-page.ts` takes the pictures of the page in both
-  languages
+  into the explorer, a first example, and one card per chart.
+  `scripts/capture-start-page.ts` takes the pictures of the page in both languages
 - `/explorer`: a scatter plot or lines, histograms and parallel
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
@@ -281,7 +279,7 @@ Test all three with `pnpm test:e2e:gpu tests/e2e/mapArchives.spec.ts`.
 
 ### Demo pipeline controls
 
-The resident WebGL2 and WebGPU demos share the pipeline
+The resident WebGPU and WebGL2 demos share the pipeline
 panel, row/rule summary, rule controls, diagnostics, and state download/import.
 Range/category/boolean/text presets and affine/difference transforms update their
 existing rule; calculations and style presets append rules. Histogram and
@@ -426,10 +424,10 @@ any chart with an X and a Y axis. The charts add what they draw and hover, and d
 not import each other.
 
 The shared engine accepts a backend adapter for renderer construction and
-context/device lifecycle. The existing `m-scatter` factory supplies WebGL2;
-`m-scatter-webgpu` supplies WebGPU without importing either renderer into the
-shared engine. Lines and maps follow the same split with `m-line` and
-`m-line-webgpu`, and `m-map` and `m-map-webgpu`.
+context/device lifecycle. `m-scatter-webgpu` supplies WebGPU and the existing
+`m-scatter` factory WebGL2, without importing either renderer into the shared
+engine. Lines and maps follow the same split with `m-line-webgpu` and `m-line`,
+and `m-map-webgpu` and `m-map`.
 Renderer implementations remain in their respective `core` packages.
 
 The WebGPU entry point re-exports the WebGL2 scatter contract and keeps the same
@@ -439,14 +437,14 @@ import from `@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-sc
 and device recovery then report through the shared lifecycle events. Its
 creation-only renderer options and asynchronous startup gates are the documented
 backend-specific additions.
-The histogram engine follows the same separation: `m-histogram` remains the
-unchanged WebGL2-compatible entry point, while `m-histogram-webgpu` is its
-export/type superset and swaps in the asynchronous WebGPU renderer.
+The histogram engine follows the same separation: `m-histogram-webgpu` brings the
+asynchronous WebGPU renderer and is an export/type superset of `m-histogram`,
+which remains the unchanged WebGL2-compatible entry point.
 Both support the creation-only aggregation backend selector.
-Parallel follows the same compatibility model: `m-parallel` retains WebGL2
-with pairwise density aggregated in float textures, while `m-parallel-webgpu`
-injects asynchronous compute-shader density, exact selection finalization,
-rendered-line hover, and axis viewport rendering. Both share the density bins,
+Parallel follows the same compatibility model: `m-parallel-webgpu` injects
+asynchronous compute-shader density, exact selection finalization, rendered-line
+hover, and axis viewport rendering, while `m-parallel` retains WebGL2 with
+pairwise density aggregated in float textures. Both share the density bins,
 colors, automatic mode choice and creation options.
 Parallel Shift-hover through `@matthiaslettl/m-charts` highlights every active record within 3 CSS pixels
 of the pointer (or a caller's tighter tolerance), including overlapping paths
@@ -538,7 +536,7 @@ pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts
 pnpm test:e2e:gpu
 ```
 
-The first command reports the WebGL2 renderer and WebGPU adapter. The second
+The first command reports the WebGPU adapter and WebGL2 renderer. The second
 runs the full browser suite. Both start their own demo server and run headless.
 On macOS, GPU tests use full Chromium in headless mode for WebGPU canvas
 screenshots. Install the full browser with the command above even if you

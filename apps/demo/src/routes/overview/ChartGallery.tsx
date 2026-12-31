@@ -1,15 +1,10 @@
 import { ArrowRight } from 'lucide-react';
-import { useId, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
-import { SegmentedControl, SegmentedControlItem } from '../../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
-import { getDemoSizes, useLargeSizes } from '../../state/demoRows.ts';
-import {
-  getOverviewRendererChoice, setOverviewRendererChoice, type OverviewRenderer,
-} from '../../state/overviewRendererChoice.ts';
 import { createThemeAwareTo } from '../../state/themeMode.ts';
-import { useWebgpuSupport, type WebgpuSupport } from '../../state/webgpuSupport.ts';
+import { useWebgpuSupport } from '../../state/webgpuSupport.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getOverviewTexts } from '../../intl/texts/overview.ts';
@@ -17,17 +12,10 @@ import { getOverviewTexts } from '../../intl/texts/overview.ts';
 // scripts/capture-start-page.ts takes these pictures from the running charts.
 const PICTURES = import.meta.glob<string>('../../assets/card-*.webp', { eager: true, import: 'default' });
 
-const RENDERER_LABEL: Readonly<Record<OverviewRenderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
-const WEBGPU_STATUS = {
-  available: 'up to {$count} rows', checking: 'checking…', unavailable: 'not available',
-} as const satisfies Record<WebgpuSupport, string>;
-
 type Params = Readonly<Record<string, string>>;
 type Variant<Label extends string = string> = readonly [label: Label, params: Params];
 interface ChartFamily {
   readonly description: string;
-  /** Whether only the charts next to it use the renderer. */
-  readonly hasRenderer?: false;
   readonly id: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
   readonly title: string;
   /** Several tables or lines of the same size. */
@@ -36,7 +24,6 @@ interface ChartFamily {
   readonly other?: Variant;
 }
 
-const MILLION = { points: '1000000' };
 const MULTIPLE_TABLES = ['Multiple tables', { tables: 'multi' }] as const;
 const FAMILIES = [
   {
@@ -65,7 +52,7 @@ const FAMILIES = [
   },
   {
     description: 'Scroll, sort, and select every row, or flatten the rows until all of them fit on the screen.',
-    hasRenderer: false, id: 'table', title: 'Table',
+    id: 'table', title: 'Table',
     many: ['All rows at a glance', { sort: 'fare.desc', view: 'overview' }], other: ['Search names', { table: 'people' }],
   },
 ] as const satisfies readonly ChartFamily[];
@@ -75,57 +62,40 @@ const OPEN = {
   table: 'Open table',
 } as const satisfies Record<ChartFamily['id'], string>;
 
-/** The chart pages, all opened with the same renderer. */
+/** The chart pages. Each picks the renderer for the device, and has a switch for it. */
 export function ChartGallery() {
   const t = useTexts(getOverviewTexts);
   const { search } = useLocation();
   const { themeMode, themePreference } = useThemeMode();
-  const support = useWebgpuSupport();
-  const [choice, setChoice] = useState(getOverviewRendererChoice);
-  // WebGPU leads once the browser confirms an adapter. WebGL2 always works.
-  const renderer = support === 'available' ? (choice ?? 'webgpu') : 'webgl2';
-  const choose = (value: OverviewRenderer) => {
-    setOverviewRendererChoice(value);
-    setChoice(value);
-  };
-  const isStrong = renderer === 'webgpu' && navigator.hardwareConcurrency > 4 && !matchMedia('(pointer: coarse)').matches;
-  const createTarget = (id: string, values: Params) => {
+  const isStrong = useWebgpuSupport() === 'available' && navigator.hardwareConcurrency > 4 && !matchMedia('(pointer: coarse)').matches;
+  const createTarget = (id: string, values: Params = {}) => {
     const params = new URLSearchParams(search);
-    for (const [key, value] of Object.entries({ renderer, ...values })) params.set(key, value);
-    return createThemeAwareTo(`/m-${id}`, `?${params}`, themePreference, { preserveKeys: ['renderer', ...Object.keys(values)] });
+    params.delete('renderer');
+    for (const [key, value] of Object.entries(values)) params.set(key, value);
+    return createThemeAwareTo(`/m-${id}`, `?${params}`, themePreference, { preserveKeys: Object.keys(values) });
   };
 
   return (
     <section aria-labelledby="gallery-title" className="scroll-mt-20" id="chart-gallery">
-      <div className="mb-8 flex flex-wrap items-end justify-between gap-x-12 gap-y-6">
-        <div className="max-w-xl">
-          <h2 className="m-0 text-[1.75rem] leading-[1.15] font-semibold tracking-[-0.02em] sm:text-4xl" id="gallery-title">{t('Chart gallery')}</h2>
-          <p className="m-0 mt-3 text-base leading-relaxed text-pretty text-muted-foreground">
-            {support === 'unavailable'
-              ? t('WebGPU is not available in this browser, so the cards open the WebGL2 versions.')
-              : t('Every chart runs on WebGPU and WebGL2. Only the table needs neither. Pick a renderer.')}
-          </p>
-        </div>
-        <RendererChoice onChoose={choose} renderer={renderer} support={support} />
-      </div>
+      <h2 className="m-0 text-[1.75rem] leading-[1.15] font-semibold tracking-[-0.02em] sm:text-4xl" id="gallery-title">{t('Chart gallery')}</h2>
+      <p className="m-0 mt-3 mb-8 max-w-3xl text-base leading-relaxed text-pretty text-muted-foreground">
+        {t('Every chart runs on WebGPU or WebGL2, whichever suits your device. Only the table needs neither.')}
+      </p>
       <div className="grid gap-5 lg:grid-cols-3">
         {FAMILIES.map((family) => {
           const { description, id, many } = family;
           const title = t(family.title);
-          const rows = renderer === 'webgpu' || 'hasRenderer' in family ? MILLION : {};
-          const suffix = 'hasRenderer' in family ? null : RENDERER_LABEL[renderer];
           const variants: readonly Variant[] = [
-            [t(many[0]), { ...rows, ...many[1] }],
-            [t('Streaming'), { ...MILLION, webgpuData: 'stream-local' }],
+            [t(many[0]), many[1]],
+            [t('Streaming'), { webgpuData: 'stream-local' }],
             'other' in family ? [t(family.other[0]), family.other[1]]
-              : [t('Formulas'), { formulas: '1', points: isStrong ? '10000000' : MILLION.points }],
+              : [t('Formulas'), { formulas: '1', ...(isStrong && { points: '10000000' }) }],
           ];
           return (
             <article
               aria-labelledby={`chart-card-${id}`}
               className="prototype-card group/card relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs transition-[border-color,box-shadow] duration-200 hover:border-border-strong hover:shadow-lg sm:max-lg:grid sm:max-lg:grid-cols-[5fr_6fr]"
               data-chart={id}
-              data-renderer={renderer}
               key={id}
             >
               <div className="aspect-video overflow-hidden border-b border-border bg-plot sm:max-lg:aspect-auto sm:max-lg:border-r sm:max-lg:border-b-0">
@@ -142,7 +112,7 @@ export function ChartGallery() {
                 <h3 className="prototype-card-title m-0 text-lg leading-snug font-semibold tracking-tight" id={`chart-card-${id}`}>{title}</h3>
                 <p className="m-0 mt-1 text-[0.9375rem] leading-normal text-pretty text-muted-foreground">{t(description)}</p>
                 <div
-                  aria-label={suffix === null ? t('{$chart} variants', { chart: title }) : t('{$chart} {$renderer} variants', { chart: title, renderer: suffix })}
+                  aria-label={t('{$chart} variants', { chart: title })}
                   className="relative z-1 mt-4 mb-5 flex flex-wrap gap-x-4 gap-y-1.5 self-start text-sm"
                   role="group"
                 >
@@ -155,16 +125,16 @@ export function ChartGallery() {
                       key={label}
                       to={createTarget(id, values)}
                     >
-                      {label}<span className="sr-only"> ({[title, suffix].filter(Boolean).join(', ')})</span>
+                      {label}<span className="sr-only"> ({title})</span>
                     </Link>
                   ))}
                 </div>
                 {/* This link covers the card below the other links. */}
                 <Link
                   className={cn('mt-auto inline-flex items-center gap-1.5 self-start rounded-sm text-[0.9375rem] font-semibold text-foreground no-underline after:absolute after:inset-0', FOCUS_OUTLINE)}
-                  to={createTarget(id, rows)}
+                  to={createTarget(id)}
                 >
-                  {t(OPEN[id])}{suffix === null ? null : <span className="sr-only"> ({suffix})</span>}
+                  {t(OPEN[id])}
                   <ArrowRight aria-hidden="true" className="size-4 transition-transform duration-200 group-hover/card:translate-x-0.5 motion-reduce:transition-none" />
                 </Link>
               </div>
@@ -185,37 +155,4 @@ export function ChartGallery() {
 
 function SourceLink({ children, href }: { children: ReactNode; href: string }) {
   return <a className={cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE)} href={href} rel="noreferrer" target="_blank">{children}</a>;
-}
-
-function RendererChoice({ onChoose, renderer, support }: {
-  onChoose: (renderer: OverviewRenderer) => void;
-  renderer: OverviewRenderer;
-  support: WebgpuSupport;
-}) {
-  const t = useTexts(getOverviewTexts);
-  const id = useId();
-  const largeSizes = useLargeSizes(true);
-  return (
-    <SegmentedControl
-      aria-label={t('Renderer')}
-      className="w-full max-w-80"
-      onValueChange={(value) => onChoose(value as OverviewRenderer)}
-      value={renderer}
-    >
-      {(['webgpu', 'webgl2'] as const).map((value) => (
-        <SegmentedControlItem
-          aria-describedby={`${id}-${value}`}
-          aria-label={RENDERER_LABEL[value]}
-          disabled={value === 'webgpu' && support !== 'available'}
-          key={value}
-          // A click on what is selected already does not change the value, but still is a choice.
-          onClick={() => onChoose(value)}
-          value={value}
-        >
-          <span className="text-[0.8125rem] font-semibold">{RENDERER_LABEL[value]}</span>
-          <span id={`${id}-${value}`}>{value === 'webgpu' ? t(WEBGPU_STATUS[support], { count: t.compact(largeSizes.at(-1) ?? getDemoSizes().at(-1)!) }) : t('in every browser')}</span>
-        </SegmentedControlItem>
-      ))}
-    </SegmentedControl>
-  );
 }

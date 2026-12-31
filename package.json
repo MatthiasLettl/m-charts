@@ -14,8 +14,8 @@
   },
   "homepage": "https://github.com/MatthiasLettl/m-charts#readme",
   "keywords": [
-    "webgl2",
     "webgpu",
+    "webgl2",
     "charts",
     "visualization",
     "scatterplot",
