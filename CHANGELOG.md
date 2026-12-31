@@ -4,7 +4,7 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.8.2
 
 - A small globe, such as on a phone, grew when it was dragged towards a pole, and
   stayed large. It now keeps its size. For that, `minZoom` applies at the equator
