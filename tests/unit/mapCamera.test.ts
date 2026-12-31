@@ -8,7 +8,7 @@ import { findMeasuredCopy, getMeasuredPath } from '../../packages/m-charts/src/m
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { createMapMeasurement } from '../../packages/m-charts/src/m-map/engine/createMapEngine.ts';
 import {
-  calculateMapDomain, extendMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,
+  calculateMapDomain, clampMapViewport, extendMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,
 } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import type { MapBounds, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 
@@ -108,6 +108,37 @@ for (const [name, state] of Object.entries(states)) {
   const after = new MapCamera({ ...state, viewport }, 800, 600).projectPosition(before);
   near(after.x, 420, 0.5, `${name} moved x`);
   near(after.y, 330, 0.5, `${name} moved y`);
+}
+
+// A drag turns a small globe to the poles without changing its size. A flat map keeps its lowest zoom.
+{
+  for (const direction of [-1, 1]) {
+    const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 12, y: 28 * direction }, zoom: 0.8 } }, 390, 844);
+    const moved = moveMapViewport(camera, { from: { x: 195, y: 422 }, to: { x: 195, y: 422 + 110 * direction } });
+    assert.ok(moved.zoom < 0);
+    const viewport = clampMapViewport(moved, 0, 22, 'globe');
+    near(new MapCamera({ projection: 'globe', viewport }, 390, 844).radiusPx, camera.radiusPx, 0.01, 'radius');
+  }
+  const smallest = (latitude: number) => new MapCamera(
+    { projection: 'globe', viewport: clampMapViewport({ center: { x: 0, y: latitude }, zoom: -9 }, 0, 22, 'globe') }, 390, 844,
+  ).radiusPx;
+  near(smallest(80), smallest(0), 0.01, 'smallest radius');
+  assert.equal(clampMapViewport({ center: { x: 0, y: 80 }, zoom: -9 }, 0, 22, 'mercator').zoom, 0);
+}
+
+// Behind a pole a drag stops there, and sideways it turns the globe evenly around it.
+for (const side of [-1, 1]) {
+  const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 12, y: 84 * side }, zoom: -2.3 } }, 390, 844);
+  const from = { x: 205, y: 422 - 42 * side };
+  let before = 12;
+  for (let step = 1; step <= 10; step += 1) {
+    const across = clampMapViewport(moveMapViewport(camera, { from, to: { x: from.x, y: from.y + 10 * step * side } }), 0, 22, 'globe');
+    near(across.center.x, 12, 1e-6, 'direction');
+    assert.ok(Math.abs(across.center.y) > 84);
+    const { x } = moveMapViewport(camera, { from, to: { x: from.x + 8 * step, y: from.y } }).center;
+    assert.ok(x > before && x < before + 12);
+    before = x;
+  }
 }
 
 // Fits, rectangles and the way between two views.

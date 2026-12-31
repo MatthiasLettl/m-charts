@@ -464,7 +464,7 @@ How to use them is described in [Maps](#maps).
 | `basemap` | `MapBasemap` | A map below the data, see `createMapLibreBasemap`. Creation-only. Empty by default. |
 | `markers` | `MapMarker[]` | Places with a pin above the data. |
 | `maxZoom` | `number` | Default 22, or the limit of the basemap. |
-| `minZoom` | `number` | Default 0, or the limit of the basemap. |
+| `minZoom` | `number` | Default 0, or the limit of the basemap. On a globe it applies at the equator and falls towards the poles, so that the smallest size stays the same. |
 | `onMarkerChange` | `(event: MapMarkerChangeEvent) => void` | Called with every `markerchange`. |
 | `projection` | `'mercator' \| 'globe'` | Without a basemap. A basemap brings its own projection. Default `mercator`. |
 | `sizeScale` | `number` | Multiplies the size of points and the width of lines. Default 1. |

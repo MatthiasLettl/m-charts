@@ -685,6 +685,37 @@ test('the globe comes back to its size while it turns, and a double click comes 
   await expect.poll(width).toBeGreaterThan(home * 1.5);
 });
 
+test('a drag turns the globe to a pole on a phone without changing its size', async ({ page }) => {
+  test.skip(!HAS_GPU, 'The globe turns at about one picture per second without a graphics card.');
+  await page.setViewportSize({ height: 844, width: 390 });
+  await page.goto('/lab?experiment=globe&renderer=webgl2');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  const ball = page.getByTestId('lab-ball');
+  const width = async () => Math.round((await ball.boundingBox())?.width ?? 0);
+  await expect.poll(width).toBeGreaterThan(100);
+  const home = await width();
+  const { height, width: across, x, y } = (await ball.boundingBox())!;
+  const middle = { x: x + across / 2, y: y + height / 2 };
+  for (let swipe = 0; swipe < 2; swipe += 1) {
+    await page.mouse.move(middle.x, middle.y - 90);
+    await page.mouse.down();
+    for (let step = 1; step <= 6; step += 1) {
+      await page.mouse.move(middle.x, middle.y - 90 + 30 * step);
+      expect(Math.abs(await width() - home)).toBeLessThanOrEqual(1);
+    }
+    await page.mouse.up();
+  }
+  // Neither do the arrow keys, nor the way back to the start.
+  await page.getByTestId('lab-plot').focus();
+  for (let press = 0; press < 3; press += 1) await page.keyboard.press('ArrowDown');
+  await expect.poll(async () => Math.abs(await width() - home)).toBeLessThanOrEqual(1);
+  await page.keyboard.press('+');
+  await expect.poll(width).toBeGreaterThan(home * 1.2);
+  await page.keyboard.press('0');
+  await expect.poll(async () => Math.abs(await width() - home)).toBeLessThanOrEqual(1);
+});
+
 test('the lab opens every experiment without a network, once it runs', async ({ context, page }) => {
   const [galaxy, ...others] = EXPERIMENTS;
   const all = [galaxy, ['billion', /star/u], ...others] as const;

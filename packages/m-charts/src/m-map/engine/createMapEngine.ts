@@ -30,7 +30,7 @@ import type {
   MapViewport, ResolvedMapViewport,
 } from '../core/types.js';
 import {
-  calculateMapDomain, clampMapViewport, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, equalMapViewports, fitMapBounds, getVisibleMapBounds,
+  calculateMapDomain, clampMapViewport, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, equalMapViewports, fitMapBounds, getLowestZoom, getVisibleMapBounds,
   interpolateMapViewport, isMapBounds, moveMapViewport, zoomMapToRectangle,
 } from '../core/viewport.js';
 import type { MapFitOptions, MapLassoSelectionRequest, MapPlotCommands, MapRectangleSelectionRequest } from './mapCommands.js';
@@ -180,6 +180,9 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   const minZoom = () => Math.max(optionsState.minZoom ?? DEFAULT_MIN_ZOOM, basemap?.minZoom ?? -Infinity);
   const maxZoom = () => Math.min(optionsState.maxZoom ?? Infinity, basemap?.maxZoom ?? (optionsState.maxZoom === undefined ? DEFAULT_MAX_ZOOM : Infinity));
 
+  const getProjection = () => basemap === undefined ? optionsState.projection ?? 'mercator' : cameraState.projection ?? 'mercator';
+  const clampView = (viewport: MapViewport) => clampMapViewport(viewport, minZoom(), maxZoom(), getProjection());
+
   function setCameraState(next: MapCameraState): void {
     cameraState = next;
     camera = null;
@@ -218,7 +221,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
 
   /** Shows a view without telling the application. */
   function applyView(requested: MapViewport, phase: MapViewportChangePhase): void {
-    const next = clampMapViewport(requested, minZoom(), maxZoom());
+    const next = clampView(requested);
     isPreview = phase === 'preview';
     if (basemap === undefined) {
       setCameraState({ projection: optionsState.projection, viewport: next });
@@ -255,7 +258,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   }
 
   function animateView(target: MapViewport, reason: MapViewportChangeReason, durationMs: number): ResolvedMapViewport {
-    const to = clampMapViewport(target, minZoom(), maxZoom());
+    const to = clampView(target);
     const from = getViewport();
     const view = document.defaultView;
     if (!(durationMs > 0) || view?.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true || equalMapViewports(from, to)) {
@@ -699,10 +702,10 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     moveViewport({ bearingDelta = 0, from, phase = 'commit', pitchDelta = 0, reason = 'programmatic', startViewport, to = from, zoomDelta = 0 }) {
       if (disposed || !hasSize()) return null;
       const start = createCamera(startViewport ?? getViewport());
-      const { bearing, pitch, zoom } = start.viewport;
+      const { bearing, center, pitch, zoom } = start.viewport;
       return changeView(moveMapViewport(start, {
         bearing: bearing + bearingDelta, from, pitch: pitch + pitchDelta, to,
-        zoom: Math.min(maxZoom(), Math.max(minZoom(), zoom + zoomDelta)),
+        zoom: Math.min(maxZoom(), Math.max(getLowestZoom(minZoom(), center.y, getProjection()), zoom + zoomDelta)),
       }), reason, phase);
     },
     panFromDrag({ currentPointerCssX, currentPointerCssY, startPointerCssX, startPointerCssY, startViewport }) {

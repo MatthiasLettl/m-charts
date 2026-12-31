@@ -4,6 +4,19 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- A small globe, such as on a phone, grew when it was dragged towards a pole, and
+  stayed large. It now keeps its size. For that, `minZoom` applies at the equator
+  and falls towards the poles, like in MapLibre.
+- Dragging a globe across a pole no longer turns it around at once. It stops at the
+  pole, and a drag behind it turns the globe evenly.
+
+**Demo**
+
+- The globe of the lab keeps its size with the arrow keys and on its way back, too.
+- The footer of the start page uses the full width of a phone.
+
 ## 1.8.1
 
 Only the package README changes. The library is the same as in 1.8.0.

@@ -1,4 +1,4 @@
-import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
+import { FIELD_OF_VIEW, GLOBE_MAX_ZOOM, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
 import {
   clampLatitude, EARTH_CIRCUMFERENCE_METERS, isPosition, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
 } from './mercator.js';
@@ -371,12 +371,14 @@ function fitGlobe(
   return { ...viewport, zoom: Math.max(minZoom, zoom) };
 }
 
+interface Point { readonly x: number; readonly y: number }
+
 export interface MapMove {
   readonly bearing?: number;
   readonly pitch?: number;
   /** Position on the screen before and after in CSS pixels. */
-  readonly from: { readonly x: number; readonly y: number };
-  readonly to?: { readonly x: number; readonly y: number };
+  readonly from: Point;
+  readonly to?: Point;
   readonly zoom?: number;
 }
 
@@ -406,6 +408,7 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
     const offset = moved.unproject(to.x, Math.max(to.y, Math.min(from.y, moved.horizonY)));
     return offset === null ? next : withCenter(next, { x: target.x - offset.x, y: target.y - offset.y });
   }
+  if (next.zoom === viewport.zoom && Math.abs(anchor.x) > WORLD_UNITS / 4) return turnBehindPole(camera, next, from, to);
   // A move on the globe also turns it, so approach the center step by step.
   let result = next;
   for (let round = 0; round < 6; round += 1) {
@@ -419,6 +422,24 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
     if (Math.abs(deltaX) + Math.abs(deltaY) < 0.01 / camera.pxPerUnit) break;
   }
   return result;
+}
+
+/**
+ * Following the ground behind a pole would turn the whole globe around once it is dragged across. Instead, a drag there
+ * turns the globe around the pole and stops at it.
+ */
+function turnBehindPole(camera: MapCamera, next: ResolvedMapViewport, from: Point, to: Point): ResolvedMapViewport {
+  const { radiusPx, viewport } = camera;
+  const { center: { y: latitude }, bearing } = viewport;
+  const pole = camera.projectPosition({ x: 0, y: latitude < 0 ? -90 : 90 });
+  const [sin, cos] = [Math.sin(bearing * DEGREES), Math.cos(bearing * DEGREES)];
+  const [right, down] = [to.x - from.x, to.y - from.y];
+  // Close to the pole a few pixels would turn it around.
+  const turn = (right * cos - down * sin) / Math.max(radiusPx / 3, Math.hypot(from.x - pole.x, from.y - pole.y));
+  return keepGlobeSize(viewport, next, {
+    x: camera.originX + turn / (2 * Math.PI) * WORLD_UNITS,
+    y: latToUnits(latitude + (right * sin + down * cos) / radiusPx / DEGREES),
+  });
 }
 
 function withCenter(viewport: ResolvedMapViewport, units: { readonly x: number; readonly y: number }): ResolvedMapViewport {
@@ -435,13 +456,18 @@ function keepGlobeSize(
   return { ...moved, zoom: next.zoom + change };
 }
 
+/** The lowest zoom at a latitude. A globe is as large there as with `minZoom` at the equator, like in MapLibre. */
+export function getLowestZoom(minZoom: number, latitude: number, projection: MapProjection): number {
+  return projection === 'globe' && minZoom < GLOBE_MAX_ZOOM ? minZoom + Math.log2(Math.cos(clampLatitude(latitude) * DEGREES)) : minZoom;
+}
+
 /** Limits zoom, tilt and center to what can be shown. */
-export function clampMapViewport(viewport: MapViewport, minZoom: number, maxZoom: number): ResolvedMapViewport {
+export function clampMapViewport(viewport: MapViewport, minZoom: number, maxZoom: number, projection: MapProjection): ResolvedMapViewport {
   const resolved = resolveMapViewport(viewport);
   return {
     ...resolved,
     center: { x: resolved.center.x, y: clampLatitude(resolved.center.y) },
-    zoom: Math.min(maxZoom, Math.max(minZoom, resolved.zoom)),
+    zoom: Math.min(maxZoom, Math.max(getLowestZoom(minZoom, resolved.center.y, projection), resolved.zoom)),
   };
 }
 

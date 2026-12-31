@@ -73,7 +73,7 @@ export const getOverviewTexts = createTexts({
   'Not copied': 'Nicht kopiert',
   'Example': 'Beispiel',
   'More': 'Mehr',
-  'Source on GitHub': 'Quellcode auf GitHub',
+  'MIT license': 'MIT-Lizenz',
 
   'Clips': 'Clips',
   'Play': 'Abspielen',

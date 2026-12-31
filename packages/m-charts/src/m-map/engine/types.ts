@@ -31,7 +31,7 @@ export interface MapEngineOptions extends MapLooks {
   markers?: readonly MapMarker[];
   /** Default 22, or the limit of the basemap. */
   maxZoom?: number;
-  /** Default 0, or the limit of the basemap. */
+  /** Default 0, or the limit of the basemap. On a globe it applies at the equator and falls towards the poles, so that the smallest size stays the same. */
   minZoom?: number;
   /** What a selection gesture draws. Default `select`, a rectangle. */
   mode?: MapSelectionMode;

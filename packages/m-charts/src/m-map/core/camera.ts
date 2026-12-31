@@ -10,7 +10,7 @@ export const TILE_SIZE_CSS_PX = 512;
 export const FIELD_OF_VIEW = 0.6435011087932844;
 export const MAX_PITCH = 85;
 /** The globe turns into a flat map between these zoom levels. */
-const GLOBE_MAX_ZOOM = 12;
+export const GLOBE_MAX_ZOOM = 12;
 /** Up to this zoom it is a sphere. */
 export const GLOBE_ZOOM = GLOBE_MAX_ZOOM - 1;
 const DEGREES = Math.PI / 180;

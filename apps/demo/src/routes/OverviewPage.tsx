@@ -9,7 +9,7 @@ import { useDocsUrl } from '../state/useDocsUrl.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
-import { BrandLink, GithubMark } from './DemoRouteChrome.tsx';
+import { BrandLink, BrandMark, GithubMark } from './DemoRouteChrome.tsx';
 import { ChartGallery } from './overview/ChartGallery.tsx';
 import { ClipTour } from './overview/ClipTour.tsx';
 import { InstallCommand } from './overview/CopyButton.tsx';
@@ -21,7 +21,7 @@ import { LanguageSwitch } from '../intl/LanguageSwitch.tsx';
 import { getOverviewTexts } from '../intl/texts/overview.ts';
 
 const NPM_URL = 'https://www.npmjs.com/package/@matthiaslettl/m-charts';
-const FOOTER_LINK = cn('rounded-sm px-2 py-1 text-muted-foreground no-underline hover:text-foreground', FOCUS_OUTLINE);
+const FOOTER_LINK = cn('rounded-sm px-2 py-1 text-muted-foreground no-underline hover:text-foreground max-sm:py-2.5', FOCUS_OUTLINE);
 const WIDTH = 'mx-auto w-full max-w-[77rem] px-4 sm:px-6';
 
 /** Topic, what m-charts does, what stays with the application. */
@@ -170,14 +170,18 @@ export function OverviewPage() {
       </main>
 
       <footer className="border-t border-border">
-        <div className={cn(WIDTH, 'flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-8 text-sm text-muted-foreground')}>
-          <span>m-charts · MIT</span>
-          <nav aria-label={t('More')} className="-mx-2 flex flex-wrap">
+        <div className={cn(WIDTH, 'flex items-center justify-between gap-x-8 gap-y-4 py-8 text-sm text-muted-foreground max-sm:flex-col max-sm:items-stretch max-sm:pt-6 max-sm:pb-[calc(1.5rem+env(safe-area-inset-bottom))]')}>
+          <div className="flex items-center gap-3 max-sm:justify-between">
+            <span className="flex items-center gap-2 text-[0.9375rem] font-semibold tracking-tight text-foreground"><BrandMark />m-charts</span>
+            <span>{t('MIT license')}</span>
+          </div>
+          {/* On phones the links reach from edge to edge, like the row above. */}
+          <nav aria-label={t('More')} className="-mx-2 flex max-sm:justify-between">
             {/* Phones have no room for them in the header. */}
             {([[t('Explorer'), explorerTo], [t('Lab'), labTo]] as const).map(([label, to]) => (
               <Link className={FOOTER_LINK} key={label} to={to}>{label}</Link>
             ))}
-            {([[t('Docs'), docsUrl], ['npm', NPM_URL], [t('Source on GitHub'), REPOSITORY_URL]] as const).map(([label, url]) => (
+            {([[t('Docs'), docsUrl], ['npm', NPM_URL], ['GitHub', REPOSITORY_URL]] as const).map(([label, url]) => (
               <a className={FOOTER_LINK} href={url} key={label} rel="noreferrer" target="_blank">
                 {label}
               </a>
