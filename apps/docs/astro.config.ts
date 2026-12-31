@@ -43,8 +43,8 @@ export default defineConfig({
       },
       favicon: '/favicon.svg',
       head: [
-        { tag: 'meta', attrs: { content: `${SITE_URL}/preview-scatter.jpg`, property: 'og:image' } },
-        { tag: 'meta', attrs: { content: `${SITE_URL}/preview-scatter.jpg`, name: 'twitter:image' } },
+        { tag: 'meta', attrs: { content: `${SITE_URL}/preview-explorer.jpg`, property: 'og:image' } },
+        { tag: 'meta', attrs: { content: `${SITE_URL}/preview-explorer.jpg`, name: 'twitter:image' } },
       ],
       locales: { de: { label: 'Deutsch', lang: 'de' }, root: { label: 'English', lang: 'en' } },
       sidebar: GROUPS.map(({ label, pages }) => ({

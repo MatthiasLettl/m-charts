@@ -4,7 +4,8 @@
  *   pnpm dev --port 5292
  *   pnpm exec tsx scripts/capture-start-page.ts http://localhost:5292
  *
- * Add `tour`, `tour-de`, `cards`, `card-map`, `previews`, `preview-map`, `lab` or `icon` for only a part of them.
+ * Add `tour`, `tour-de`, `cards`, `card-map`, `previews`, `preview-map`, `lab`, `icon` or `website` for only a part
+ * of them. `website` is a picture of the charts without words, for pages about m-charts elsewhere.
  * Needs a GPU with WebGPU. Run it again when the explorer or the charts look different.
  */
 import { readFile, writeFile } from 'node:fs/promises';
@@ -212,25 +213,8 @@ async function take(page: Page, area: Box, width: number, height: number): Promi
   return { height, source: `data:image/png;base64,${png.toString('base64')}`, width };
 }
 
-/** What the plots of a link preview show. Each inner list is a column. */
-const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture[])[]>>> = {
-  /** Wind turbines, with the rows of strong wind selected in every chart. */
-  async explorer() {
-    const page = await openExplorer('wind', { height: 1007, width: 1280 });
-    const histograms = page.getByRole('region', { name: 'Distributions' }).locator('canvas');
-    await drag(page, histograms.first(), HISTOGRAM_MARGIN, [12 / 24, 0.4], [17 / 24, 0.45], 'right');
-    const lines = page.getByRole('region', { name: 'Power by Time' }).locator('canvas').first();
-    await drag(page, lines, SCATTER_MARGIN, [0.05, 0.5], [0.45, 0.52], 'left');
-    const width = 690;
-    const height = (PANEL.height - 2 * PANEL_GAP) / 3;
-    const right: Picture[] = [];
-    for (const canvas of await histograms.all()) {
-      right.push(await take(page, inside(await boxOf(canvas), HISTOGRAM_MARGIN), PANEL.width - PANEL_GAP - width, height));
-    }
-    const left = await take(page, inside(await boxOf(lines), SCATTER_MARGIN), width, PANEL.height);
-    await page.close();
-    return [[left], right];
-  },
+/** What the plots of a link preview show, side by side. */
+const PREVIEWS: Readonly<Record<string, () => Promise<readonly Picture[]>>> = {
   /** The large histogram of the demo page. Its bars are stacked by category. */
   async histogram() {
     const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, viewport: { height: 860, width: 1660 } });
@@ -243,13 +227,13 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
     // The last of three histograms.
     const picture = await take(page, inside(await boxOf(plot), { bottom: 42, left: 96, right: 12, top: 317 }), PANEL.width, PANEL.height);
     await page.close();
-    return [[picture]];
+    return [picture];
   },
   async lab() {
     const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, reducedMotion: 'reduce', viewport: { height: 720, width: 1660 } });
     const picture = await take(page, await openGalaxy(page), PANEL.width, PANEL.height);
     await page.close();
-    return [[picture]];
+    return [picture];
   },
   async line() {
     const page = await openExplorer('wind', { height: 1400, width: 1000 });
@@ -257,19 +241,19 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
     await drag(page, plot, SCATTER_MARGIN, [0.05, 0.5], [0.45, 0.52], 'left');
     const picture = await take(page, inside(await boxOf(plot), SCATTER_MARGIN), PANEL.width, PANEL.height);
     await page.close();
-    return [[picture]];
+    return [picture];
   },
   async map() {
     const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, viewport: { height: 860, width: 1660 } });
     const picture = await take(page, await boxOf(await openMap(page, '9,48.5,4')), PANEL.width, PANEL.height);
     await page.close();
-    return [[picture]];
+    return [picture];
   },
   async parallel() {
     const page = await openExplorer('rides', { height: 1400, width: 1000 });
     const picture = await take(page, await boxOf(page.getByRole('region', { name: 'All values of a row' }).locator('canvas').first()), PANEL.width, PANEL.height);
     await page.close();
-    return [[picture]];
+    return [picture];
   },
   /** Rows with text next to all rows at a glance. */
   async table() {
@@ -281,19 +265,19 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
       pictures.push(await take(page, { ...box, height: box.width * PANEL.height / width }, width, PANEL.height));
     }
     await page.close();
-    return pictures.map((picture) => [picture]);
+    return pictures;
   },
   async scatter() {
     const page = await openExplorer('rides', { height: 1400, width: 1000 });
     const picture = await take(page, inside(await boxOf(page.getByRole('region', { name: 'Fare by Distance' }).locator('canvas').first()), SCATTER_MARGIN), PANEL.width, PANEL.height);
     await page.close();
-    return [[picture]];
+    return [picture];
   },
 };
 
 /** Logo, headline and address above the plots, in the size that messengers and social networks ask for. */
 async function capturePreview(name: string, headline: string, credit = ''): Promise<void> {
-  const columns = await PREVIEWS[name]!();
+  const pictures = await PREVIEWS[name]!();
   const read = async (path: string) => (await readFile(new URL(path, demo))).toString('base64');
   const [mark, sans, mono] = await Promise.all([
     readFile(LOGO, 'utf8'),
@@ -317,19 +301,82 @@ async function capturePreview(name: string, headline: string, credit = ''): Prom
     main { display: flex; gap: ${PANEL_GAP}px; position: relative }
     small { background: #09090bcc; border-radius: 6px; bottom: 12px; color: #d4d4d8; font-size: 15px; padding: 2px 8px; position: absolute; right: 12px }
     small:empty { display: none }
-    main div { display: grid; gap: ${PANEL_GAP}px }
     main img { border: 1px solid #27272a; border-radius: 16px; display: block }
   </style>
   <header>${mark}<b>m-charts</b><address>m-charts.matthiaslettl.com<span>npm i @matthiaslettl/m-charts</span></address></header>
   <p>${headline}</p>
-  <main>${columns.map((pictures) => `<div>${pictures.map(({ height, source, width }) =>
-    `<img height="${height}" src="${source}" width="${width}">`).join('')}</div>`).join('')}<small>${credit}</small></main>`);
+  <main>${pictures.map(({ height, source, width }) => `<img height="${height}" src="${source}" width="${width}">`).join('')}<small>${credit}</small></main>`);
   await page.evaluate(() => document.fonts.ready);
   // Some messengers skip pictures above 300 KB.
   const picture = await page.screenshot({ quality: 88, type: 'jpeg' });
   await writeFile(new URL(`public/preview-${name}.jpg`, demo), picture);
   console.log(`preview-${name}: ${Math.round(picture.length / 1000)} KB`);
   await page.close();
+}
+
+/** What the background of the maps is made of, and its license. */
+const MAP_CREDIT = 'VersaTiles © OpenStreetMap contributors · ESA WorldCover 2021 (CC BY 4.0)';
+
+/** A map with charts of the same flights on top of it. The app draws them with `flightCharts.ts`. */
+async function openFlights(body: string, style: string, viewport: { height: number; width: number }): Promise<Page> {
+  const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, viewport });
+  await page.route(`${base}/flights`, (route) => route.fulfill({
+    body: `<!doctype html><html lang="en"><meta charset="utf-8"><style>
+      * { box-sizing: border-box; margin: 0 }
+      body { background: #09090b; color: #fafafa; font-family: "Geist Variable"; height: 100vh; overflow: hidden }
+      [data-chart] { overflow: hidden; position: absolute }
+      [data-chart]:not([data-chart="map"]) { background: #111113; border-radius: 14px; box-shadow: 0 0 0 1px #3f3f46, 0 12px 32px #000a }
+      small { background: #09090bb3; border-radius: 5px; color: #d4d4d8; padding: 1px 6px; position: absolute }
+      .maplibregl-control-container { display: none }
+      ${style}
+    </style>${body}<small>${MAP_CREDIT}</small><script type="module" src="/src/capture/flightCharts.ts"></script></html>`,
+    contentType: 'text/html',
+    headers: { 'Cross-Origin-Embedder-Policy': 'require-corp', 'Cross-Origin-Opener-Policy': 'same-origin' },
+  }));
+  await page.goto(`${base}/flights`);
+  await page.locator('body[data-ready]').waitFor({ timeout: 60_000 });
+  await page.waitForTimeout(1500);
+  return page;
+}
+
+/** The link preview of the start page and the picture of the READMEs: most kinds of charts with the same selection. */
+async function captureGeneralPreview(): Promise<void> {
+  const page = await openFlights(`
+    <div data-chart="map" data-opacity="0.9" data-scale="2.2" data-view="13.8,47.9,3.75" style="height: 630px; left: 430px; top: 0; width: 770px"></div>
+    <i></i><header>${await readFile(LOGO, 'utf8')}<b>m-charts</b></header>
+    <p><strong>Explore millions of rows</strong> without giving up control</p><code>npm i @matthiaslettl/m-charts</code>
+    ${['scatter', 'histogram', 'parallel', 'table'].map((chart, index) =>
+      `<div data-chart="${chart}" style="height: 148px; left: ${48 + index % 2 * 248}px; top: ${278 + Math.floor(index / 2) * 164}px; width: 232px"></div>`).join('')}`, `
+    i { background: linear-gradient(90deg, #09090b 37%, #09090b00 60%); inset: 0; position: absolute }
+    header { align-items: center; display: flex; gap: 18px; left: 44px; position: absolute; top: 40px }
+    header svg { background: #18181b; border-radius: 22%; height: 72px; width: 72px }
+    header b { font-size: 66px; font-weight: 700; letter-spacing: -0.05em; line-height: 1 }
+    p { color: #d4d4d8; font-size: 35px; letter-spacing: -0.02em; line-height: 1.22; left: 46px; position: absolute; top: 126px; width: 480px }
+    p strong { color: #fafafa; font-weight: 650 }
+    code { color: #a1a1aa; font: 500 18px/32px "Geist Mono Variable"; left: 47px; position: absolute; top: 220px }
+    small { bottom: 10px; font-size: 12px; right: 12px }`, PREVIEW);
+  const png = await page.screenshot();
+  // Half as large, for smooth lines.
+  await page.close();
+  const small = await browser.newPage({ viewport: PREVIEW });
+  await small.setContent(`<style>body { margin: 0 }</style><img src="data:image/png;base64,${png.toString('base64')}" width="${PREVIEW.width}">`);
+  const picture = await small.screenshot({ quality: 84, type: 'jpeg' });
+  await small.close();
+  await writeFile(new URL('public/preview-explorer.jpg', demo), picture);
+  console.log(`preview-explorer: ${Math.round(picture.length / 1000)} KB`);
+}
+
+/** Only charts, large enough to stay clear in a narrow card. */
+async function captureWebsite(): Promise<void> {
+  const page = await openFlights(`
+    <div data-chart="map" data-opacity="1" data-scale="2.6" data-view="12.5,47.4,3.35" style="inset: 0"></div>
+    <div data-chart="scatter" style="height: 197px; right: 20px; top: 20px; width: 260px"></div>
+    <div data-chart="parallel" style="bottom: 20px; height: 197px; right: 20px; width: 260px"></div>`, `
+    small { bottom: 8px; font-size: 11px; left: 8px }`, { height: 450, width: 800 });
+  const picture = await page.screenshot({ quality: 88, type: 'jpeg' });
+  await page.close();
+  await writeFile(new URL('../docs/pictures/charts.jpg', import.meta.url), picture);
+  console.log(`charts: ${Math.round(picture.length / 1000)} KB`);
 }
 
 /** Phones round its corners themselves. */
@@ -342,6 +389,8 @@ async function captureIcon(): Promise<void> {
 
 const only = process.argv[3];
 if (only === undefined || only === 'icon') await captureIcon();
+if ([undefined, 'previews', 'preview-explorer'].includes(only)) await captureGeneralPreview();
+if (only === undefined || only === 'website') await captureWebsite();
 for (const theme of THEMES) {
   for (const language of ['en', 'de'] as const) {
     if (only === undefined || only === 'tour' || only === `tour-${language}`) {
@@ -353,11 +402,10 @@ for (const theme of THEMES) {
   if (only === undefined || only === 'lab') await captureLab(theme);
 }
 await Promise.all([
-  ['explorer', '<strong>Explore millions of rows</strong> without giving up control'],
   ['histogram', '<strong>Histograms</strong> over millions of rows'],
   ['lab', '<strong>Play with millions of points</strong> and see how far your device goes'],
   ['line', '<strong>Lines and areas</strong> that keep every spike'],
-  ['map', '<strong>Maps</strong> with millions of positions and paths', '© OpenStreetMap, VersaTiles'],
+  ['map', '<strong>Maps</strong> with millions of positions and paths', MAP_CREDIT],
   ['parallel', '<strong>Parallel coordinates</strong> for millions of rows'],
   ['scatter', '<strong>Scatter plots</strong> with millions of points'],
   ['table', '<strong>Tables</strong> with millions of rows'],

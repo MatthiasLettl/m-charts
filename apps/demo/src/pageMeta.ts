@@ -13,7 +13,7 @@ export interface PageMeta {
 
 const FIXTURE_DESCRIPTION = 'Internal m-charts test page that mounts a chart directly from typed inputs.';
 const EXPLORER_PREVIEW = {
-  alt: 'm-charts: power of three wind turbines as lines next to histograms of the same million rows, with strong wind selected in all of them.',
+  alt: 'm-charts: a million positions of flights on a map and in a scatter plot, a histogram, parallel coordinates and a table, with the flights from and to Frankfurt highlighted in all of them.',
   image: '/preview-explorer.jpg',
 };
 
@@ -34,7 +34,7 @@ const pages = {
     title: 'Lab (WebGL2 & WebGPU) — m-charts',
   },
   '/m-histogram': {
-    description: 'Try an interactive histogram on WebGL2 or WebGPU: zoom, brush, and select bins over millions of records in the browser.',
+    description: 'Try an interactive histogram on WebGL2 or WebGPU: zoom, brush, and select bins over millions of rows in the browser.',
     preview: { alt: 'm-charts: histogram of a million values, with bars stacked by category.', image: '/preview-histogram.jpg' },
     title: 'Histogram (WebGL2 & WebGPU) — m-charts',
   },
@@ -55,7 +55,7 @@ const pages = {
     title: 'Map (WebGL2 & WebGPU) — m-charts',
   },
   '/m-parallel': {
-    description: 'Try interactive parallel coordinates on WebGL2 or WebGPU: brush, zoom, and compare millions of records across many axes in the browser.',
+    description: 'Try interactive parallel coordinates on WebGL2 or WebGPU: brush, zoom, and compare millions of rows across many axes in the browser.',
     preview: { alt: 'm-charts: a million taxi rides as parallel coordinates, colored by zone.', image: '/preview-parallel.jpg' },
     title: 'Parallel coordinates (WebGL2 & WebGPU) — m-charts',
   },

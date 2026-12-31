@@ -12,7 +12,7 @@ fast, and leaves the look and the behavior to you.
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·
 [Changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md)
 
-![Lines with selected points next to three histograms that show the same selection](https://raw.githubusercontent.com/MatthiasLettl/m-charts/main/apps/demo/public/preview-explorer.jpg)
+![Flights on a map and in a scatter plot, a histogram, parallel coordinates and a table, with the same selection highlighted in all of them](https://raw.githubusercontent.com/MatthiasLettl/m-charts/main/apps/demo/public/preview-explorer.jpg)
 
 **A good fit** if you have many rows, want your own design, or react to what people do in
 a chart. You style single rows, assign every gesture and listen to typed events. It works
