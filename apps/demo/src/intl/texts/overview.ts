@@ -14,8 +14,8 @@ export const getOverviewTexts = createTexts({
 
   'Lab': 'Lab',
   'How far does your device go?': 'Wie viel schafft dein Gerät?',
-  'Fly into a galaxy of millions of stars, let half a million new rows arrive per second, or write your name with points. The device test shows where the limit is, and why.':
-    'Flieg in eine Galaxie aus Millionen Sternen, lass jede Sekunde eine halbe Million neue Zeilen ankommen oder schreib deinen Namen mit Punkten. Der Gerätetest zeigt, wo die Grenze liegt und warum.',
+  'Drag across a wall of linked charts, let half a million new rows arrive per second, or write your name with points. The device test shows where the limit is, and why.':
+    'Zieh über eine Wand aus verknüpften Diagrammen, lass jede Sekunde eine halbe Million neue Zeilen ankommen oder schreib deinen Namen mit Punkten. Der Gerätetest zeigt, wo die Grenze liegt und warum.',
   'Open the lab': 'Lab öffnen',
   'Test my device': 'Mein Gerät testen',
 
@@ -71,16 +71,23 @@ export const getOverviewTexts = createTexts({
   'More': 'Mehr',
   'Source on GitHub': 'Quellcode auf GitHub',
 
-  'Steps': 'Schritte',
-  'All rides': 'Alle Fahrten',
-  'A million simulated taxi rides in linked charts.': 'Eine Million simulierte Taxifahrten in verknüpften Diagrammen.',
-  'Rush hour': 'Stoßzeit',
-  'Select the morning in one chart, and the others follow.': 'Wähle den Morgen in einem Diagramm aus, und die anderen folgen.',
-  'Airport': 'Flughafen',
-  'Zoom in on the flat line: rides at a fixed price.': 'Zoome auf die flache Linie: Fahrten zum Festpreis.',
-  'The explorer: linked charts of a million rides': 'Der Explorer: verknüpfte Diagramme mit einer Million Fahrten',
-  'The explorer: select in one chart and the others follow. It also opens your own CSV and Parquet files.':
-    'Der Explorer: Wähle in einem Diagramm aus, und die anderen folgen. Er öffnet auch deine eigenen CSV- und Parquet-Dateien.',
+  'Clips': 'Clips',
+  'Play': 'Abspielen',
+  'Play again': 'Noch einmal abspielen',
+  'Pause': 'Anhalten',
+  '10M points': '10 Mio. Punkte',
+  'Fly through ten million stars. Each one is a row of data.': 'Flieg durch zehn Millionen Sterne. Jeder ist eine Zeile.',
+  'Fly it yourself': 'Selbst fliegen',
+  'Linked charts': 'Verknüpft',
+  'Select in one chart, and a million rides follow in all others.': 'Wähle in einem Diagramm aus, und eine Million Fahrten folgen in allen anderen.',
+  'Your rules': 'Deine Regeln',
+  'A few lines of code color ten million rows, or hide them.': 'Wenige Zeilen Code färben zehn Millionen Zeilen oder blenden sie aus.',
+  'Change the rule': 'Regel ändern',
+  'City lights, routes and planes on a globe that you can turn.': 'Lichter, Strecken und Flugzeuge auf einem Globus, den du drehen kannst.',
+  'Turn the globe': 'Globus drehen',
+  'Filmed in this demo, picture by picture, with simulated data. Coastlines: Natural Earth.':
+    'Bild für Bild in dieser Demo gefilmt, mit simulierten Daten. Küstenlinien: Natural Earth.',
+  'Open your own CSV or Parquet file in the explorer': 'Eigene CSV- oder Parquet-Datei im Explorer öffnen',
 
   'Chart gallery': 'Diagramme',
   'Every chart runs on WebGPU or WebGL2, whichever suits your device. Only the table needs neither.':

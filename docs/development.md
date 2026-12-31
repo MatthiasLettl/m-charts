@@ -18,7 +18,7 @@ pnpm dev
 ```
 
 Run `pnpm build:vercel` to build the hosted site: the demo with the documentation below
-`/docs/`. It skips local public data and limits the static output of the demo to 20 MB.
+`/docs/`. It skips local public data and limits the static output of the demo to 25 MB.
 The build also writes one HTML file per page with its title, description,
 canonical link and link preview from `apps/demo/src/pageMeta.ts`, plus
 `sitemap.xml`, `robots.txt` and `404.html`. A new demo route needs an entry there,
@@ -38,7 +38,9 @@ The demo routes are:
 
 - `/`: what m-charts does and what it leaves to the application, a way
   into the explorer, a first example, and one card per chart.
-  `scripts/capture-start-page.ts` takes the pictures of the page in both languages
+  `scripts/capture-start-page.ts` takes the pictures of the page, and
+  `scripts/capture-clips.ts` films the clips at the top. Run it when the explorer or
+  these experiments of the lab look different. `clipScenes.ts` draws the clips of the lab.
 - `/explorer`: a scatter plot or lines, histograms and parallel
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
@@ -230,7 +232,7 @@ already installed. Once a verified copy is available, rerun just
 | `zurich-terrain.pmtiles` | 11–12 | 16 | 1,352,945 |
 
 The box from the airport to the lake fits the 3D approach. The files take
-7,311,404 bytes of the 20 MB demo budget. Serve them as static files with byte ranges.
+7,311,404 bytes of the 25 MB demo budget. Serve them as static files with byte ranges.
 In the browser, check for `206 Partial Content` and `Content-Range` in the
 network panel. A full file download is a separate action. Requests and bytes
 count towards the site's [Hobby allowances](https://vercel.com/docs/plans/hobby)

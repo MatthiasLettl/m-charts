@@ -149,8 +149,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   ]);
 
   const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
-  // The button and the picture open the explorer.
-  for (const name of ['Open the explorer', 'The explorer: linked charts of a million rides']) {
+  for (const name of ['Open the explorer', 'Open your own CSV or Parquet file in the explorer']) {
     await expect(page.getByRole('link', { name })).toHaveAttribute('href', '/explorer?theme=dark');
   }
 
@@ -206,31 +205,75 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await expect(page).toHaveURL('/m-histogram?histMode=bar&theme=dark');
 });
 
-test('the tour of the explorer plays once and stops when a step is picked', async ({ page }) => {
+test('the clips play one after the other until one is picked', async ({ page }) => {
   await page.goto('/');
-  const step = (name: string) => page.getByRole('group', { name: 'Steps' }).getByRole('button', { name });
-  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
-  // The tour waits until its picture is in view.
-  await page.getByRole('link', { name: 'The explorer: linked charts of a million rides' }).scrollIntoViewIfNeeded();
-  // It also waits while another tab is in front.
+  const clips = page.getByRole('group', { name: 'Clips' });
+  const clip = (name: string) => clips.getByRole('button', { name });
+  const video = (name: string) => page.locator(`video:has(source[src*="clip-${name}-wide"])`);
+  const getTime = (name: string) => video(name).evaluate((element: HTMLVideoElement) => element.currentTime);
+  await expect(clip('10M points')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('link', { name: 'Fly it yourself' })).toHaveAttribute('href', '/lab?experiment=galaxy');
+  await page.getByRole('link', { name: 'Fly it yourself' }).scrollIntoViewIfNeeded();
+  await expect.poll(() => getTime('galaxy')).toBeGreaterThan(0.5);
+  // Its bar fills.
+  await expect.poll(async () => (await clip('10M points').locator('span span').boundingBox())!.width).toBeGreaterThan(10);
+  // Later clips only load shortly before their turn.
+  await expect(video('rules')).toHaveCount(0);
+
+  // It waits while another tab is in front.
   const setHidden = (hidden: boolean) => page.evaluate((value) => {
     Object.defineProperty(document, 'hidden', { configurable: true, value });
     document.dispatchEvent(new Event('visibilitychange'));
   }, hidden);
   await setHidden(true);
-  await page.waitForTimeout(3600);
-  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => video('galaxy').evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
   await setHidden(false);
-  await expect(step('Rush hour')).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
-  await step('All rides').click();
-  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
-  await page.waitForTimeout(3600);
-  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+  await expect(clip('Linked charts')).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
 
+  await clip('Your rules').click();
+  await expect(page.getByRole('link', { name: 'Change the rule' })).toHaveAttribute('href', '/lab?experiment=rules');
+  // The code follows the clip.
+  await expect(page.getByText("view.updateFilter('hot'").filter({ visible: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole('button', { name: 'Play again' })).toBeVisible({ timeout: 15_000 });
+  await expect(clip('Your rules')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: 'Play again' }).click();
+  await expect(page.getByRole('button', { name: 'Pause' })).toBeVisible();
+  await expect(page.getByText("view.updateStyle('hot'")).toBeVisible();
+  // The whole picture is a link.
+  await video('rules').click({ force: true });
+  await expect(page).toHaveURL('/lab?experiment=rules');
+});
+
+test('visitors who want little motion start the clips themselves', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.reload();
-  await page.waitForTimeout(3600);
-  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Fly it yourself' }).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(1000);
+  await expect(page.locator('video')).toHaveCount(0);
+  // The clip they ask for may take its time.
+  await page.route('**/*.mp4', async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 6000));
+    await route.continue();
+  });
+  await page.getByRole('button', { name: 'Play' }).click();
+  await expect.poll(() => page.locator('video').first().evaluate((element: HTMLVideoElement) => element.currentTime), { timeout: 15_000 }).toBeGreaterThan(0.2);
+});
+
+test('the start page goes on with the pictures when no clip arrives', async ({ page }) => {
+  await page.route('**/*.mp4', () => {});
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Fly it yourself' }).scrollIntoViewIfNeeded();
+  await expect(page.getByRole('button', { name: 'Linked charts' })).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+
+  // A picked clip that cannot load stops, and loads again on request.
+  await page.unroute('**/*.mp4');
+  await page.route('**/*.mp4', (route) => route.fulfill({ body: 'broken', contentType: 'video/mp4' }));
+  await page.getByRole('button', { name: 'Globe' }).click();
+  const play = page.getByRole('button', { exact: true, name: 'Play' });
+  await expect(play).toBeVisible({ timeout: 10_000 });
+  await page.unroute('**/*.mp4');
+  await play.click();
+  await expect.poll(() => page.locator('video:has(source[src*="clip-globe"])').evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.2);
 });
 
 test('the start page copies the install command, the prompt and the example, and offers the documentation as a file', async ({ context, page }) => {
