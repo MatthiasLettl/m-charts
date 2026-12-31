@@ -69,54 +69,13 @@ test.beforeAll(() => {
   ]);
 });
 
-type WebgpuStub = 'adapter' | 'missing' | 'null-adapter' | 'reject';
-
-// Stubs navigator.gpu. With `deferred`, the adapter request stays pending until
-// settleWebgpuCheck() releases it, so the checking state is deterministic.
-async function stubWebgpuSupport(
-  page: Page,
-  stub: WebgpuStub,
-  options: { deferred?: boolean } = {},
-) {
-  await page.addInitScript(
-    ({ deferred, kind }) => {
-      let release = () => {};
-      const gate = deferred
-        ? new Promise<void>((resolve) => {
-            release = resolve;
-          })
-        : Promise.resolve();
-      (window as unknown as { __settleWebgpuCheck?: () => void }).__settleWebgpuCheck = () =>
-        release();
-      const gpu =
-        kind === 'missing'
-          ? undefined
-          : {
-              requestAdapter: () =>
-                gate.then(() => {
-                  if (kind === 'reject') throw new Error('stubbed adapter failure');
-                  return kind === 'adapter' ? {} : null;
-                }),
-            };
-      Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => gpu });
-    },
-    { deferred: options.deferred ?? false, kind: stub },
-  );
-}
-
-async function settleWebgpuCheck(page: Page) {
-  await page.evaluate(() =>
-    (window as unknown as { __settleWebgpuCheck?: () => void }).__settleWebgpuCheck?.(),
-  );
-}
-
 test('pages set their title, canonical link and share preview tags', async ({ page, request }) => {
   const site = 'https://m-charts.matthiaslettl.com';
   const canonical = page.locator('link[rel="canonical"]');
   const meta = (selector: string) => page.locator(`meta[${selector}]`);
 
   await page.goto('/');
-  await expect(page).toHaveTitle('m-charts — WebGL2 & WebGPU charts');
+  await expect(page).toHaveTitle('m-charts — WebGPU & WebGL2 charts');
   await expect(canonical).toHaveAttribute('href', `${site}/`);
   await expect(meta('name="theme-color"')).toHaveAttribute('content', '#fafafa');
   await expect(meta('property="og:image"')).toHaveAttribute('content', `${site}/preview-explorer.jpg`);
@@ -140,7 +99,7 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
     ['/M-Parallel/', 'Parallel coordinates', '/m-parallel'],
   ]) {
     await page.goto(`${path}?renderer=webgl2&theme=dark`);
-    await expect(page).toHaveTitle(`${title} (WebGL2 & WebGPU) — m-charts`);
+    await expect(page).toHaveTitle(`${title} (WebGPU & WebGL2) — m-charts`);
     await expect(canonical).toHaveAttribute('href', `${site}${canonicalPath}`);
     await expect(meta('name="theme-color"')).toHaveAttribute('content', '#09090b');
   }
@@ -152,7 +111,7 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
   // Client-side navigation updates the title and canonical link too.
   await page.getByRole('link', { name: 'Overview' }).click();
   await expect(page).toHaveURL(/\/\?/);
-  await expect(page).toHaveTitle('m-charts — WebGL2 & WebGPU charts');
+  await expect(page).toHaveTitle('m-charts — WebGPU & WebGL2 charts');
   await expect(canonical).toHaveAttribute('href', `${site}/`);
 
   await page.goto('/unknown-page?theme=dark');
@@ -162,7 +121,6 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
 });
 
 test('overview links only custom plot routes and preserves theme', async ({ page }) => {
-  await stubWebgpuSupport(page, 'adapter');
   await page.goto('/?theme=dark&mode=hover&axis=x');
 
   await expect(
@@ -191,134 +149,43 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   ]);
 
   const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
-  const renderer = (name: string) => page.getByRole('radiogroup', { name: 'Renderer' }).getByRole('radio', { name });
-  const variants = (chart: string, title: string, renderer: string) =>
-    card(chart).getByRole('group', { name: `${title} ${renderer} variants` });
-
-  // The table draws the same way everywhere. Only the bars above it follow the choice.
-  await expect(card('table').getByRole('link', { exact: true, name: 'Open table' })).toHaveAttribute('href', '/m-table?renderer=webgpu&points=1000000&theme=dark');
-  await expect(card('table').getByRole('group', { name: 'Table variants' }).getByRole('link')).toHaveCount(3);
-  await expect(card('table').getByRole('link', { name: 'Search names (Table)' })).toHaveAttribute('href', '/m-table?renderer=webgpu&table=people&theme=dark');
-  await expect(card('table').getByRole('link', { name: 'All rows at a glance (Table)' }))
-    .toHaveAttribute('href', '/m-table?renderer=webgpu&points=1000000&sort=fare.desc&view=overview&theme=dark');
-
-  // WebGPU leads when the browser supports it.
-  for (const chart of ['scatter', 'line', 'map', 'histogram', 'parallel']) {
-    await expect(card(chart)).toHaveAttribute('data-renderer', 'webgpu');
-  }
-  await expect(renderer('WebGPU')).toBeEnabled();
-  await expect(renderer('WebGPU')).toBeChecked();
   // The button and the picture open the explorer.
   for (const name of ['Open the explorer', 'The explorer: linked charts of a million rides']) {
     await expect(page.getByRole('link', { name })).toHaveAttribute('href', '/explorer?theme=dark');
   }
-  const openScatter = card('scatter').getByRole('link', { name: 'Open scatter' });
-  await expect(openScatter).toHaveAttribute(
-    'href',
-    '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&theme=dark',
-  );
 
-  const expectedWebgpuLinks: ReadonlyArray<
-    readonly [string, string, string, ReadonlyArray<readonly [string, string]>]
-  > = [
-    [
-      'scatter',
-      'Scatter',
-      '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&theme=dark',
-      [
-        [
-          'Multiple tables',
-          '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&tables=multi&theme=dark',
-        ],
-        ['Streaming', '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-      ],
-    ],
-    [
-      'line',
-      'Lines',
-      '/m-line?renderer=webgpu&points=1000000&theme=dark',
-      [
-        ['50 turbines', '/m-line?renderer=webgpu&points=1000000&turbines=50&theme=dark'],
-        ['Streaming', '/m-line?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Areas', '/m-line?renderer=webgpu&viz=area&theme=dark'],
-      ],
-    ],
-    [
-      'map',
-      'Map',
-      '/m-map?renderer=webgpu&points=1000000&theme=dark',
-      [
-        ['Globe', '/m-map?renderer=webgpu&points=1000000&projection=globe&theme=dark'],
-        ['Streaming', '/m-map?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Zurich in 3D', '/m-map?renderer=webgpu&basemap=satellite&heights=real&layers=paths%2Cpositions&map=8.6%2C47.3%2C10%2C168%2C76&terrain=true&theme=dark'],
-      ],
-    ],
-    [
-      'histogram',
-      'Histogram',
-      '/m-histogram?renderer=webgpu&points=1000000&theme=dark',
-      [
-        ['Multiple tables', '/m-histogram?renderer=webgpu&points=1000000&tables=multi&theme=dark'],
-        ['Streaming', '/m-histogram?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Pre-aggregated bars', '/m-histogram?renderer=webgpu&histMode=bar&theme=dark'],
-      ],
-    ],
-    [
-      'parallel',
-      'Parallel coordinates',
-      '/m-parallel?renderer=webgpu&points=1000000&theme=dark',
-      [
-        [
-          'Multiple tables',
-          '/m-parallel?renderer=webgpu&points=1000000&tables=multi&theme=dark',
-        ],
-        ['Streaming', '/m-parallel?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
-      ],
-    ],
+  // No link names a renderer, so that each chart picks the one for the device.
+  const scatter = '/m-scatter?mode=hover&axis=x';
+  const expectedLinks: ReadonlyArray<readonly [chart: string, title: string, href: string, variants: Readonly<Record<string, string>>]> = [
+    ['scatter', 'Scatter', scatter, { 'Multiple tables': `${scatter}&tables=multi`, 'Streaming': `${scatter}&webgpuData=stream-local` }],
+    ['line', 'Lines', '/m-line?', { '50 turbines': '/m-line?turbines=50', 'Streaming': '/m-line?webgpuData=stream-local', 'Areas': '/m-line?viz=area' }],
+    ['map', 'Map', '/m-map?', {
+      'Globe': '/m-map?projection=globe', 'Streaming': '/m-map?webgpuData=stream-local',
+      'Zurich in 3D': '/m-map?basemap=satellite&heights=real&layers=paths%2Cpositions&map=8.6%2C47.3%2C10%2C168%2C76&terrain=true',
+    }],
+    ['histogram', 'Histogram', '/m-histogram?', {
+      'Multiple tables': '/m-histogram?tables=multi', 'Streaming': '/m-histogram?webgpuData=stream-local', 'Pre-aggregated bars': '/m-histogram?histMode=bar',
+    }],
+    ['parallel', 'Parallel coordinates', '/m-parallel?', { 'Multiple tables': '/m-parallel?tables=multi', 'Streaming': '/m-parallel?webgpuData=stream-local' }],
+    ['table', 'Table', '/m-table?', {
+      'All rows at a glance': '/m-table?sort=fare.desc&view=overview', 'Streaming': '/m-table?webgpuData=stream-local', 'Search names': '/m-table?table=people',
+    }],
   ];
-  for (const [chart, title, openHref, links] of expectedWebgpuLinks) {
-    await expect(
-      card(chart).getByRole('link', { name: `Open ${title.toLowerCase()} (WebGPU)` }),
-    ).toHaveAttribute('href', openHref);
-    const group = variants(chart, title, 'WebGPU');
+  const withTheme = (href: string) => `${href}${href.endsWith('?') ? '' : '&'}theme=dark`;
+  for (const [chart, title, openHref, variants] of expectedLinks) {
+    await expect(card(chart).getByRole('link', { exact: true, name: `Open ${title.toLowerCase()}` })).toHaveAttribute('href', withTheme(openHref));
+    const group = card(chart).getByRole('group', { name: `${title} variants` });
     await expect(group.getByRole('link')).toHaveCount(3);
     // Strong computers start with ten times as many rows.
-    if (links.length < 3) await expect(group.getByRole('link', { name: 'Formulas' })).toHaveAttribute('href', /[?&]formulas=1&points=10{6,7}&theme=dark$/u);
-    for (const [name, href] of links) {
-      await expect(
-        group.getByRole('link', { exact: true, name: `${name} (${title}, WebGPU)` }),
-      ).toHaveAttribute('href', href);
+    if (Object.keys(variants).length < 3) {
+      await expect(group.getByRole('link', { name: 'Formulas' })).toHaveAttribute('href', /[?&]formulas=1(&points=10000000)?&theme=dark$/u);
+    }
+    for (const [name, href] of Object.entries(variants)) {
+      await expect(group.getByRole('link', { exact: true, name: `${name} (${title})` })).toHaveAttribute('href', withTheme(href));
     }
   }
 
-  // WebGL2 stays one click away, for all cards at once, and keeps the overview search params.
-  await renderer('WebGL2').click();
-  for (const chart of ['scatter', 'line', 'map', 'histogram', 'parallel']) await expect(card(chart)).toHaveAttribute('data-renderer', 'webgl2');
-  await expect(
-    variants('histogram', 'Histogram', 'WebGL2').getByRole('link', { name: 'Multiple tables' }),
-  ).toHaveAttribute('href', '/m-histogram?renderer=webgl2&tables=multi&theme=dark');
-
-  await renderer('WebGPU').click();
-  await expect(openScatter).toHaveAttribute(
-    'href',
-    '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&theme=dark',
-  );
-
-  // Arrow keys move focus and selection together.
-  await renderer('WebGPU').focus();
-  // Radix moves focus on the next tick and selects while the key is held, as a
-  // real key press does; Playwright's press() releases too fast for that.
-  await page.keyboard.down('ArrowRight');
-  await expect(renderer('WebGL2')).toBeFocused();
-  await page.keyboard.up('ArrowRight');
-  await expect(renderer('WebGL2')).toBeChecked();
-  await expect(openScatter).toHaveAttribute('href', '/m-scatter?mode=hover&axis=x&renderer=webgl2&theme=dark');
-  const focusOutline = await renderer('WebGL2').evaluate((element) => {
-    const style = getComputedStyle(element);
-    return { style: style.outlineStyle, width: style.outlineWidth };
-  });
-  expect(focusOutline).toEqual({ style: 'solid', width: '2px' });
-  // Tab leaves the radio group for the variant links, then the Open button.
+  // Tab visits the variant links, then the Open button.
   const focusedOutline = () =>
     page.evaluate(() => {
       const element = document.activeElement;
@@ -326,24 +193,13 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       const style = getComputedStyle(element);
       return { name: element.textContent?.trim(), style: style.outlineStyle };
     });
-  for (const name of [
-    'Multiple tables (Scatter, WebGL2)', 'Streaming (Scatter, WebGL2)', 'Formulas (Scatter, WebGL2)',
-    'Open scatter (WebGL2)',
-  ]) {
+  await card('scatter').getByRole('link', { name: 'Multiple tables' }).focus();
+  for (const name of ['Streaming (Scatter)', 'Formulas (Scatter)', 'Open scatter']) {
     await page.keyboard.press('Tab');
     expect(await focusedOutline()).toEqual({ name, style: 'solid' });
   }
-  await card('scatter').getByRole('link', { name: 'Open scatter (WebGL2)' }).click();
-  await expect(page).toHaveURL(/\/m-scatter\?mode=hover&axis=x&renderer=webgl2&theme=dark$/);
-
-  // The explicit choice survives a round trip.
-  await page.goBack();
-  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
-
-  await variants('histogram', 'Histogram', 'WebGL2')
-    .getByRole('link', { name: 'Pre-aggregated bars' })
-    .click();
-  await expect(page).toHaveURL('/m-histogram?renderer=webgl2&histMode=bar&theme=dark');
+  await card('histogram').getByRole('link', { name: 'Pre-aggregated bars' }).click();
+  await expect(page).toHaveURL('/m-histogram?histMode=bar&theme=dark');
 });
 
 test('the tour of the explorer plays once and stops when a step is picked', async ({ page }) => {
@@ -404,79 +260,13 @@ test('the start page says when the browser refuses to copy', async ({ page }) =>
   await expect(page.getByRole('button', { name: 'Copy prompt' })).toBeVisible();
 });
 
-test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }) => {
-  await stubWebgpuSupport(page, 'missing');
+test('a chart from the overview draws with WebGL2 where WebGPU is missing', async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => undefined }));
   await page.goto('/?theme=dark');
-
-  await expect(page.getByText('WebGPU is not available in this browser')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute(
-    'href',
-    '/m-scatter?renderer=webgl2&theme=dark',
-  );
-  await expect(page.getByRole('radio', { name: 'WebGPU' })).toBeDisabled();
-  await expect(page.getByRole('radio', { name: 'WebGL2' })).toBeChecked();
-  for (const [chart, openName, href] of [
-    ['scatter', 'Open scatter (WebGL2)', '/m-scatter?renderer=webgl2&theme=dark'],
-    ['histogram', 'Open histogram (WebGL2)', '/m-histogram?renderer=webgl2&theme=dark'],
-    ['parallel', 'Open parallel coordinates (WebGL2)', '/m-parallel?renderer=webgl2&theme=dark'],
-  ] as const) {
-    const card = page.locator(`.prototype-card[data-chart="${chart}"]`);
-    await expect(card).toHaveAttribute('data-renderer', 'webgl2');
-    await expect(card.getByRole('link', { name: openName })).toHaveAttribute('href', href);
-  }
-
-  await page
-    .locator('.prototype-card[data-chart="scatter"]')
-    .getByRole('link', { name: 'Multiple tables' })
-    .click();
-  await expect(page).toHaveURL('/m-scatter?renderer=webgl2&tables=multi&theme=dark');
+  await page.getByRole('link', { name: 'Open scatter' }).click();
+  await expect(page.getByTestId('renderer-switch')).toHaveAttribute('data-resolved-renderer', 'webgl2');
+  await expect(page.getByTestId('scatter-fast-interaction-surface')).toHaveAttribute('data-plot-ready', 'true');
 });
-
-for (const stub of ['null-adapter', 'reject'] as const) {
-  test(`overview keeps WebGL2 while the WebGPU check is pending (${stub})`, async ({ page }) => {
-    await stubWebgpuSupport(page, stub, { deferred: true });
-    await page.goto('/?theme=dark');
-    const card = page.locator('.prototype-card[data-chart="scatter"]');
-    const webgpu = page.getByRole('radio', { name: 'WebGPU' });
-    const choice = page.getByRole('radiogroup', { name: 'Renderer' });
-
-    await expect(choice).toContainText('checking');
-    await expect(card).toHaveAttribute('data-renderer', 'webgl2');
-    await expect(webgpu).toBeDisabled();
-    await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute(
-      'href',
-      '/m-scatter?renderer=webgl2&theme=dark',
-    );
-
-    await settleWebgpuCheck(page);
-    await expect(choice).toContainText('not available');
-    await expect(webgpu).toBeDisabled();
-    await expect(card).toHaveAttribute('data-renderer', 'webgl2');
-  });
-}
-
-for (const [title, clicks, expected] of [
-  ['overview selects WebGPU once a delayed adapter check succeeds', false, 'webgpu'],
-  ['overview keeps an explicit WebGL2 choice made during the adapter check', true, 'webgl2'],
-] as const) {
-  test(title, async ({ page }) => {
-    await stubWebgpuSupport(page, 'adapter', { deferred: true });
-    await page.goto('/?theme=dark');
-    const cards = page.locator('.prototype-card');
-    const webgpu = page.getByRole('radio', { name: 'WebGPU' });
-    await expect(page.getByRole('radiogroup', { name: 'Renderer' })).toContainText('checking');
-    await expect(webgpu).toBeDisabled();
-    await expect(cards.first()).toHaveAttribute('data-renderer', 'webgl2');
-    if (clicks) await page.getByRole('radio', { name: 'WebGL2' }).click();
-
-    await settleWebgpuCheck(page);
-    await expect(webgpu).toBeEnabled();
-    await expect(cards.first()).toHaveAttribute('data-renderer', expected);
-    await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute('href', clicks
-      ? '/m-scatter?renderer=webgl2&theme=dark'
-      : '/m-scatter?renderer=webgpu&points=1000000&theme=dark');
-  });
-}
 
 test('overview links land on a chart with a million rows', async ({ page }) => {
   test.setTimeout(60_000);
@@ -486,13 +276,14 @@ test('overview links land on a chart with a million rows', async ({ page }) => {
   );
   await page.goto('/?theme=dark');
   await page.getByRole('link', { name: 'Open scatter' }).click();
+  await expect(page.getByTestId('renderer-switch')).toHaveAttribute('data-resolved-renderer', 'webgpu');
   await expect(page.getByTestId('scatter-fast-chart-shell')).toHaveAttribute('data-record-count', '1000000');
   await expect(page.getByTestId('scatter-fast-interaction-surface')).toHaveAttribute('data-plot-ready', 'true');
 
   await page.goto('/?theme=dark');
   await page
     .locator('.prototype-card[data-chart="parallel"]')
-    .getByRole('link', { name: 'Open parallel coordinates (WebGPU)' })
+    .getByRole('link', { name: 'Open parallel coordinates' })
     .click();
   await expect(page.getByTestId('parallel-fast-chart-layout')).toHaveAttribute('data-record-count', '1000000');
   await expect(page.locator('.parallel-fast-chart-shell')).toHaveAttribute('data-plot-ready', 'true');

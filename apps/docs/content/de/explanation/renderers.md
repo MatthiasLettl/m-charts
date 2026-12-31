@@ -1,7 +1,7 @@
 ---
 title: WebGPU und WebGL2
 description: Auf welchem Weg ein Diagramm zeichnet, wie es sich entscheidet, und wann du selbst entscheiden solltest.
-source: 2d093149ebf1
+source: 514cd9b29554
 ---
 
 Browser bieten zwei Wege zur Grafikkarte.
@@ -113,7 +113,7 @@ meldet `renderstatechange` den Zustand `error`.
 
 ## Was es braucht
 
-- WebGL2 oder WebGPU, außer für Tabellen. Browser ohne beides, etwa von vor 2021, werden nicht
+- WebGPU oder WebGL2, außer für Tabellen. Browser ohne beides, etwa von vor 2021, werden nicht
   unterstützt.
 - Ein Element mit einer Höhe. Ohne sie gibt es keine Fläche zum Zeichnen.
 - Wenn deine Seite eine Content Security Policy setzt, braucht WebAssembly

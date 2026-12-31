@@ -65,7 +65,7 @@
 
   <rect class="panel render" x="950" y="404" width="280" height="150"/>
   <text class="heading" x="982" y="444">Renderer code</text>
-  <text class="text" x="982" y="476">WebGL2 or WebGPU resources</text>
+  <text class="text" x="982" y="476">WebGPU or WebGL2 resources</text>
   <text class="text" x="982" y="503">draw and renderer metrics</text>
   <text class="text" x="982" y="530">owned by engine lifecycle</text>
 

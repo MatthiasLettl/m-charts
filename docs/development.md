@@ -37,10 +37,8 @@ they are too small to read in a narrow place. Such a page has to name them next 
 The demo routes are:
 
 - `/`: what m-charts does and what it leaves to the application, a way
-  into the explorer, a first example, and one card per chart. One switch picks
-  WebGPU or WebGL2 for all cards and starts with WebGPU when the browser supports
-  it. `scripts/capture-start-page.ts` takes the pictures of the page in both
-  languages
+  into the explorer, a first example, and one card per chart.
+  `scripts/capture-start-page.ts` takes the pictures of the page in both languages
 - `/explorer`: a scatter plot or lines, histograms and parallel
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
@@ -281,7 +279,7 @@ Test all three with `pnpm test:e2e:gpu tests/e2e/mapArchives.spec.ts`.
 
 ### Demo pipeline controls
 
-The resident WebGL2 and WebGPU demos share the pipeline
+The resident WebGPU and WebGL2 demos share the pipeline
 panel, row/rule summary, rule controls, diagnostics, and state download/import.
 Range/category/boolean/text presets and affine/difference transforms update their
 existing rule; calculations and style presets append rules. Histogram and

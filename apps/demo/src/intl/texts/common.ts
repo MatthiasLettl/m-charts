@@ -3,15 +3,15 @@ import { createTexts } from '../createTexts.ts';
 /** What every page shows, and the titles of the tabs. */
 export const getCommonTexts = createTexts({
   'Page not found — m-charts': 'Seite nicht gefunden — m-charts',
-  'm-charts — WebGL2 & WebGPU charts': 'm-charts — Diagramme mit WebGL2 und WebGPU',
-  'Lab (WebGL2 & WebGPU) — m-charts': 'Lab (WebGL2 und WebGPU) — m-charts',
-  'Explorer (WebGL2 & WebGPU) — m-charts': 'Explorer (WebGL2 und WebGPU) — m-charts',
-  'Histogram (WebGL2 & WebGPU) — m-charts': 'Histogramm (WebGL2 und WebGPU) — m-charts',
-  'Line chart (WebGL2 & WebGPU) — m-charts': 'Liniendiagramm (WebGL2 und WebGPU) — m-charts',
-  'Map (WebGL2 & WebGPU) — m-charts': 'Karte (WebGL2 und WebGPU) — m-charts',
+  'm-charts — WebGPU & WebGL2 charts': 'm-charts — Diagramme mit WebGPU und WebGL2',
+  'Lab (WebGPU & WebGL2) — m-charts': 'Lab (WebGPU und WebGL2) — m-charts',
+  'Explorer (WebGPU & WebGL2) — m-charts': 'Explorer (WebGPU und WebGL2) — m-charts',
+  'Histogram (WebGPU & WebGL2) — m-charts': 'Histogramm (WebGPU und WebGL2) — m-charts',
+  'Line chart (WebGPU & WebGL2) — m-charts': 'Liniendiagramm (WebGPU und WebGL2) — m-charts',
+  'Map (WebGPU & WebGL2) — m-charts': 'Karte (WebGPU und WebGL2) — m-charts',
   'Table — m-charts': 'Tabelle — m-charts',
-  'Parallel coordinates (WebGL2 & WebGPU) — m-charts': 'Parallele Koordinaten (WebGL2 und WebGPU) — m-charts',
-  'Scatter plot (WebGL2 & WebGPU) — m-charts': 'Streudiagramm (WebGL2 und WebGPU) — m-charts',
+  'Parallel coordinates (WebGPU & WebGL2) — m-charts': 'Parallele Koordinaten (WebGPU und WebGL2) — m-charts',
+  'Scatter plot (WebGPU & WebGL2) — m-charts': 'Streudiagramm (WebGPU und WebGL2) — m-charts',
 
   'Histogram fixture — m-charts': 'Testseite Histogramm — m-charts',
   'Parallel coordinates fixture — m-charts': 'Testseite parallele Koordinaten — m-charts',

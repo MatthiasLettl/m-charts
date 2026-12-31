@@ -85,7 +85,7 @@ export function OverviewPage() {
           <div aria-hidden="true" className="plot-paper absolute inset-x-0 top-0 -z-10 h-[34rem]" />
           <div className={cn(WIDTH, 'pt-10 pb-10 sm:pt-14 lg:pt-18 lg:pb-12')}>
             <p className="m-0 mb-4 font-mono text-xs leading-relaxed text-muted-foreground sm:mb-5 sm:text-[0.8125rem]">
-              {t('Open source (MIT) · WebGL2 · WebGPU · Rust/WASM')}
+              {t('Open source (MIT) · WebGPU · WebGL2 · Rust/WASM')}
             </p>
             <h1
               className="m-0 max-w-[50rem] text-[2.125rem] leading-[1.06] font-semibold tracking-[-0.03em] text-balance sm:text-5xl lg:text-[3.5rem] xl:text-6xl"
