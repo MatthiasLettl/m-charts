@@ -11,9 +11,9 @@ import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { BrandLink, GithubMark } from './DemoRouteChrome.tsx';
 import { ChartGallery } from './overview/ChartGallery.tsx';
+import { ClipTour } from './overview/ClipTour.tsx';
 import { InstallCommand } from './overview/CopyButton.tsx';
 import { DocsLinks } from './overview/DocsLinks.tsx';
-import { ExplorerTour } from './overview/ExplorerTour.tsx';
 import { LabBanner } from './overview/LabBanner.tsx';
 import { AgentStart, CodeStart } from './overview/QuickStart.tsx';
 import { useTexts } from '../intl/LanguageProvider.tsx';
@@ -111,7 +111,7 @@ export function OverviewPage() {
               </div>
             </div>
           </div>
-          <div className={WIDTH}><ExplorerTour explorerTo={explorerTo} /></div>
+          <div className={WIDTH}><ClipTour explorerTo={explorerTo} labTo={labTo} /></div>
         </div>
 
         <div className={cn(WIDTH, 'pt-18 lg:pt-28')}>

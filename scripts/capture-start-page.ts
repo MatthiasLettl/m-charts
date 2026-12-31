@@ -4,7 +4,7 @@
  *   pnpm dev --port 5292
  *   pnpm exec tsx scripts/capture-start-page.ts http://localhost:5292
  *
- * Add `tour`, `tour-de`, `cards`, `card-map`, `previews`, `preview-map`, `lab`, `icon` or `website` for only a part
+ * Add `cards`, `card-map`, `previews`, `preview-map`, `lab`, `icon` or `website` for only a part
  * of them. `website` takes the general picture in full size and upright for phones, for pages about m-charts elsewhere.
  * Needs a GPU with WebGPU. Run it again when the explorer or the charts look different.
  */
@@ -27,7 +27,6 @@ type Point = readonly [x: number, y: number];
 
 /** What the plots keep free for their axes. */
 const SCATTER_MARGIN: Margin = { bottom: 50, left: 104, right: 12, top: 12 };
-const HISTOGRAM_MARGIN: Margin = { bottom: 28, left: 96, right: 12, top: 6 };
 
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'], channel: 'chromium' });
 const encoder = await browser.newPage();
@@ -61,46 +60,6 @@ async function drag(page: Page, canvas: Locator, margin: Margin, from: Point, to
   await page.mouse.up({ button });
   await page.mouse.move(2, 2);
   await page.waitForTimeout(1200);
-}
-
-/** The names of the panels in the languages of the demo. */
-const TOURS = {
-  de: { distributions: 'Verteilungen', scatter: 'Fahrpreis nach Strecke' },
-  en: { distributions: 'Distributions', scatter: 'Fare by Distance' },
-} as const;
-
-/** The explorer in three steps: all rides, the morning selected, the airport rides up close. */
-async function captureTour(theme: (typeof THEMES)[number], size: 'desktop' | 'phone' | 'tablet', language: keyof typeof TOURS): Promise<void> {
-  const names = TOURS[language];
-  const viewport = { desktop: { height: 860, width: 1280 }, phone: { height: 900, width: 390 }, tablet: { height: 960, width: 1024 } }[size];
-  const page = await browser.newPage({ colorScheme: theme, deviceScaleFactor: 2, viewport });
-  await page.goto(`${base}/explorer?points=1000000&lang=${language}`);
-  if (size === 'phone') await page.addStyleTag({ content: `
-    [aria-label="${names.scatter}"] .h-96 { height: 15rem }
-    [aria-label="${names.distributions}"] > div > div { height: 11rem }
-    [aria-label="${names.distributions}"] > div > div > :nth-child(n + 2) { display: none }` });
-  await page.locator('main[data-charts="ready"]').waitFor({ timeout: 60_000 });
-  await page.waitForTimeout(1500);
-
-  const scatter = page.getByRole('region', { name: names.scatter });
-  const histograms = page.getByRole('region', { name: names.distributions });
-  const top = await boxOf(scatter);
-  const main = await boxOf(page.locator('main'));
-  const distributions = await boxOf(histograms);
-  const clip: Box = size === 'desktop' ? main
-    : size === 'tablet' ? { ...main, height: top.y + top.height + 11 - main.y }
-      : { height: distributions.y + distributions.height + 8 - (top.y - 8), width: 390, x: 0, y: top.y - 8 };
-  const shot = (step: number) => save(page, `tour-${language}-${step}-${size}-${theme}`, clip);
-
-  await shot(1);
-  await drag(page, histograms.locator('canvas').first(), HISTOGRAM_MARGIN, [6.2 / 24, 0.4], [10.2 / 24, 0.45], 'right');
-  await shot(2);
-  await page.keyboard.press('Escape');
-  // One axis after the other: 20 to 32 km, then 45 to 75 euros.
-  await drag(page, scatter.locator('canvas').first(), SCATTER_MARGIN, [20 / 40, 0.5], [32 / 40, 0.52], 'left');
-  await drag(page, scatter.locator('canvas').first(), SCATTER_MARGIN, [0.5, 1 - 75 / 120], [0.52, 1 - 45 / 120], 'left');
-  await shot(3);
-  await page.close();
 }
 
 /** The middle of a plot in the shape of the cards, or in another one. */
@@ -189,12 +148,16 @@ async function openGalaxy(page: Page): Promise<Box> {
   return inside(await boxOf(page.getByTestId('lab-plot')), { bottom: 48, left: 104, right: 12, top: 12 });
 }
 
-/** The galaxy with room for words on its left. */
+/** Many linked charts, without their names, as the page has several languages. */
 async function captureLab(): Promise<void> {
-  const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, reducedMotion: 'reduce', viewport: { height: 720, width: 2000 } });
-  const box = await openGalaxy(page);
-  const [height, width] = [440, 1232];
-  await save(page, 'lab', { height, width, x: box.x + box.width / 2 - width * 0.68, y: box.y + (box.height - height) / 2 }, 0.6);
+  const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, reducedMotion: 'reduce', viewport: { height: 900, width: 1500 } });
+  await page.goto(`${base}/lab?experiment=wall&renderer=webgpu&charts=48&rides=medium`);
+  await page.getByTestId('lab-matches').waitFor({ timeout: 60_000 });
+  await page.addStyleTag({ content: '[data-testid="lab-wall"] span { visibility: hidden !important }' });
+  await page.waitForTimeout(12_000);
+  const box = await boxOf(page.getByTestId('lab-wall'));
+  // Five of its six rows.
+  await save(page, 'lab', { ...box, height: Math.floor(box.height * 5 / 6) }, 0.6);
   await page.close();
 }
 
@@ -418,11 +381,6 @@ if (only === undefined || only === 'icon') await captureIcon();
 if ([undefined, 'previews', 'preview-explorer'].includes(only)) await captureGeneralPreview();
 if (only === undefined || only === 'website') await captureWebsite();
 for (const theme of THEMES) {
-  for (const language of ['en', 'de'] as const) {
-    if (only === undefined || only === 'tour' || only === `tour-${language}`) {
-      await Promise.all((['desktop', 'tablet', 'phone'] as const).map((size) => captureTour(theme, size, language)));
-    }
-  }
   await Promise.all((['scatter', 'line', 'map', 'histogram', 'parallel', 'table'] as const)
     .filter((chart) => [undefined, 'cards', `card-${chart}`].includes(only)).map((chart) => captureCard(theme, chart)));
 }
