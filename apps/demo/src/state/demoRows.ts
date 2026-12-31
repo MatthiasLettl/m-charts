@@ -97,14 +97,17 @@ export async function hasGpuMemory(rows: number, rowBytes: readonly number[], si
   const size = rows * Math.max(...rowBytes);
   if (adapter === null || Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) < size) return false;
   const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize: size, maxStorageBufferBindingSize: size } });
+  const free = () => device.destroy();
   try {
     signal?.throwIfAborted();
+    signal?.addEventListener('abort', free);
     device.pushErrorScope('out-of-memory');
     for (const bytes of rowBytes) device.createBuffer({ size: Math.ceil(rows * bytes / 4) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
     return await device.popErrorScope() === null;
   } finally {
+    signal?.removeEventListener('abort', free);
     // Its buffers go with it.
-    device.destroy();
+    free();
   }
 }
 

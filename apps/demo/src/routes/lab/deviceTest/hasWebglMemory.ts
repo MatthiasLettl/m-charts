@@ -11,13 +11,17 @@ export async function hasWebglMemory(count: number, signal: AbortSignal): Promis
   const gl = canvas.getContext('webgl2', { powerPreference: 'high-performance' });
   if (gl === null) throw new Error('WebGL2 is unavailable in this browser.');
   try {
-    // The chart turns both coordinates into numbers of four bytes.
-    for (let column = 0; column < 2; column++) {
+    const height = Math.ceil((COLOR_TEXELS + count / 4) / TEXTURE_WIDTH);
+    const hasTexture = Math.max(TEXTURE_WIDTH, height) <= Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    // The chart turns both coordinates into numbers of four bytes, and the light into a color when the texture is too large.
+    for (let column = 0; column < (hasTexture ? 2 : 3); column++) {
       gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
       gl.bufferData(gl.ARRAY_BUFFER, count * 4, gl.STATIC_DRAW);
     }
-    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, TEXTURE_WIDTH, Math.ceil((COLOR_TEXELS + count / 4) / TEXTURE_WIDTH));
+    if (hasTexture) {
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, TEXTURE_WIDTH, height);
+    }
     await waitForWebgl(gl, signal);
     return gl.getError() === gl.NO_ERROR;
   } finally {
