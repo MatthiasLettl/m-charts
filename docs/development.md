@@ -27,8 +27,8 @@ pictures of the link previews. Run it when the charts look different, and add ne
 charts to it. `apps/demo/src/capture/flightCharts.ts` draws the general picture, which
 the start page, the READMEs and the documentation share. `docs/pictures/charts-wide.webp`
 is the same picture in full size and `charts-tall.webp` an upright one for phones, both for
-pages elsewhere. The upright one does not name the sources of the map, so such a page has to
-name them next to it:
+pages elsewhere. The upright one does not name the sources of the map, and in the other one
+they are too small to read in a narrow place. Such a page has to name them next to the picture:
 [VersaTiles](https://versatiles.org),
 [© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) and
 [ESA WorldCover 2021](https://doi.org/10.5281/zenodo.7254221)
