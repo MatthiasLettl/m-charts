@@ -24,7 +24,13 @@ canonical link and link preview from `apps/demo/src/pageMeta.ts`, plus
 `sitemap.xml`, `robots.txt` and `404.html`. A new demo route needs an entry there,
 and unknown URLs return status 404. `scripts/capture-start-page.ts` takes the
 pictures of the link previews. Run it when the charts look different, and add new
-charts to it.
+charts to it. `apps/demo/src/capture/flightCharts.ts` draws the general picture, which
+the start page, the READMEs and the documentation share, and `docs/pictures/charts.jpg`,
+the same charts without words for pages elsewhere. Such a page has to name the sources of
+the map next to the picture: [VersaTiles](https://versatiles.org),
+[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright) and
+[ESA WorldCover 2021](https://esa-worldcover.org/en/data-access)
+([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)).
 
 The demo routes are:
 
