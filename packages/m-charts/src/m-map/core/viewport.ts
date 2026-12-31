@@ -379,7 +379,7 @@ export interface MapMove {
   /** Position on the screen before and after in CSS pixels. */
   readonly from: Point;
   readonly to?: Point;
-  /** With a zoom, also the same one, the ground follows exactly. Otherwise a small globe turns by the distance. */
+  /** With a zoom, also the same one, the ground stays below the pointer where possible. Otherwise a small globe turns by the distance. */
   readonly zoom?: number;
 }
 
