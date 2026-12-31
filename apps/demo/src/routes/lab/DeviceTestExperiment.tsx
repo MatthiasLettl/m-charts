@@ -9,12 +9,13 @@ import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
 import { shortenGpuName } from '../../state/demoGpu.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
-import { getLargeSizes, hasGpuMemory, hasWebglMemory } from '../../state/demoRows.ts';
+import { getLargeSizes, hasGpuMemory } from '../../state/demoRows.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { createCrashGuard, type TestResult } from './deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
 import { describeSwarm } from './deviceTest/describeSwarm.ts';
 import { findNextLevels } from './deviceTest/findNextLevels.ts';
+import { hasWebglMemory } from './deviceTest/hasWebglMemory.ts';
 import { GraphicsLostError, measureScreen, measureStep, until } from './deviceTest/measureStep.ts';
 import { runDeviceTest, type Outlook, type Step, type StepResult, type StopReason, type TestReport } from './deviceTest/runDeviceTest.ts';
 import { LabChoice } from './LabControls.tsx';
@@ -27,16 +28,16 @@ import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } f
 
 const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000, 50_000_000, 100_000_000] as const;
 const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as const;
-/** The largest one that fits into a texture of WebGL2. */
+/** The next level would take two buffers of 2 GB with WebGL2. */
 const MAX_WEBGL_COUNT = 250_000_000;
 /** Only after asking, as they need a lot of memory. Small devices get to the first ones that way, too. */
 const HUGE_LEVELS = [50_000_000, 100_000_000, MAX_WEBGL_COUNT, 500_000_000, 1_000_000_000] as const;
 /** Without a graphics card the page stands still for each picture, so these are small enough to cancel at any time. */
 const CPU_LEVELS = [1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000] as const;
 const LOOKS = ['points', 'density'] as const;
-/** The least it takes: coordinates and lights, in the page and on the graphics card. */
-const BYTES_PER_POINT = 10;
-/** Of the coordinates and lights on the graphics card. */
+/** The least it takes: coordinates and lights, in the page and on the graphics card. WebGL2 needs wider coordinates there. */
+const BYTES_PER_POINT = { webgl2: 14, webgpu: 10 } as const;
+/** Of the coordinates and lights on the graphics card with WebGPU. */
 const ROW_BYTES = [2, 2, 1] as const;
 
 type Phase = 'cause' | 'levels' | 'repeat';
@@ -166,7 +167,7 @@ export function DeviceTestExperiment() {
         return until(findNextLevels({
           hasRoom(count) {
             guard.enter({ device, report: getIfClosed(count) });
-            return isWebgpu ? hasGpuMemory(count, ROW_BYTES) : hasWebglMemory(count, ROW_BYTES);
+            return isWebgpu ? hasGpuMemory(count, ROW_BYTES, signal) : hasWebglMemory(count, signal);
           },
           // Browsers hide how much memory and how many cores there are, so others go on one level at a time.
           isStrong: !isSmall && getLargeSizes().at(-1) === HUGE_LEVELS.at(-1),
@@ -317,7 +318,7 @@ function Result({ device, isReady, mostCount, onAgain, onChange, onMore, report,
       <h2 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-balance outline-hidden sm:text-3xl" data-testid="lab-test-result" ref={takeFocus} tabIndex={-1}>{headline}</h2>
       {mostCount === null ? null : (
         <Button className="mt-4 h-auto min-h-9 max-w-full py-2 whitespace-normal max-sm:w-full" data-testid="lab-test-more" disabled={!isReady} onClick={onMore}>
-          <ChevronsUp aria-hidden="true" />{t('Go on to {$count} (at least {$gigabytes :number} GB of memory)', { count: t.compact(mostCount), gigabytes: mostCount * BYTES_PER_POINT / 1e9 })}
+          <ChevronsUp aria-hidden="true" />{t('Go on to {$count} (at least {$gigabytes :number} GB of memory)', { count: t.compact(mostCount), gigabytes: mostCount * BYTES_PER_POINT[device.renderer] / 1e9 })}
         </Button>
       )}
       {steps.length === 0 ? null : (

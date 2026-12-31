@@ -92,35 +92,19 @@ export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): P
 }
 
 /** Asks the graphics card for the memory of so many rows, and gives it back. */
-export async function hasGpuMemory(rows: number, rowBytes: readonly number[]): Promise<boolean> {
+export async function hasGpuMemory(rows: number, rowBytes: readonly number[], signal?: AbortSignal): Promise<boolean> {
   const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
   const size = rows * Math.max(...rowBytes);
   if (adapter === null || Math.min(adapter.limits.maxBufferSize, adapter.limits.maxStorageBufferBindingSize) < size) return false;
   const device = await adapter.requestDevice({ requiredLimits: { maxBufferSize: size, maxStorageBufferBindingSize: size } });
-  device.pushErrorScope('out-of-memory');
-  for (const bytes of rowBytes) device.createBuffer({ size: Math.ceil(rows * bytes / 4) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
-  const error = await device.popErrorScope();
-  // Its buffers go with it.
-  device.destroy();
-  return error === null;
-}
-
-/** The same with WebGL2, where a column is a texture. */
-export async function hasWebglMemory(rows: number, rowBytes: readonly (1 | 2)[]): Promise<boolean> {
-  const gl = createWebgl();
-  const side = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
   try {
-    if (rows > side * side) return false;
-    for (const bytes of rowBytes) {
-      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
-      gl.texStorage2D(gl.TEXTURE_2D, 1, bytes === 2 ? gl.R16UI : gl.R8UI, side, Math.ceil(rows / side));
-    }
-    // Also waits until the graphics card has them.
-    gl.finish();
-    return gl.getError() === gl.NO_ERROR;
+    signal?.throwIfAborted();
+    device.pushErrorScope('out-of-memory');
+    for (const bytes of rowBytes) device.createBuffer({ size: Math.ceil(rows * bytes / 4) * 4, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
+    return await device.popErrorScope() === null;
   } finally {
-    // The textures go with it.
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    // Its buffers go with it.
+    device.destroy();
   }
 }
 
@@ -147,17 +131,12 @@ export async function loadLargeRows<Rows>(rows: number, rowBytes: readonly numbe
   }
 }
 
-function createWebgl(): WebGL2RenderingContext {
+/** Scatter and parallel plots read one texture pixel per row. */
+function checkWebglRows(rows: number) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const gl = canvas.getContext('webgl2', { powerPreference: 'high-performance' });
   if (gl === null) throw new Error('WebGL2 is unavailable in this browser.');
-  return gl;
-}
-
-/** Scatter and parallel plots read one texture pixel per row. */
-function checkWebglRows(rows: number) {
-  const gl = createWebgl();
   const side = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
   gl.getExtension('WEBGL_lose_context')?.loseContext();
   if (rows > side * side) {
