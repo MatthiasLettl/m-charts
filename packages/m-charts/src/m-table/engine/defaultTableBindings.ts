@@ -9,7 +9,7 @@ import {
 import { createTouchGestures, type TouchPinch } from '../../plot-engine/core/touch.js';
 import { normalizeWheelDeltaY, WHEEL_ZOOM_SENSITIVITY } from '../../xy-plot/core/zoom.js';
 import { DEFAULT_ROW_HEIGHT, TABLE_PLOT_ID } from '../core/layout.js';
-import type { TableSelectionKind, TableViewport } from '../core/types.js';
+import type { TableCellAddress, TableSelectionKind, TableViewport } from '../core/types.js';
 import { getTableInternals } from './createTableEngine.js';
 import type { TableBinding, TablePlotInstance } from './types.js';
 
@@ -17,27 +17,32 @@ import type { TableBinding, TablePlotInstance } from './types.js';
  * `zoom` fills the height with the rows of the drag, and the others stay above
  * and below. `isolate` hides the others until the zoom is undone. `brush` only
  * reports the rows with the brush events. `scroll` moves the rows and columns
- * with the pointer.
+ * with the pointer. `select-cells` marks a rectangle without selecting rows.
  */
 export type TableDragAction =
-  | 'brush' | 'isolate' | 'scroll' | 'select' | 'zoom'
-  | { readonly action: 'select'; readonly kind?: TableSelectionKind };
-/** `range` selects everything between the last clicked row and this one. */
+  | 'brush' | 'isolate' | 'scroll' | 'select' | 'select-cells' | 'zoom'
+  | { readonly action: 'select'; readonly kind?: TableSelectionKind }
+  | { readonly action: 'select-cells'; readonly kind?: TableSelectionKind };
+/** A press and a key share the same row anchor. Without a visible anchor, a range starts at the target row. */
+type SelectRows = 'select' | { readonly action: 'select'; readonly kind?: TableSelectionKind | 'toggle'; readonly range?: boolean };
+
+/** `focus` moves only the focus. `range` extends from the row or cell where the selection started. */
 export type TablePressAction =
-  | 'clear' | 'inspect' | 'select' | 'undo'
-  | { readonly action: 'select'; readonly kind?: TableSelectionKind | 'toggle'; readonly range?: boolean };
+  | 'clear' | 'focus' | 'inspect' | 'select-cells' | 'undo' | SelectRows
+  | { readonly action: 'select-cells'; readonly kind?: TableSelectionKind; readonly range?: boolean };
 /** `zoom` makes the rows flatter or higher, down to an overview of all rows. */
 export type TableWheelAction = 'scroll' | 'zoom' | { readonly action: 'scroll'; readonly axis?: 'x' | 'y' };
 export type TablePinchAction = 'zoom';
 export type TableMoveTarget =
   | 'down' | 'first-column' | 'first-row' | 'last-column' | 'last-row' | 'left' | 'page-down' | 'page-up' | 'right' | 'up';
 /**
- * `move` moves the focused cell, with `extend` together with the selection.
+ * `move` moves the focused cell. `extend` selects rows, or extends the active block with `target: 'cells'`.
+ * `select` takes the focused row. With `range: true`, it includes every row from the row anchor to the focus, as for a Shift-click.
  * `resize`, `reorder` and `sort` change a column while its header has the focus.
  */
 export type TableKeyAction =
-  | 'clear' | 'copy' | 'select-all' | 'sort' | 'toggle' | 'undo'
-  | { readonly action: 'move'; readonly extend?: boolean; readonly to: TableMoveTarget }
+  | 'clear' | 'copy' | 'select-all' | 'sort' | 'toggle' | 'undo' | SelectRows
+  | { readonly action: 'move'; readonly extend?: boolean; readonly target?: 'cells' | 'rows'; readonly to: TableMoveTarget }
   | { readonly action: 'reorder' | 'resize'; readonly by: number };
 export type TableGestureMap = GestureMap<TableDragAction, TablePressAction, TableWheelAction, TablePinchAction, TableKeyAction>;
 
@@ -60,6 +65,7 @@ export interface DefaultTableBindingsOptions {
   /**
    * What each mouse, keyboard and touch gesture on the rows does, on top of the
    * preset. `'event'` only emits the `gesture` event, `false` turns a gesture off.
+   * Bind `{ action: 'select', range: true }` to a key to select through the focused row.
    */
   gestures?: TableGestureMap;
   /** The same for the header. */
@@ -72,7 +78,7 @@ export interface DefaultTableBindingsOptions {
   suppressContextMenu?: boolean;
 }
 
-const move = (to: TableMoveTarget, extend = false) => ({ action: 'move', extend, to });
+const move = (to: TableMoveTarget, extend = false) => ({ action: 'move', extend, to } as const);
 const CHART_GESTURES: Readonly<Record<string, unknown>> = {
   'alt+key:arrowleft': { action: 'resize', by: -16 },
   'alt+key:arrowright': { action: 'resize', by: 16 },
@@ -144,6 +150,34 @@ export const TABLE_GESTURES: Readonly<Record<TableGesturePreset, Readonly<Record
   },
 };
 
+const appendCells = { action: 'select-cells', kind: 'append' } as const;
+const extendCells = { action: 'select-cells', range: true } as const;
+const appendRange = { ...appendCells, range: true } as const;
+const extendTo = (to: TableMoveTarget) => ({ ...move(to, true), target: 'cells' } as const);
+
+/** Optional gestures for selecting cells on top of either preset. Right drags and checkboxes still select rows. */
+export const TABLE_CELL_GESTURES = {
+  click: 'focus',
+  'ctrl+click': appendCells,
+  'ctrl+drag': appendCells,
+  'ctrl+shift+click': appendRange,
+  drag: 'select-cells',
+  'meta+click': appendCells,
+  'meta+drag': appendCells,
+  'meta+shift+click': appendRange,
+  'shift+click': extendCells,
+  'shift+key:arrowdown': extendTo('down'),
+  'shift+key:arrowleft': extendTo('left'),
+  'shift+key:arrowright': extendTo('right'),
+  'shift+key:arrowup': extendTo('up'),
+  'shift+key:end': extendTo('last-row'),
+  'shift+key:home': extendTo('first-row'),
+  'shift+key:pagedown': extendTo('page-down'),
+  'shift+key:pageup': extendTo('page-up'),
+  'touch-hold-drag': 'select-cells',
+  'touch-tap': 'focus',
+} as const satisfies TableGestureMap;
+
 /** The defaults for the header, the same in both presets. */
 export const TABLE_HEADER_GESTURES: Readonly<Record<string, unknown>> = {
   click: 'sort',
@@ -189,8 +223,9 @@ interface DragBase {
 }
 
 interface RowsDrag extends DragBase {
-  readonly action: 'brush' | 'isolate' | 'select' | 'zoom';
+  readonly action: 'brush' | 'isolate' | 'select' | 'select-cells' | 'zoom';
   readonly anchor: number;
+  readonly cell?: TableCellAddress;
   readonly kind: 'rows';
   readonly selectionKind: TableSelectionKind;
 }
@@ -217,11 +252,14 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   const { columnResize = true, preset = 'charts' } = options;
   if (TABLE_GESTURES[preset] === undefined) throw new TypeError(`Unknown gesture preset "${String(preset)}".`);
   const rowGestures = createGestureResolver(TABLE_GESTURES[preset], options.gestures);
-  const checkboxGestures = createGestureResolver(TABLE_GESTURES[preset], options.gestures, TABLE_CHECKBOX_GESTURES, options.checkboxGestures);
+  // A modified cell drag would otherwise win over the unmodified drag of a checkbox.
+  const shared = Object.fromEntries(Object.entries(options.gestures ?? {}).filter(([, value]) =>
+    value !== 'focus' && (typeof value === 'object' ? value?.action : value) !== 'select-cells'));
+  const checkboxGestures = createGestureResolver(TABLE_GESTURES[preset], shared, TABLE_CHECKBOX_GESTURES, options.checkboxGestures);
   const headerGestures = createGestureResolver(TABLE_HEADER_GESTURES, options.headerGestures);
   const clicks = createClickTracker();
   let drag: TableDrag | null = null;
-  /** Where the range of the next Shift gesture begins. */
+  /** Presses, row drags and keys that select rows share this anchor, independent of the cell focus. */
   let anchorSourceIndex: number | null = null;
   let lastPointer: NormalizedPointerEvent | null = null;
   let shiftHeld = false;
@@ -275,6 +313,8 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     return { max: Math.max(anchor, position), min: Math.min(anchor, position) };
   };
   const emitBrush = (rows: RowsDrag, phase: BrushPhase, event: NormalizedPointerEvent) => {
+    // Row brushes preview a filter in every linked plot. Cell selections stay local.
+    if (rows.action === 'select-cells') return;
     const { bodyHeightCssPx, bodyWidthCssPx, headerHeightCssPx, viewport: { rowHeight, top } } = commands.getLayout();
     const range = getRange(rows, event.host.y);
     const from = Math.max(0, (range.min - top) * rowHeight);
@@ -287,7 +327,18 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
       ...(rows.action === 'select' && { selectionKind: rows.selectionKind }), shape: 'rectangle', source: 'pointer', target: { plotId: TABLE_PLOT_ID },
     });
   };
+  const markCells = (rows: RowsDrag, event: NormalizedPointerEvent, preview: boolean) => {
+    if (!rows.cell) return;
+    const { bodyWidthCssPx, columns, pinnedWidthCssPx } = commands.getLayout();
+    const x = Math.max(0, Math.min(bodyWidthCssPx - 0.5, event.host.x));
+    const columnId = commands.getColumnAtPoint({ xCssPx: x, yCssPx: event.host.y }) ??
+      (x < pinnedWidthCssPx ? columns[0] : columns.at(-1))?.columnId;
+    if (columnId !== undefined) table.markCells(
+      { columnId: rows.cell.columnId, position: rows.anchor }, { columnId, position: getPosition(event.host.y) }, { kind: rows.selectionKind, preview },
+    );
+  };
   const showRows = (rows: RowsDrag, event: NormalizedPointerEvent) => {
+    if (rows.action === 'select-cells') return markCells(rows, event, true);
     const { max, min } = getRange(rows, event.host.y);
     table.setBrush({ action: rows.action === 'select' ? 'select' : 'zoom', from: min, to: max + 1 });
   };
@@ -317,13 +368,15 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     const step = () => {
       edgeFrame = 0;
       if (drag?.kind !== 'rows' || edgeEvent === null) return;
-      const { bodyHeightCssPx, headerHeightCssPx } = commands.getLayout();
-      const { y } = edgeEvent.host;
-      const above = headerHeightCssPx + EDGE_CSS_PX - y;
-      const below = y - (headerHeightCssPx + bodyHeightCssPx - EDGE_CSS_PX);
+      const { bodyHeightCssPx, bodyWidthCssPx, headerHeightCssPx, pinnedWidthCssPx } = commands.getLayout();
+      const { x, y } = edgeEvent.host;
       // The start of a drag near the edge is no wish to scroll.
-      const distance = below > 0 && y > drag.y ? below : above > 0 && y < drag.y ? -above : 0;
-      if (distance === 0 || !commands.scrollBy({ phase: 'preview', yCssPx: distance * 0.6 })) return;
+      const distance = (at: number, start: number, low: number, high: number) =>
+        at > start ? Math.max(0, at - high + EDGE_CSS_PX) : at < start ? Math.min(0, at - low - EDGE_CSS_PX) : 0;
+      const left = drag.x >= pinnedWidthCssPx ? pinnedWidthCssPx : 0;
+      const dx = drag.action === 'select-cells' ? distance(x, drag.x, left, bodyWidthCssPx) : 0;
+      const dy = distance(y, drag.y, headerHeightCssPx, headerHeightCssPx + bodyHeightCssPx);
+      if ((!dx && !dy) || !commands.scrollBy({ phase: 'preview', xCssPx: dx * 0.6, yCssPx: dy * 0.6 })) return;
       movedBy ??= 'scroll';
       showRows(drag, edgeEvent);
       emitBrush(drag, 'preview', edgeEvent);
@@ -377,12 +430,22 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
       case 'brush':
       case 'isolate':
       case 'select':
+      case 'select-cells':
       case 'zoom': {
         if (!isRows(zone) || commands.getLayout().rowCount === 0) return null;
+        const isCells = action.action === 'select-cells';
+        const anchor = getPosition(y);
+        let cell: TableCellAddress | undefined;
+        if (isCells) {
+          const columnId = getPlotId(event);
+          const sourceIndex = commands.getSourceIndex(Math.floor(table.getPositionAtPoint(y)));
+          if (columnId === null || sourceIndex === null || zone.kind !== 'rows') return null;
+          cell = { columnId, sourceIndex };
+        }
         const rows: RowsDrag = {
-          ...base, action: action.action, anchor: getPosition(y), kind: 'rows', selectionKind: (action.kind as TableSelectionKind | undefined) ?? 'replace',
+          ...base, action: action.action, anchor, cell, kind: 'rows', selectionKind: (action.kind as TableSelectionKind | undefined) ?? 'replace',
         };
-        setCursor('row-resize');
+        setCursor(isCells ? 'crosshair' : 'row-resize');
         showRows(rows, event);
         emitBrush(rows, 'start', event);
         return rows;
@@ -425,6 +488,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     emitBrush(rows, 'commit', event);
     if (rows.action === 'zoom') table.zoomToPositions(min, max + 1);
     else if (rows.action === 'isolate') table.isolatePositions(min, max + 1);
+    else if (rows.action === 'select-cells') markCells(rows, event, false);
     else if (rows.action === 'select') {
       anchorSourceIndex = commands.getSourceIndex(rows.anchor);
       table.setFocus({ columnId: getPlotId(event) ?? table.getFocus()?.columnId ?? null, position: getPosition(event.host.y) }, false);
@@ -499,26 +563,30 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   const cancelDrag = () => {
     if (drag === null) return;
     const originalEvent = new Event('cancel');
-    drag = updateDrag(drag, {
+    const event: NormalizedPointerEvent = {
       button: 0, buttons: 0, client: drag, defaultPrevented: false, host: drag, modifiers: NO_MODIFIERS, originalEvent, pointerId: drag.pointerId,
       pointerType: '', timeStamp: performance.now(), type: 'pointercancel',
-    });
+    };
+    clicks.take(event);
+    drag = updateDrag(drag, event);
   };
+  // Appending rows may continue during a drag. A sort or filter that moves its first cell invalidates the preview.
+  disposables.defer(plot.on('rowschange', () => {
+    if (drag?.kind === 'rows' && drag.cell && commands.getSourceIndex(drag.anchor) !== drag.cell.sourceIndex) cancelDrag();
+  }));
   disposables.defer(() => {
     stopEdgeScroll();
     if (drag !== null && drag.kind !== 'press') table.setBrush(null);
   });
 
-  // Presses
+  // Row selection by press or key
 
-  const selectAt = (event: NormalizedPointerEvent, { kind = 'replace', range = false }: Partial<Record<string, unknown>>) => {
-    const position = Math.floor(table.getPositionAtPoint(event.host.y));
-    const { headerHeightCssPx, rowCount } = commands.getLayout();
-    if (event.host.y < headerHeightCssPx || position >= rowCount) return;
-    const anchor = anchorSourceIndex === null ? -1 : commands.getRowPosition(anchorSourceIndex);
-    const sourceIndex = commands.getSourceIndex(position)!;
-    table.setFocus({ columnId: getPlotId(event) ?? table.getFocus()?.columnId ?? null, position }, false);
-    if (range === true && anchor >= 0) {
+  const selectRow = (position: number, { kind, range }: Partial<Record<string, unknown>>) => {
+    const sourceIndex = commands.getSourceIndex(position);
+    if (sourceIndex === null) return;
+    table.keyboardMove = null;
+    const anchor = range && anchorSourceIndex !== null ? commands.getRowPosition(anchorSourceIndex) : -1;
+    if (anchor >= 0) {
       table.selectPositions(Math.min(anchor, position), Math.max(anchor, position) + 1, kind === 'append' ? 'append' : 'replace');
       return;
     }
@@ -536,13 +604,34 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
       case 'event':
         commands.emitGesture(createGestureEvent(gesture, 'commit', getPlotId(event), event));
         break;
+      case 'focus':
+      case 'select-cells': {
+        const cell = zone.kind === 'rows' ? commands.getCellAtPoint(toPoint(event.host)) : null;
+        if (cell === null) break;
+        const end = { columnId: cell.columnId, position: cell.position };
+        if (action.action === 'focus') table.setFocus({ ...end, cellOnly: true }, true);
+        else {
+          const before = table.getFocus();
+          const start = action.range && before && before.position >= 0 ? before : end;
+          table.markCells(start, end, { extend: action.range === true, kind: action.kind === 'append' ? 'append' : 'replace' });
+        }
+        break;
+      }
       case 'inspect':
         commands.hoverAtPoint(toPoint(event.host));
         keepHover = true;
         break;
-      case 'select':
-        if (isRows(zone)) selectAt(event, action);
+      case 'select': {
+        const position = Math.floor(table.getPositionAtPoint(event.host.y));
+        const { headerHeightCssPx, rowCount } = commands.getLayout();
+        if (!isRows(zone) || event.host.y < headerHeightCssPx || position >= rowCount) break;
+        const before = table.getFocus();
+        // Only row navigation moves the start of a Shift-click. A range key uses the focus as its destination.
+        if (table.keyboardMove === 'rows') anchorSourceIndex = before ? commands.getSourceIndex(before.position) : null;
+        table.setFocus({ columnId: getPlotId(event) ?? before?.columnId ?? null, position }, false);
+        selectRow(position, action);
         break;
+      }
       case 'sort':
         if (zone.kind === 'header') sortBy(zone.columnId, action.append === true, 'pointer');
         break;
@@ -748,7 +837,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
 
   // Keyboard
 
-  const moveFocus = (to: TableMoveTarget, extend: boolean) => {
+  const moveFocus = (to: TableMoveTarget, extend: boolean, cells: boolean) => {
     const { bodyHeightCssPx, columns, headerHeightCssPx, rowCount, viewport: { rowHeight, top } } = commands.getLayout();
     if (columns.length === 0) return;
     const firstVisible = Math.min(rowCount - 1, Math.ceil(top - 1e-6));
@@ -775,13 +864,17 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     else position = position === 0 && headerHeightCssPx > 0 && !extend ? -1 : isInHeader ? -1 : Math.max(0, position - step);
     if (position >= 0) position = Math.min(rowCount - 1, position);
     const { columnId } = columns[Math.max(0, Math.min(columns.length - 1, nextColumn))]!;
-    if (extend && anchorSourceIndex === null && start.position >= 0) anchorSourceIndex = commands.getSourceIndex(start.position);
-    table.setFocus({ columnId, position }, true);
-    table.revealCell(position, columnId);
-    if (!extend) {
-      anchorSourceIndex = position < 0 ? null : commands.getSourceIndex(position);
+    if (extend && cells) {
+      if (position < 0) table.setFocus({ cellOnly: true, columnId, position }, true);
+      else table.markCells(isInHeader ? { columnId, position } : start, { columnId, position }, { extend: true });
+      table.revealCell(position, columnId);
       return;
     }
+    if (extend && (table.keyboardMove || anchorSourceIndex === null)) anchorSourceIndex = commands.getSourceIndex(start.position);
+    table.setFocus({ cellOnly: !extend && start.cellOnly, columnId, position }, true);
+    if (!extend) table.keyboardMove = start.cellOnly ? 'cells' : 'rows';
+    table.revealCell(position, columnId);
+    if (!extend) return;
     const anchor = anchorSourceIndex === null ? -1 : commands.getRowPosition(anchorSourceIndex);
     if (anchor >= 0 && position >= 0) table.selectPositions(Math.min(anchor, position), Math.max(anchor, position) + 1, 'replace');
   };
@@ -793,7 +886,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     switch (action.action) {
       case 'clear':
         if (drag !== null) cancelDrag();
-        else commands.clearSelection();
+        else if (!commands.clearCellSelection()) commands.clearSelection();
         return true;
       case 'copy':
         void commands.copySelection();
@@ -802,7 +895,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
         commands.emitGesture(createGestureEvent(gesture, 'commit', focus?.columnId ?? null, event));
         return false;
       case 'move':
-        moveFocus(action.to as TableMoveTarget, action.extend === true);
+        moveFocus(action.to as TableMoveTarget, action.extend === true, action.target === 'cells');
         return true;
       case 'reorder': {
         if (!isInHeader) return false;
@@ -823,6 +916,10 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
         commands.setColumnWidth({ columnId: focus.columnId!, width: width + (action.by as number) });
         return true;
       }
+      case 'select':
+        if (!focus || focus.position < 0) return false;
+        selectRow(focus.position, action);
+        return true;
       case 'select-all':
         commands.selectAll();
         return true;
@@ -831,11 +928,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
         return isInHeader;
       case 'toggle': {
         if (isInHeader) sortBy(focus.columnId!, event.modifiers.shiftKey, 'keyboard');
-        const sourceIndex = focus === null || isInHeader ? null : commands.getSourceIndex(focus.position);
-        if (sourceIndex !== null) {
-          anchorSourceIndex = sourceIndex;
-          commands.toggleRow(sourceIndex);
-        }
+        else if (focus) selectRow(focus.position, { kind: 'toggle' });
         return focus !== null;
       }
       case 'undo':
@@ -856,13 +949,12 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   });
   input.on('blur', () => {
     hostElement.removeAttribute('data-pointer-focus');
-    table.setFocus(table.getFocus(), false);
+    table.setFocusVisible(false);
     if (!keepHover) hideHover();
   });
   // The focused cell appears as soon as the keyboard reaches the table.
   input.on('focus', () => {
-    const focus = table.getFocus();
-    if (focus !== null && hostElement.matches(':focus-visible')) table.setFocus(focus, true);
+    if (table.getFocus() !== null && hostElement.matches(':focus-visible')) table.setFocusVisible(true);
   });
 
   // What happens outside of the host

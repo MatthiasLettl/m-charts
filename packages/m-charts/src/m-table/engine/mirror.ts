@@ -13,6 +13,7 @@ export interface TableMirrorState {
   readonly rowCount: number;
   /** The id of the element that shows a cell, or null for a cell on the canvas. */
   getElementId(columnId: string, position: number): string | null;
+  isCellSelected(row: number, columnId: string): boolean;
   isSelected(row: number): boolean;
   toRow(position: number): number;
 }
@@ -34,7 +35,7 @@ export function createTableMirror(document: Document, idPrefix: string): TableMi
   });
   return {
     element,
-    update({ columns, columnStart, first, focus, getElementId, isSelected, last, rowCount, toRow }) {
+    update({ columns, columnStart, first, focus, getElementId, isCellSelected, isSelected, last, rowCount, toRow }) {
       const start = focus !== null && focus.position >= first && focus.position < last
         ? Math.max(first, Math.min(focus.position - (MAX_ROWS >> 1), last - MAX_ROWS)) : first;
       const end = Math.min(rowCount, last, start + MAX_ROWS);
@@ -57,6 +58,7 @@ export function createTableMirror(document: Document, idPrefix: string): TableMi
           }
           const cell = document.createElement('span');
           cell.setAttribute('role', 'gridcell');
+          if (isCellSelected(row, column.id)) cell.setAttribute('aria-selected', 'true');
           cell.setAttribute('aria-colindex', String(index + columnStart));
           cell.textContent = column.format(row);
           if (isFocused) focusedId = cell.id = `${idPrefix}-cell-${position}-${index}`;

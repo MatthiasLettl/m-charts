@@ -1,4 +1,4 @@
-export { createDefaultTableBindings, TABLE_CHECKBOX_GESTURES, TABLE_GESTURES, TABLE_HEADER_GESTURES } from './defaultTableBindings.js';
+export { createDefaultTableBindings, TABLE_CELL_GESTURES, TABLE_CHECKBOX_GESTURES, TABLE_GESTURES, TABLE_HEADER_GESTURES } from './defaultTableBindings.js';
 export type {
   DefaultTableBindingsOptions, TableDragAction, TableGestureMap, TableGesturePreset, TableHeaderDragAction, TableHeaderGestureMap,
   TableHeaderPressAction, TableKeyAction, TableMoveTarget, TablePinchAction, TablePressAction, TableWheelAction,

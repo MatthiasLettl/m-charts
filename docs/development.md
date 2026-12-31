@@ -108,7 +108,7 @@ The demo routes are:
     Local file names, contents and view coordinates stay out of the address.
   - `/m-table` shows taxi rides and has histograms above the table
     that filter it with a left drag and select rows with a right drag. `?sort=`,
-    `?columns=`, `?gestures=charts|tables`, `?rowColor=mark|background|text`,
+    `?columns=`, `?gestures=charts|tables`, `?cells=on`, `?rowColor=mark|background|text`,
     `?checkboxes=off` and `?view=overview` set its look, and `?webgpuData=stream-local`
     appends rows live. `?table=people` searches up to 10 million different names, one filter
     for every key.

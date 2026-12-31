@@ -2,7 +2,8 @@ import type { PlotGestureEvent } from '../../plot-engine/core/index.js';
 import type { GesturePoint } from '../../plot-engine/core/gestures.js';
 import type { XyRenderSnapshot } from '../../xy-plot/engine/state.js';
 import type {
-  TableCell, TableColumnState, TableHoverEvent, TableRowSet, TableSelectionEvent, TableSelectionKind, TableSort, TableSortDirection, TableViewport,
+  TableCell, TableCellAddress, TableCellRange, TableCellSelectionEvent, TableColumnState, TableHoverEvent, TableRowSet, TableSelectionEvent,
+  TableSelectionKind, TableSort, TableSortDirection, TableViewport,
 } from '../core/types.js';
 import type {
   TableBrushEvent, TableColumnLayoutChangeEvent, TableLayoutSnapshot, TableSortChangeEvent, TableViewportChangePhase, TableViewportChangeReason,
@@ -14,6 +15,12 @@ export type TableRowRequest =
   | { readonly rows: TableRowSet }
   | { readonly sourceIndices: Uint32Array | readonly number[] };
 
+/** A block uses the same rows as `selectRows`, restricted to these columns. */
+export type TableCellRequest = TableRowRequest & {
+  readonly columnIds: readonly string[];
+  readonly kind?: TableSelectionKind;
+};
+
 export interface TableStateSnapshot {
   readonly columnLayout: readonly TableColumnState[];
   /** The cell that the keyboard is at. */
@@ -23,6 +30,8 @@ export interface TableStateSnapshot {
   readonly isOrdering: boolean;
   readonly render: XyRenderSnapshot;
   readonly rowCount: number;
+  /** Cell blocks in the order they were selected, independent of selected rows. */
+  readonly selectedCellRanges: readonly TableCellRange[];
   readonly selectedSourceIndices: Uint32Array;
   readonly sort: readonly TableSort[];
   readonly viewport: TableViewport;
@@ -37,17 +46,22 @@ export interface TableScrollToRowRequest {
 }
 
 export interface TableTextOptions {
+  /** Include column labels and units. Default false. */
   readonly headers?: boolean;
   /** Default 100,000. */
   readonly maxRows?: number;
+  /** `auto` (default) takes the last selection made in the table when both exist. */
+  readonly target?: 'auto' | 'cells' | 'rows';
 }
 
 export interface TablePlotCommands {
+  /** Clears only the cell blocks. Returns null when there were none. */
+  clearCellSelection(): TableCellSelectionEvent | null;
   /** Removes the hover and emits `hoverchange` with `null`. */
   clearHover(): void;
-  /** Clears the selection and emits `selectionchange`. */
+  /** Clears the row selection and emits `selectionchange`. */
   clearSelection(): TableSelectionEvent | null;
-  /** Copies the visible selected rows as text that spreadsheets understand, or the focused cell without a selection. */
+  /** Copies the selected cells or rows as tab-separated text. In `auto`, copies the focused cell when neither is selected. */
   copySelection(options?: TableTextOptions): Promise<boolean>;
   /** Emits a brush event. Custom bindings use it to report a drag. */
   emitBrushEvent(event: TableBrushEvent): void;
@@ -75,7 +89,7 @@ export interface TablePlotCommands {
   getRenderSnapshot(): XyRenderSnapshot;
   /** Where a row is at the moment, or -1. */
   getRowPosition(sourceIndex: number): number;
-  /** The selected rows as text, in the order of the table. Hidden columns are left out. */
+  /** Selected cells or rows as tab-separated text in table order. Empty without a selection. */
   getSelectionText(options?: TableTextOptions): string;
   /** The row at a position, or null. */
   getSourceIndex(position: number): number | null;
@@ -99,6 +113,8 @@ export interface TablePlotCommands {
   scrollToRow(request: TableScrollToRowRequest): boolean;
   /** Selects every visible row. */
   selectAll(): TableSelectionEvent | null;
+  /** Selects a block of cells, replacing earlier blocks unless `kind` is `append`. Keeps selected rows. */
+  selectCells(request: TableCellRequest): TableCellSelectionEvent | null;
   /** Selects rows by position or range. */
   selectRows(request: TableRowRequest & { readonly kind?: TableSelectionKind }): TableSelectionEvent | null;
   /** Hides or shows a column. */
@@ -109,6 +125,8 @@ export interface TablePlotCommands {
   setColumnPinned(columnId: string, pinned: boolean): void;
   /** Sets the width of a column in CSS pixels. */
   setColumnWidth(request: { readonly columnId: string; readonly phase?: TableColumnLayoutChangeEvent['phase']; readonly width: number }): void;
+  /** Moves the keyboard focus in the table and reveals the cell, or clears it with null. Returns false for a missing or hidden cell. */
+  setFocusedCell(cell: TableCellAddress | null): boolean;
   /** Shows a source row as hovered, or none with `null`. */
   setHoverSourceIndex(sourceIndex: number | null): void;
   /** Resolves with true once the table shows the new order, or with false when another one replaced it. */

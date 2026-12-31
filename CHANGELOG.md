@@ -6,6 +6,13 @@ should remain unchanged.
 
 ## Unreleased
 
+- Tables can select and copy blocks of cells independently of rows. Add
+  `TABLE_CELL_GESTURES` to either preset, or use `selectCells`, `clearCellSelection`
+  and `setFocusedCell` directly. `cellselectionchange` reports the blocks.
+  `copySelection` and `getSelectionText` can target cells or rows.
+  Keyboard focus follows the same row through a sort and clears when a filter hides it.
+- Table key bindings now accept `{ action: 'select', range: true }` to select
+  through the focused row using the same anchor as a Shift-click.
 - The map demo can show Zurich streets, aerial imagery and 3D terrain from
   PMTiles. Download the demo files or open compatible files in the browser
   without uploading them. The world map remains the default.

@@ -7,6 +7,9 @@ description: Scroll, sort, select and zoom hundreds of millions of rows, with th
 their data format, gestures, commands and events, and stays fluid with hundreds of
 millions of rows. Zoom out until all rows fit, and the text turns into bars and colors.
 
+This example enables [cell selection](#select-and-copy). Drag across a few distances
+and fares, then copy with `Ctrl+C` or `⌘C`. Use the checkboxes to select whole rides.
+
 ::example{name="table"}
 
 The table draws its rows on a canvas. It needs neither WebGPU nor WebGL2, and has no
@@ -44,7 +47,7 @@ Encoded times and category codes with an entry in `axisByColumn` need no `kind`.
 Prefer typed arrays, and category codes instead of repeated texts. Both need less
 memory and sort faster. For new data pass a new `columns` object to
 `plot.update({ columns })`. When you remove rows, the later ones move up, so pass
-the new `selectedSourceIndices` along with them.
+the new `selectedSourceIndices` and `selectedCellRanges` along with them.
 
 ## Columns
 
@@ -290,10 +293,82 @@ visible rows. The boxes show the same selection as the rows. A click adds a row,
 over them adds several. The table reports what is selected. Actions such as delete
 or export belong to your application.
 
-`copySelection()` copies the selected rows as text that spreadsheets understand, up
-to 100,000 rows. `headers: true` adds the names of the columns. Selected rows that
-a filter or a zoom hides stay selected, but are not copied. The event `copy` says
-how many rows there were. `getSelectionText()` returns the text.
+You can bind the same row range as a `Shift` + click to any key. For example,
+check a row, click another cell to focus it, then press `Shift` + `Space`.
+The table selects both rows and every row between them in the current order.
+
+```ts row-range-key
+plot.use(createDefaultTableBindings({
+  gestures: {
+    click: 'focus',
+    'shift+key:space': { action: 'select', range: true },
+  },
+}));
+```
+
+The checkbox, `Space` and the start of a row drag set the same row anchor.
+Focusing a cell keeps it. If the anchor is missing or hidden, selection starts
+at the focused row. Add `kind: 'append'` to keep previously selected rows.
+Neither preset binds a key to this action by default.
+
+### Cells
+
+To select individual values, add `TABLE_CELL_GESTURES` to either preset. You can
+override any entry or assign just `drag: 'select-cells'` and `click: 'focus'`.
+
+```ts cell-gestures
+plot.use(createDefaultTableBindings({ preset: 'tables', gestures: TABLE_CELL_GESTURES }));
+```
+
+| Action | With cell gestures |
+| --- | --- |
+| Focus a cell and keep both selections | Click or tap |
+| Mark a block | Left drag, or hold and drag on touch |
+| Add a cell or another block | `Ctrl` or `⌘` + click or drag |
+| Extend or shrink the active block | `Shift` + arrow, click, Page Up, Page Down, Home or End |
+| Select rows | Right drag or checkboxes |
+| Cancel a drag, then clear cells, then rows | `Esc`, one step per press |
+
+Moving the focus on its own keeps all blocks and sets a new starting cell.
+The next `Shift` range replaces the selection. To add that range instead,
+hold `Ctrl` or `⌘` as you `Shift` + click.
+
+Use the same rows as in `selectRows` and add column IDs. Positions include both
+ends. A block keeps the same source rows and column IDs through sorts, moves and
+filters. `setFocusedCell` reveals a cell, returns `false` for one missing or hidden,
+and accepts `null` to clear the focus.
+
+```ts cell-blocks
+const { commands } = plot;
+commands.selectCells({ from: 0, to: 4, columnIds: ['distance', 'fare'] });
+commands.selectCells({ sourceIndices: [12, 27], columnIds: ['profit'], kind: 'append' });
+commands.setFocusedCell({ columnId: 'distance', sourceIndex: 12 });
+const text = commands.getSelectionText({ target: 'cells', headers: true });
+```
+
+`cellselectionchange` and `onCellSelectionChange` report all blocks in `ranges`.
+Read them from `getStateSnapshot().selectedCellRanges`, restore them silently
+with `plot.update({ selectedCellRanges: ranges })`, or clear them with
+`clearCellSelection()`. Cell gestures leave row selections, linked plots and
+`selectionchange` alone, even during a drag. `clearSelection()` clears rows only.
+
+### Copy
+
+`getSelectionText()` returns tab-separated text. `copySelection()` and `Ctrl+C`
+or `⌘C` write it to the clipboard. With both rows and cells selected, the last
+selection made in the table wins. A focus change or an update from a linked plot
+keeps that choice. Both commands take `target: 'cells'` or `target: 'rows'` to
+choose explicitly. With the default `'auto'` and no selection, `copySelection()`
+copies the focused cell as plain text, preserving tabs and line breaks.
+`getSelectionText()` returns an empty string in that case.
+
+The text uses the current table order and formatting. Only selected rows and
+value columns that are still shown participate, including those outside the
+viewport. Across blocks, missing intersections stay empty and overlaps appear
+once. For example, selecting just the distance of one ride and the fare of
+another gives two rows with one empty field each. `headers: true` adds labels
+and units. `maxRows` defaults to 100,000. The `copy` event reports the row count,
+truncation and success. If all selected values are hidden, the clipboard stays as it was.
 
 ## Filters and linked plots
 
@@ -366,9 +441,11 @@ and has larger targets for fingers.
   [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). A list of all
   rows in their order only follows for the overview, or when you look at many places. A radix sort makes it in the
   background. Above about 500 million rows, it would not fit into the memory of a browser, so the table goes on
-  looking for the rows in view.
-- A selection is one bit per row. It only becomes a list when you read `sourceIndices`. The marks next to the
+  looking for the rows in view. While the sorted overview uses a sample, it can miss
+  individual cell marks. Copying still includes those cells.
+- A row selection is one bit per row. It only becomes a list when you read `sourceIndices`. The marks next to the
   scrollbar come from counts, also in a sorted table.
+- A cell block stores its rows once for all its columns. A short drag needs only a short list of row numbers.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
 

@@ -1,4 +1,4 @@
-import { createDefaultTableBindings, createTablePlot } from '@matthiaslettl/m-charts';
+import { createDefaultTableBindings, createTablePlot, TABLE_CELL_GESTURES } from '@matthiaslettl/m-charts';
 
 // A million taxi rides. Click a header to sort, and turn the wheel with Ctrl to zoom out.
 const count = 1_000_000;
@@ -15,6 +15,7 @@ for (let row = 0; row < count; row += 1) {
 }
 
 const plot = await createTablePlot(document.querySelector<HTMLElement>('#chart')!, {
+  checkboxes: true,
   columns: {
     // The names of the codes.
     axisByColumn: {
@@ -37,4 +38,4 @@ const plot = await createTablePlot(document.querySelector<HTMLElement>('#chart')
     ],
   },
 });
-plot.use(createDefaultTableBindings({ preset: 'tables' }));
+plot.use(createDefaultTableBindings({ preset: 'tables', gestures: TABLE_CELL_GESTURES }));

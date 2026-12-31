@@ -26,13 +26,17 @@ export interface TableColumnLook {
 }
 
 export interface TableFrame {
-  readonly brush: { readonly action: 'select' | 'zoom'; readonly from: number; readonly to: number } | null;
+  readonly brush: {
+    readonly action: 'select' | 'zoom'; readonly columnIds?: readonly string[]; readonly from: number; readonly replaceCells?: boolean; readonly to: number;
+  } | null;
   readonly flash: { readonly row: number; readonly strength: number } | null;
   /** Position of the row and index of the column that the keyboard is at. */
-  readonly focus: { readonly columnId: string | null; readonly position: number } | null;
+  readonly focus: { readonly cellOnly?: boolean; readonly columnId: string | null; readonly position: number } | null;
   readonly fonts: TableFonts;
   readonly geometry: TableGeometry;
   readonly hoverRow: number;
+  readonly cellGroups: ReadonlyMap<string, readonly RowMask[]> | null;
+  readonly cells: { has(row: number, id: string): boolean; hasColumn(id: string): boolean } | null;
   readonly looks: TableRowLooks;
   /** Where a row is, or -1 while it is hidden. */
   getPosition(row: number): number;
@@ -188,6 +192,10 @@ export class TableRenderer {
       }
       context.globalAlpha = 1;
     });
+    if (frame.cells) this.#drawCells(frame, rows, height, (index, id) => {
+      const position = first + index;
+      return position >= 0 && position < order.count && frame.cells!.has(rows[index]?.row ?? order.getRow(position), id);
+    });
     if (checkboxWidth > 0) this.#drawCheckboxes(frame, rows, height);
     if (readColor !== undefined && rowColor === 'mark') {
       for (const { row, y } of rows) {
@@ -200,13 +208,40 @@ export class TableRenderer {
     context.strokeStyle = ACCENT_COLOR;
     const box = boxes.find(({ column }) => column.id === focus.columnId);
     const range = box === undefined ? null : getBoxRange(box, frame.geometry, left);
-    context.lineWidth = 1;
-    context.globalAlpha = 0.6;
-    context.strokeRect(0.5, y + 0.5, bodyWidth - 1, height - 1);
-    context.globalAlpha = 1;
+    if (!focus.cellOnly) {
+      context.lineWidth = 1;
+      context.globalAlpha = 0.6;
+      context.strokeRect(0.5, y + 0.5, bodyWidth - 1, height - 1);
+      context.globalAlpha = 1;
+    }
     if (range === null) return;
     context.lineWidth = 2;
     context.strokeRect(range.from + 1, y + 1, range.to - range.from - 2, height - 2);
+  }
+
+  /** Draw the union once. Only outside edges get a border, also across the pinned edge. */
+  #drawCells(frame: TableFrame, rows: readonly { readonly y: number }[], height: number, has: (index: number, id: string) => boolean): void {
+    const { geometry, theme, viewport } = frame;
+    const visible = geometry.boxes.flatMap((box) => {
+      const range = getBoxRange(box, geometry, viewport.left);
+      return range ? [{ ...range, id: box.column.id }] : [];
+    });
+    const color = theme.selectionColor;
+    const edge = Math.min(1.5, height);
+    const marks = visible.map(({ id }) => frame.cells!.hasColumn(id) ? rows.map((_, index) => has(index, id)) : []);
+    visible.forEach(({ from, id, to }, column) => {
+      const width = to - from;
+      const selected = marks[column]!;
+      selected.forEach((on, index) => {
+        if (!on) return;
+        const { y } = rows[index]!;
+        this.#fillSoftly(color, getSelectionAlpha(theme), from, y, width, height);
+        if (!(selected[index - 1] ?? has(index - 1, id))) this.#fill(color, from, y, width, edge);
+        if (!(selected[index + 1] ?? has(index + 1, id))) this.#fill(color, from, y + height - edge, width, edge);
+        if (!marks[column - 1]?.[index]) this.#fill(color, from, y, edge, height);
+        if (!marks[column + 1]?.[index]) this.#fill(color, to - edge, y, edge, height);
+      });
+    });
   }
 
   #drawCheckboxes({ geometry: { checkboxWidth }, selected, theme }: TableFrame, rows: readonly { readonly row: number; readonly y: number }[], height: number): void {
@@ -324,9 +359,26 @@ export class TableRenderer {
         if (color !== null) this.#fill(color, 0, y, MARK_WIDTH, height);
       }
     }
+    if (frame.cells) {
+      const cellLines = frame.cellGroups ? this.#getLines(frame, BLOCK_ROWS) : lines;
+      this.#drawCells(frame, cellLines, Math.max(1 / this.#ratio, frame.viewport.rowHeight), (index, id) => {
+        const line = cellLines[index];
+        if (!line) return false;
+        const { from, to } = line;
+        if (frame.cellGroups) return frame.cellGroups.get(id)?.some((mask) => {
+          for (let block = from / BLOCK_ROWS; block < to / BLOCK_ROWS; block += 1) if (hasRow(mask, block)) return true;
+          return false;
+        }) ?? false;
+        const step = getStep(from, to);
+        for (let position = from; position < to; position += step) if (frame.cells!.has(toRow(Math.floor(position)), id)) return true;
+        return false;
+      });
+    }
     if (frame.focus !== null) {
       const y = this.#snap((frame.focus.position - frame.viewport.top) * frame.viewport.rowHeight);
-      if (y >= 0 && y < bodyHeight) this.#fill(ACCENT_COLOR, 0, Math.min(y, bodyHeight - 2), bodyWidth, Math.max(2, frame.viewport.rowHeight));
+      const box = frame.geometry.boxes.find(({ column }) => column.id === frame.focus?.columnId);
+      const range = frame.focus.cellOnly && box ? getBoxRange(box, frame.geometry, frame.viewport.left) : { from: 0, to: bodyWidth };
+      if (range && y >= 0 && y < bodyHeight) this.#fill(ACCENT_COLOR, range.from, Math.min(y, bodyHeight - 2), range.to - range.from, Math.max(2, frame.viewport.rowHeight));
     }
     for (const [row, color] of [[frame.hoverRow, theme.mutedTextColor], [frame.flash?.row ?? -1, ACCENT_COLOR]] as const) {
       const position = row < 0 ? -1 : frame.getPosition(row);
@@ -439,12 +491,24 @@ export class TableRenderer {
     context.globalAlpha = 1;
   }
 
-  #drawBrush({ brush, geometry: { bodyHeight, bodyWidth }, theme, viewport: { rowHeight, top } }: TableFrame): void {
+  #drawBrush({ brush, geometry, theme, viewport: { left, rowHeight, top } }: TableFrame): void {
     if (brush === null) return;
+    const { bodyHeight, bodyWidth } = geometry;
     const from = Math.max(-1, this.#snap((brush.from - top) * rowHeight));
     const to = Math.min(bodyHeight + 1, Math.max(from + 1, this.#snap((brush.to - top) * rowHeight)));
     if (to < 0 || from > bodyHeight) return;
     const color = brush.action === 'zoom' ? ACCENT_COLOR : theme.selectionColor;
+    if (brush.columnIds) {
+      const ranges = geometry.boxes.flatMap((box) => brush.columnIds!.includes(box.column.id) ? getBoxRange(box, geometry, left) ?? [] : []);
+      if (!ranges.length) return;
+      const x = ranges[0]!.from;
+      const width = ranges.at(-1)!.to - x;
+      this.#fillSoftly(color, 0.16, x, from, width, to - from);
+      this.#context.strokeStyle = color;
+      this.#context.lineWidth = 2;
+      this.#context.strokeRect(x + 1, from + 1, width - 2, to - from - 2);
+      return;
+    }
     this.#fillSoftly(color, 0.16, 0, from, bodyWidth, to - from);
     this.#fill(color, 0, from, bodyWidth, 1.5);
     this.#fill(color, 0, to - 1.5, bodyWidth, 1.5);

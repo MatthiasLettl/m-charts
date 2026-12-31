@@ -1,7 +1,7 @@
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
 import type { TableClientViewBinding } from '../core/clientView.js';
 import type {
-  TableColumns, TableColumnState, TableFont, TableHoverEvent, TableMetricsEvent, TablePlotSpec, TableRowColor, TableSelectionEvent, TableSort, TableTheme,
+  TableCellRange, TableCellSelectionEvent, TableColumns, TableColumnState, TableFont, TableHoverEvent, TableMetricsEvent, TablePlotSpec, TableRowColor, TableSelectionEvent, TableSort, TableTheme,
   TableViewport,
 } from '../core/types.js';
 import type { TablePlotCommands } from './tableCommands.js';
@@ -37,6 +37,8 @@ export interface TableEngineOptions {
   locale?: string;
   /** Font of numbers and times. Defaults to the monospace font of the system. */
   numberFont?: TableFont;
+  /** Called with every `cellselectionchange`. */
+  onCellSelectionChange?: (selection: TableCellSelectionEvent) => void;
   /** Called with every `columnlayoutchange`. */
   onColumnLayoutChange?: (event: TableColumnLayoutChangeEvent) => void;
   /** Called with every `hoverchange`. */
@@ -59,6 +61,8 @@ export interface TableEngineOptions {
   scrollbars?: boolean;
   /** For screen readers, on the box in the header. Default `Select all rows`. */
   selectAllLabel?: string;
+  /** Selected cell blocks, independent of `selectedSourceIndices`. Set silently with `update`. */
+  selectedCellRanges?: readonly TableCellRange[];
   /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
   /** The first column counts most. */

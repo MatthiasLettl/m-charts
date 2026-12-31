@@ -13,6 +13,8 @@ export const readTableDataset = (params: URLSearchParams): 'live' | 'people' | '
 
 export const readGestures = (params: URLSearchParams): TableGesturePreset => (params.get('gestures') === 'tables' ? 'tables' : 'charts');
 export const writeGestures = (preset: TableGesturePreset) => put('gestures', preset === 'charts' ? '' : preset);
+export const readCellGestures = (params: URLSearchParams) => params.get('cells') === 'on';
+export const writeCellGestures = (isOn: boolean) => put('cells', isOn ? 'on' : '');
 
 export type RowColorChoice = TableRowColor | 'none';
 export const ROW_COLORS = ['none', 'mark', 'background', 'text'] as const satisfies readonly RowColorChoice[];
