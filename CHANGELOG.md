@@ -4,6 +4,14 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## 1.8.1
+
+Only the package README changes. The library is the same as in 1.8.0.
+
+- Describe the new preview picture for screen readers.
+- Name the sources of its map: VersaTiles, OpenStreetMap contributors and ESA
+  WorldCover.
+
 ## 1.8.0
 
 Tables can [select and copy blocks of cells](https://m-charts.matthiaslettl.com/docs/guides/tables/#select-and-copy)

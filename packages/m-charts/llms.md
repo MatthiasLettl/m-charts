@@ -2,7 +2,7 @@
 
 # m-charts: the complete documentation
 
-m-charts 1.8.0, last changed 2026-12-30
+m-charts 1.8.1, last changed 2026-12-30
 
 All pages of the documentation in one file, for agents and for reading offline. Import everything from
 `@matthiaslettl/m-charts`. The examples with HTML are complete. Shorter blocks leave out imports and
