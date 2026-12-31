@@ -4,6 +4,7 @@ import { getLabTexts } from '../../apps/demo/src/intl/texts/lab.ts';
 import { easeInOut, fitSpan, getFarthestSpan, getFlightPlace, stayInSky, toPlace, toViewport } from '../../apps/demo/src/routes/lab/camera.ts';
 import { createCrashGuard, type TestResult } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, writeReport, type DeviceInfo } from '../../apps/demo/src/routes/lab/deviceTest/describeReport.ts';
+import { findNextLevels } from '../../apps/demo/src/routes/lab/deviceTest/findNextLevels.ts';
 import { findCause, runDeviceTest, type DeviceTestSetup, type Step, type StepResult, type TestReport } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
 import { createFrameMeter, getGaps, isNewPicture, isPicture, quantile, readDrawnPoints } from '../../apps/demo/src/state/frameMeter.ts';
 import { moveRange } from '../../apps/demo/src/routes/lab/steering.ts';
@@ -186,6 +187,27 @@ assert.deepEqual([open.report.next, describeHeadline(open.report, t), describeNo
 const blocked = await test((step) => result(step), undefined, { lookAhead: async () => ({ blockedAt: 500_000, next: [] }) });
 assert.equal(describeHeadline(blocked.report, t), 'Limit reached: smooth up to 100,000 points.');
 assert.ok(describeNotes(blocked.report, device, t).includes('This browser has no room for 500,000 points on the graphics card.'));
+// Strong computers get all levels that fit at once, others one at a time. No room at all is a limit, and no more levels are none.
+const levels = [50, 100, 250, 500, 1000];
+for (const [isStrong, last, room, blockedAt, next] of [
+  [true, 100, 1000, null, [250, 500, 1000]], [true, 100, 600, null, [250, 500]], [true, 100, 100, 250, []], [true, 1000, 1000, null, []],
+  [false, 25, 1000, null, [50]], [false, 100, 100, 250, []], [false, 1000, 1000, null, []],
+] as const) {
+  assert.deepEqual(await findNextLevels({ hasRoom: async (count) => count <= room, isStrong, last, levels, signal: new AbortController().signal }), { blockedAt, next }, `${isStrong} ${last} ${room}`);
+}
+// After a stop, nobody asks the graphics card again.
+const asked: number[] = [];
+const stop = new AbortController();
+await findNextLevels({ hasRoom: async (count) => { asked.push(count); stop.abort('hidden'); return false; }, isStrong: true, last: 100, levels, signal: stop.signal });
+assert.deepEqual(asked, [1000]);
+const hidden = new AbortController();
+const hiddenLate = await test((step) => result(step), hidden, { lookAhead: async () => { hidden.abort('hidden'); return { blockedAt: null, next: [500_000] }; } });
+assert.deepEqual([hiddenLate.report.end, hiddenLate.report.next], ['hidden', []]);
+// The browser can close the page while it is asked. The levels before stay.
+let whileAsked: TestReport | null = null;
+await test((step) => result(step), undefined, { lookAhead: async (getIfClosed) => { whileAsked = getIfClosed(500_000); return { blockedAt: null, next: [] }; } });
+assert.equal(describeHeadline(whileAsked!, t), 'Limit reached: smooth up to 100,000 points.');
+assert.ok(describeNotes(whileAsked!, device, t).some((note) => note.startsWith('At 500,000 points, the browser closed the page.')));
 // Nobody asks for more after a level that did not work.
 await test((step) => result(step, { slowestMs: step.count > 50_000 ? 90 : 17 }), undefined, { lookAhead: () => assert.fail('asked') });
 assert.ok(describeNotes(warm.report, device, t).some((note) => note.includes('slower')));

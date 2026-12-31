@@ -105,6 +105,25 @@ export async function hasGpuMemory(rows: number, rowBytes: readonly number[]): P
   return error === null;
 }
 
+/** The same with WebGL2, where a column is a texture. */
+export async function hasWebglMemory(rows: number, rowBytes: readonly (1 | 2)[]): Promise<boolean> {
+  const gl = createWebgl();
+  const side = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+  try {
+    if (rows > side * side) return false;
+    for (const bytes of rowBytes) {
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.texStorage2D(gl.TEXTURE_2D, 1, bytes === 2 ? gl.R16UI : gl.R8UI, side, Math.ceil(rows / side));
+    }
+    // Also waits until the graphics card has them.
+    gl.finish();
+    return gl.getError() === gl.NO_ERROR;
+  } finally {
+    // The textures go with it.
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+}
+
 /**
  * With how many rows a chart can give each one its own look, next to columns with `rowBytes`. That takes 8 bytes per row on the
  * graphics card, and as many again while the look changes.
@@ -128,12 +147,17 @@ export async function loadLargeRows<Rows>(rows: number, rowBytes: readonly numbe
   }
 }
 
-/** Scatter and parallel plots read one texture pixel per row. */
-function checkWebglRows(rows: number) {
+function createWebgl(): WebGL2RenderingContext {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 1;
   const gl = canvas.getContext('webgl2', { powerPreference: 'high-performance' });
   if (gl === null) throw new Error('WebGL2 is unavailable in this browser.');
+  return gl;
+}
+
+/** Scatter and parallel plots read one texture pixel per row. */
+function checkWebglRows(rows: number) {
+  const gl = createWebgl();
   const side = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
   gl.getExtension('WEBGL_lose_context')?.loseContext();
   if (rows > side * side) {

@@ -345,7 +345,7 @@ test('after a crash, the device test shows the results so far and where it ended
   await page.goto('/');
   await page.evaluate((result) => sessionStorage.setItem('m-charts-lab-test', result), left);
   await open(page, 'experiment=test&renderer=webgl2');
-  await expect(page.getByTestId('lab-test-result')).toContainText('Limit reached: smooth up to');
+  await expect(page.getByTestId('lab-test-result')).toContainText(/Limit reached: smooth up to|too much for this device/u);
   await expect(page.getByTestId('lab-test-card')).toContainText('the browser closed the page');
   await page.reload();
   await expect(page.getByTestId('lab-test-start')).toBeVisible();

@@ -77,8 +77,8 @@ export interface DeviceTestSetup {
   /** Whether the other renderer can draw so many points. */
   readonly hasOtherRenderer: (count: number) => boolean;
   readonly explain: (error: unknown) => Problem;
-  /** Asked once, after a last level that worked. */
-  readonly lookAhead?: () => Promise<Outlook>;
+  /** Asked once, after a last level that worked. `getIfClosed` is the report in case that the browser closes the page while asked for `count` points. */
+  readonly lookAhead?: (getIfClosed: (count: number) => TestReport) => Promise<Outlook>;
   readonly measure: (step: Step, signal: AbortSignal) => Promise<StepResult>;
   /** `ifClosed` is the report in case that the browser closes the page during this step. */
   readonly onStep: (step: Step, phase: 'cause' | 'levels' | 'repeat', results: readonly StepResult[], ifClosed: TestReport) => void;
@@ -179,6 +179,10 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
     if (typeof run === 'string') later = run;
     else slowdown = Math.max(run.slowestMs, screenMs) / Math.max(first.slowestMs, screenMs);
   }
-  if (end === 'top' && later === null && lookAhead !== undefined) outlook = await lookAhead();
+  if (end === 'top' && later === null && lookAhead !== undefined) {
+    const found = await lookAhead((count) => ({ ...finish('closed'), failedAt: count }));
+    if (signal.aborted) return stopped();
+    outlook = found;
+  }
   return finish(end);
 }

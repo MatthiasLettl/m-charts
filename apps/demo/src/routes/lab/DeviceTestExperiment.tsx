@@ -9,11 +9,12 @@ import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
 import { shortenGpuName } from '../../state/demoGpu.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
-import { checkRows, getLargeSizes, hasGpuMemory } from '../../state/demoRows.ts';
+import { getLargeSizes, hasGpuMemory, hasWebglMemory } from '../../state/demoRows.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { createCrashGuard, type TestResult } from './deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
 import { describeSwarm } from './deviceTest/describeSwarm.ts';
+import { findNextLevels } from './deviceTest/findNextLevels.ts';
 import { GraphicsLostError, measureScreen, measureStep, until } from './deviceTest/measureStep.ts';
 import { runDeviceTest, type Outlook, type Step, type StepResult, type StopReason, type TestReport } from './deviceTest/runDeviceTest.ts';
 import { LabChoice } from './LabControls.tsx';
@@ -49,24 +50,6 @@ interface Running {
 
 const guard = createCrashGuard();
 
-/** Whether the graphics card has room for so many points. */
-const hasRoom = (count: number, renderer: DeviceInfo['renderer']) => (renderer === 'webgpu' ? hasGpuMemory(count, ROW_BYTES)
-  : checkRows(count, renderer).then(() => true, (error: unknown) => {
-    if (error instanceof RangeError) return false;
-    throw error;
-  }));
-
-/**
- * Which levels can come after `last`. Browsers hide how much memory and how many cores there are, so only computers that are
- * known to be strong get all of them at once, and others one at a time.
- */
-async function lookAhead(last: number, renderer: DeviceInfo['renderer']): Promise<Outlook> {
-  const rest = HUGE_LEVELS.filter((count) => count > last && (renderer === 'webgpu' || count <= MAX_WEBGL_COUNT));
-  const isStrong = !isSmallDevice() && getLargeSizes().at(-1) === HUGE_LEVELS.at(-1);
-  const next = isStrong ? rest : rest.slice(0, 1);
-  while (next.length > 0 && !await hasRoom(next.at(-1)!, renderer)) next.pop();
-  return { blockedAt: next.length > 0 ? null : rest[0] ?? null, next };
-}
 /** Without shared memory or a graphics card there is nothing more, and nobody knows why when the question fails. */
 const END: Outlook = { blockedAt: null, next: [] };
 
@@ -177,9 +160,18 @@ export function DeviceTestExperiment() {
       before, counts, screenMs, signal,
       hasOtherRenderer: (count) => canCompare && (info.renderer !== 'webgpu' || count <= MAX_WEBGL_COUNT),
       explain: (error) => (isMemoryError(error) ? 'memory' : error instanceof GraphicsLostError ? 'lost' : 'failed'),
-      async lookAhead() {
-        guard.clear();
-        return globalThis.crossOriginIsolated && !isSoftware ? lookAhead(counts.at(-1)!, info.renderer).catch(() => END) : END;
+      async lookAhead(getIfClosed) {
+        if (!globalThis.crossOriginIsolated || isSoftware) return END;
+        const isWebgpu = info.renderer === 'webgpu';
+        return until(findNextLevels({
+          hasRoom(count) {
+            guard.enter({ device, report: getIfClosed(count) });
+            return isWebgpu ? hasGpuMemory(count, ROW_BYTES) : hasWebglMemory(count, ROW_BYTES);
+          },
+          // Browsers hide how much memory and how many cores there are, so others go on one level at a time.
+          isStrong: !isSmall && getLargeSizes().at(-1) === HUGE_LEVELS.at(-1),
+          last: counts.at(-1)!, levels: HUGE_LEVELS.filter((count) => isWebgpu || count <= MAX_WEBGL_COUNT), signal,
+        }), signal).catch(() => END);
       },
       measure: (step, stepSignal) => measureStep(step, { looks, meter, onStart: setLevelInfo, renderer: info.renderer, signal: stepSignal, stage, themeMode }),
       onStep(step, phase, results, ifClosed) {
