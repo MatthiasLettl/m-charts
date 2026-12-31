@@ -13,6 +13,10 @@ export const getOverviewTexts = createTexts({
   'Browse charts': 'Diagramme ansehen',
 
   'Lab': 'Lab',
+  'What is in your data?': 'Was steckt in deinen Daten?',
+  'Open a CSV or Parquet file, or start with sample data. Select in one chart, and the same rows light up in all others. Your file stays in your browser.':
+    'Öffne eine CSV- oder Parquet-Datei oder starte mit Beispieldaten. Wähle in einem Diagramm aus, und dieselben Zeilen leuchten in allen anderen auf. Deine Datei bleibt in deinem Browser.',
+  'See wind turbines': 'Windräder ansehen',
   'How far does your device go?': 'Wie viel schafft dein Gerät?',
   'Drag across a wall of linked charts, let half a million new rows arrive per second, or write your name with points. The device test shows where the limit is, and why.':
     'Zieh über eine Wand aus verknüpften Diagrammen, lass jede Sekunde eine halbe Million neue Zeilen ankommen oder schreib deinen Namen mit Punkten. Der Gerätetest zeigt, wo die Grenze liegt und warum.',
@@ -85,8 +89,9 @@ export const getOverviewTexts = createTexts({
   'Change the rule': 'Regel ändern',
   'City lights, routes and planes on a globe that you can turn.': 'Lichter, Strecken und Flugzeuge auf einem Globus, den du drehen kannst.',
   'Turn the globe': 'Globus drehen',
-  'Filmed in this demo, picture by picture, with simulated data. Coastlines: Natural Earth.':
-    'Bild für Bild in dieser Demo gefilmt, mit simulierten Daten. Küstenlinien: Natural Earth.',
+  'Four examples of many, filmed in this demo with simulated data. Coastlines: Natural Earth.':
+    'Vier Beispiele von vielen, in dieser Demo mit simulierten Daten gefilmt. Küstenlinien: Natural Earth.',
+  'See all charts': 'Alle Diagramme ansehen',
   'Open your own CSV or Parquet file in the explorer': 'Eigene CSV- oder Parquet-Datei im Explorer öffnen',
 
   'Chart gallery': 'Diagramme',

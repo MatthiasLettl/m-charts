@@ -14,8 +14,8 @@ import { ChartGallery } from './overview/ChartGallery.tsx';
 import { ClipTour } from './overview/ClipTour.tsx';
 import { InstallCommand } from './overview/CopyButton.tsx';
 import { DocsLinks } from './overview/DocsLinks.tsx';
-import { LabBanner } from './overview/LabBanner.tsx';
 import { AgentStart, CodeStart } from './overview/QuickStart.tsx';
+import { TryCards } from './overview/TryCards.tsx';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { LanguageSwitch } from '../intl/LanguageSwitch.tsx';
 import { getOverviewTexts } from '../intl/texts/overview.ts';
@@ -119,7 +119,7 @@ export function OverviewPage() {
           <ChartGallery />
         </div>
 
-        <div className={cn(WIDTH, 'pt-18 lg:pt-28')}><LabBanner labTo={labTo} /></div>
+        <div className={cn(WIDTH, 'pt-18 lg:pt-28')}><TryCards explorerTo={explorerTo} labTo={labTo} /></div>
 
         <Section
           id="role"

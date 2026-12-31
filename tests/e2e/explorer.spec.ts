@@ -813,7 +813,7 @@ test.describe('on a phone', () => {
     await expect(page).toHaveURL('/?theme=dark');
     await expect(page.getByRole('heading', { name: 'What m-charts does' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
-    await page.getByRole('link', { name: 'Open the explorer' }).tap();
+    await page.getByRole('link', { name: 'Open the explorer' }).first().tap();
     await expect(page).toHaveURL('/explorer?theme=dark');
   });
 });

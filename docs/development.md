@@ -36,8 +36,8 @@ they are too small to read in a narrow place. Such a page has to name them next 
 
 The demo routes are:
 
-- `/`: what m-charts does and what it leaves to the application, a way
-  into the explorer, a first example, and one card per chart.
+- `/`: what m-charts does and what it leaves to the application, one card per chart,
+  a card each for the explorer and the lab, and a first example.
   `scripts/capture-start-page.ts` takes the pictures of the page, and
   `scripts/capture-clips.ts` films the clips at the top. Run it when the explorer or
   these experiments of the lab look different. `clipScenes.ts` draws the clips of the lab.
