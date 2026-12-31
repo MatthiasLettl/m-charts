@@ -185,7 +185,7 @@ const open = await test((step) => result(step), undefined, { lookAhead: async ()
 assert.deepEqual([open.report.next, describeHeadline(open.report, t), describeNotes(open.report, device, t).includes(END)], [[500_000], 'No limit found up to 100,000 points.', false]);
 const blocked = await test((step) => result(step), undefined, { lookAhead: async () => ({ blockedAt: 500_000, next: [] }) });
 assert.equal(describeHeadline(blocked.report, t), 'Limit reached: smooth up to 100,000 points.');
-assert.ok(describeNotes(blocked.report, device, t).includes('For 500,000 points, this browser gets too little memory on the graphics card.'));
+assert.ok(describeNotes(blocked.report, device, t).includes('This browser has no room for 500,000 points on the graphics card.'));
 // Nobody asks for more after a level that did not work.
 await test((step) => result(step, { slowestMs: step.count > 50_000 ? 90 : 17 }), undefined, { lookAhead: () => assert.fail('asked') });
 assert.ok(describeNotes(warm.report, device, t).some((note) => note.includes('slower')));

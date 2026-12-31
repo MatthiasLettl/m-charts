@@ -47,7 +47,7 @@ export function describeNotes(report: TestReport, { isSoftware }: DeviceInfo, t:
     end === 'lost' ? t('At {$count :number} points, the graphics card gave up.', { count }) : null,
     end === 'failed' ? t('At {$count :number} points, the chart did not start.', { count }) : null,
     end === 'closed' ? t('At {$count :number} points, the browser closed the page. That is probably where its memory ends.', { count }) : null,
-    blockedAt === null ? null : t('For {$count :number} points, this browser gets too little memory on the graphics card.', { count: blockedAt }),
+    blockedAt === null ? null : t('This browser has no room for {$count :number} points on the graphics card.', { count: blockedAt }),
     end === 'top' && later === null && blockedAt === null && next.length === 0 ? t('The test ends here. This is not the limit of the device.') : null,
     cause === 'pixels' ? t('A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.') : null,
     cause === 'points' ? t('A quarter of the points helped most: the number of points is the limit.') : null,

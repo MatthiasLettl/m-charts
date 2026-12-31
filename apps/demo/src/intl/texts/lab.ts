@@ -155,7 +155,7 @@ export const getLabTexts = createTexts({
   'At {$count :number} points, the chart did not start.': 'Bei {$count :number} Punkten startete das Diagramm nicht.',
   'At {$count :number} points, the browser closed the page. That is probably where its memory ends.':
     'Bei {$count :number} Punkten hat der Browser die Seite geschlossen. Vermutlich endet dort sein Speicher.',
-  'For {$count :number} points, this browser gets too little memory on the graphics card.': 'Für {$count :number} Punkte bekommt dieser Browser zu wenig Speicher auf der Grafikkarte.',
+  'This browser has no room for {$count :number} points on the graphics card.': 'Für {$count :number} Punkte hat dieser Browser auf der Grafikkarte keinen Platz.',
   'The test ends here. This is not the limit of the device.': 'Hier endet der Test. Die Grenze des Geräts ist das nicht.',
   'After that, the browser closed the page, probably for lack of memory, and the test ended there.': 'Danach hat der Browser die Seite geschlossen, vermutlich aus Speichermangel, und der Test endete dort.',
   'After that, the memory ran out, and the test ended there.': 'Danach reichte der Speicher nicht mehr, und der Test endete dort.',
