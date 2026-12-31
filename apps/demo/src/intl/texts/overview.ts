@@ -48,7 +48,7 @@ export const getOverviewTexts = createTexts({
     'm-charts liefert dir schnelle Bausteine, kein fertiges Dashboard. Lass den Rest deinen Coding-Agenten bauen oder starte mit dem Beispiel.',
   'With your coding agent': 'Mit deinem Coding-Agenten',
   'The prompt tells your agent to install m-charts and read the documentation in the package. For chats without access to your project, download the documentation as a file.':
-    'Der Prompt lässt deinen Agenten m-charts installieren und die Doku im Paket lesen. Für Chats ohne Zugriff auf dein Projekt lädst du die Doku als Datei herunter.',
+    'Der Prompt lässt deinen Agenten m-\u2060charts installieren und die Doku im Paket lesen. Für Chats ohne Zugriff auf dein Projekt lädst du die Doku als Datei herunter.',
   'Copy prompt': 'Prompt kopieren',
   'Download docs as a file': 'Doku als Datei laden',
   'Write it yourself': 'Selbst schreiben',
@@ -66,6 +66,7 @@ export const getOverviewTexts = createTexts({
   'Copy the install command': 'Installationsbefehl kopieren',
   'Copy the example': 'Beispiel kopieren',
   'Copied': 'Kopiert',
+  'Not copied': 'Nicht kopiert',
   'Example': 'Beispiel',
   'More': 'Mehr',
   'Source on GitHub': 'Quellcode auf GitHub',

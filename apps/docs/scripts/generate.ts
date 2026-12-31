@@ -146,15 +146,15 @@ function renderDownload(language: Language, version: string, changed: string): s
   const date = new Intl.DateTimeFormat(language === 'de' ? 'de-DE' : 'en-GB', { dateStyle: 'long', timeZone: 'UTC' })
     .format(new Date(changed));
   const text = language === 'de'
-    ? { copied: 'Kopiert', copy: 'Prompt kopieren', download: 'Doku als Datei laden', failed: 'Kopieren ging nicht',
+    ? { copied: 'Kopiert', copy: 'Prompt kopieren', download: 'Doku als Datei laden', failed: 'Nicht kopiert',
       note: 'Der Prompt lässt deinen Agenten m-charts installieren und die Doku im Paket lesen. Für Chats ohne Zugriff auf dein Projekt lädst du die Doku als Datei herunter.',
       title: 'Mit deinem Coding-Agenten', version: `Version ${version}, zuletzt geändert am ${date}, auf Englisch` }
-    : { copied: 'Copied', copy: 'Copy prompt', download: 'Download docs as a file', failed: 'Could not copy',
+    : { copied: 'Copied', copy: 'Copy prompt', download: 'Download docs as a file', failed: 'Not copied',
       note: 'The prompt tells your agent to install m-charts and read the documentation in the package. For chats without access to your project, download the documentation as a file.',
       title: 'With your coding agent', version: `Version ${version}, last changed on ${date}` };
-  // An empty line would end the HTML in Markdown. Names and addresses break before they start, not at a hyphen.
+  // An empty line would end the HTML in Markdown. Addresses break after a slash, and the name never at its hyphen.
   const prompt = AGENT_PROMPT.replaceAll('&', '&amp;').replaceAll('<', '&lt;')
-    .replace(/\S*m-charts\S*/gu, '<span>$&</span>').replaceAll('\n', '&#10;');
+    .replace(/(?:@matthiaslettl\/)?m-charts\/?|[^:/]\//gu, (part) => `<span>${part}</span>${part.endsWith('/') ? '<wbr>' : ''}`).replaceAll('\n', '&#10;');
   return `<div class="download"><p><strong>${text.title}</strong><span>${text.note.replaceAll('m-charts', 'm-\u2060charts')}</span></p>${
     ''}<p id="agent-prompt" lang="en">${prompt}</p><div>${
     ''}<button type="button" data-copy-from="#agent-prompt" data-copied="${text.copied}" data-failed="${text.failed}"><span aria-live="polite">${text.copy}</span></button>${

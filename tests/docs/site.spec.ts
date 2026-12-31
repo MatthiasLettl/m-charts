@@ -160,10 +160,12 @@ test('copies a page and the prompt, downloads everything and switches the langua
   await expect(page.getByRole('heading', { level: 1, name: 'Streudiagramme' })).toBeVisible();
 
   await page.goto(pageUrl('de', 'index'));
+  const link = page.getByRole('link', { name: 'Doku als Datei laden' });
+  const { x } = (await link.boundingBox())!;
   await page.getByRole('button', { name: 'Prompt kopieren' }).click();
   await expect(page.locator('.download').getByRole('button', { name: 'Kopiert' })).toBeVisible();
+  expect((await link.boundingBox())!.x).toBe(x);
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(AGENT_PROMPT);
-  const link = page.getByRole('link', { name: 'Doku als Datei laden' });
   const [download] = await Promise.all([page.waitForEvent('download'), link.click()]);
   const { version } = JSON.parse(readFileSync('packages/m-charts/package.json', 'utf8')) as { version: string };
   expect(download.suggestedFilename()).toBe(`m-charts-${version}.md`);

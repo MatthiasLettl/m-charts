@@ -1,4 +1,4 @@
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
@@ -11,27 +11,37 @@ const PACKAGE = '@matthiaslettl/m-charts';
 /** Only an icon, or a button with its label on it. */
 export function CopyButton({ hasLabel = false, label, text }: { hasLabel?: boolean; label: string; text: string }) {
   const t = useTexts(getOverviewTexts);
-  const [copied, setCopied] = useState(false);
+  const [result, setResult] = useState<'copied' | 'failed'>();
   useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1600);
+    if (!result) return;
+    const timer = setTimeout(() => setResult(undefined), 1600);
     return () => clearTimeout(timer);
-  }, [copied]);
-  const shown = copied ? t('Copied') : label;
+  }, [result]);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(text);
+      setResult('copied');
+    } catch {
+      // Without permission the text stays selectable.
+      setResult('failed');
+    }
+  }
+  const words = [label, t('Copied'), t('Not copied')];
+  const shown = words[result === 'copied' ? 1 : result === 'failed' ? 2 : 0];
+  const Icon = result === 'copied' ? Check : result === 'failed' ? X : Copy;
   return (
     <Button
       aria-label={shown}
-      // Without permission the text stays selectable.
-      onClick={() => void navigator.clipboard?.writeText(text).then(() => setCopied(true), () => {})}
+      onClick={() => void copy()}
       size={hasLabel ? 'lg' : 'icon'}
       title={hasLabel ? undefined : shown}
       variant={hasLabel ? 'default' : 'ghost'}
     >
-      {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
-      {/* Both words keep their place, so the button never changes its width. */}
+      <Icon aria-hidden="true" />
+      {/* All words keep their place, so the button never changes its width. */}
       {hasLabel ? (
         <span className="grid">
-          {[label, t('Copied')].map((word) => <span className={cn('[grid-area:1/1]', word !== shown && 'invisible')} key={word}>{word}</span>)}
+          {words.map((word) => <span className={cn('[grid-area:1/1]', word !== shown && 'invisible')} key={word}>{word}</span>)}
         </span>
       ) : null}
     </Button>

@@ -181,7 +181,7 @@ site-search button[data-close-modal] { color: var(--sl-color-gray-1); padding: 0
   padding: 1rem;
   white-space: pre-line;
 }
-#agent-prompt span { display: inline-block; }
+#agent-prompt span { white-space: nowrap; }
 .download div { display: flex; flex-wrap: wrap; gap: 0.625rem; margin-top: 1rem; }
 .download a, .download button {
   background: var(--sl-color-bg);

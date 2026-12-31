@@ -1,4 +1,5 @@
 import { Download } from 'lucide-react';
+import { Fragment } from 'react';
 
 import { version } from '../../../../../packages/m-charts/package.json';
 import { AGENT_PROMPT } from '../../../../docs/agentPrompt.ts';
@@ -23,8 +24,10 @@ export function AgentStart() {
         {t('The prompt tells your agent to install m-charts and read the documentation in the package. For chats without access to your project, download the documentation as a file.')}
       </p>
       <p className="m-0 mt-4 grow rounded-lg bg-muted p-4 font-mono text-xs leading-[1.65] wrap-anywhere whitespace-pre-line text-foreground sm:text-[0.8125rem]" lang="en">
-        {/* Names and addresses break before they start, not at a hyphen. */}
-        {AGENT_PROMPT.split(/(\S*m-charts\S*)/u).map((part, index) => (index % 2 === 0 ? part : <span className="inline-block" key={index}>{part}</span>))}
+        {/* Addresses break after a slash, and the name never at its hyphen. */}
+        {AGENT_PROMPT.split(/((?:@matthiaslettl\/)?m-charts\/?|[^:/]\/)/u).map((part, index) => (index % 2 === 0 ? part : (
+          <Fragment key={index}><span className="whitespace-nowrap">{part}</span>{part.endsWith('/') ? <wbr /> : null}</Fragment>
+        )))}
       </p>
       <div className="mt-4 flex flex-wrap gap-2.5 *:grow">
         <CopyButton hasLabel label={t('Copy prompt')} text={AGENT_PROMPT} />

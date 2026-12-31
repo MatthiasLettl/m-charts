@@ -1,7 +1,7 @@
 ---
 title: Dokumentation von m-charts
 description: m-charts zeichnet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und Tabellen mit Millionen Zeilen im Browser. Hier lernst du, wie es geht.
-source: 7f7c5bee7cce
+source: 7015be2455bc
 ---
 
 ::code{name="install"}
@@ -40,8 +40,10 @@ source: 7f7c5bee7cce
 
 ## Für deinen Coding-Agenten
 
-Der Prompt oben auf dieser Seite ist für einen Agenten, der in deinem Projekt arbeitet. Das npm-Paket enthält die ganze Doku als `llms.md`, immer in der Version, die du installiert hast. Ein Agent ohne
-Zugriff auf dein Projekt, etwa ein Chat, sieht sie nicht. Lade die Doku dafür als Datei herunter und häng sie dort an.
+Der [Prompt auf der Startseite](https://m-charts.matthiaslettl.com/docs/de/#agent-prompt) ist für einen Agenten,
+der in deinem Projekt arbeitet. Das npm-Paket enthält die ganze Doku als `llms.md`, immer in der
+Version, die du installiert hast. Ein Agent ohne Zugriff auf dein Projekt, etwa ein Chat, sieht sie
+nicht. Lade dafür die [Doku als Datei](https://m-charts.matthiaslettl.com/docs/llms-full.txt) herunter und häng sie dort an.
 Prompt und Datei sind auf Englisch.
 
 Jede Seite gibt es auch als reines Markdown. Nimm dafür den Knopf unter dem Titel, oder ersetze den `/`

@@ -41,8 +41,10 @@ npm install @matthiaslettl/m-charts
 
 ## For your coding agent
 
-The prompt at the top of this page is for an agent that works in your project. The npm package contains the whole documentation as `llms.md`, always in the version that you have installed. An
-agent without access to your project, such as a chat, does not see it. Download the documentation as a file and
+The [prompt on the start page](https://m-charts.matthiaslettl.com/docs/#agent-prompt) is for an agent that
+works in your project. The npm package contains the whole documentation as `llms.md`, always in the
+version that you have installed. An agent without access to your project, such as a chat, does not
+see it. Download the [documentation as a file](https://m-charts.matthiaslettl.com/docs/llms-full.txt) and
 attach it there.
 
 Every page is also available as plain Markdown. Use the button below its title, or replace the

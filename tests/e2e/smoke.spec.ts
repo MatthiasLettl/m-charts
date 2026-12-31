@@ -391,6 +391,19 @@ test('the start page copies the install command, the prompt and the example, and
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^import \{[^]*plot\.on\('selectionchange'/u);
 });
 
+test('the start page says when the browser refuses to copy', async ({ page }) => {
+  await page.addInitScript(() => {
+    navigator.clipboard.writeText = () => Promise.reject(new DOMException('Refused', 'NotAllowedError'));
+  });
+  await page.goto('/');
+  const file = page.getByRole('link', { name: 'Download docs as a file' });
+  const { x } = (await file.boundingBox())!;
+  await page.getByRole('button', { name: 'Copy prompt' }).click();
+  await expect(page.getByRole('button', { name: 'Not copied' })).toBeVisible();
+  expect((await file.boundingBox())!.x).toBe(x);
+  await expect(page.getByRole('button', { name: 'Copy prompt' })).toBeVisible();
+});
+
 test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }) => {
   await stubWebgpuSupport(page, 'missing');
   await page.goto('/?theme=dark');

@@ -38,9 +38,14 @@ const text = language === 'de'
       } catch {
         message = failed!;
       }
+      // A shorter word must not move what stands next to the button.
+      button.style.minWidth = `${button.getBoundingClientRect().width}px`;
       label.textContent = message;
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => { label.textContent = idle; }, 2000);
+      timer = window.setTimeout(() => {
+        label.textContent = idle;
+        button.style.minWidth = '';
+      }, 2000);
     });
   }
 </script>
