@@ -177,9 +177,9 @@ export function ChartGallery() {
       <p className="m-0 mt-5 max-w-3xl text-sm leading-relaxed text-pretty text-muted-foreground">
         {t('Where many rows share a pixel, a chart leaves out what others cover, or shows the density instead. Selections still use all rows. Sources of the map picture:')}{' '}
         <SourceLink href="https://versatiles.org">VersaTiles</SourceLink>,{' '}
-        <SourceLink href="https://www.openstreetmap.org/copyright">© OpenStreetMap contributors</SourceLink>,{' '}
+        <SourceLink href="https://www.openstreetmap.org/copyright">©&nbsp;OpenStreetMap contributors</SourceLink>,{' '}
         <SourceLink href="https://doi.org/10.5281/zenodo.7254221">ESA WorldCover 2021</SourceLink>{' '}
-        (<SourceLink href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</SourceLink>), {t('modified')}.
+        (<SourceLink href="https://creativecommons.org/licenses/by/4.0/">CC&nbsp;BY&nbsp;4.0</SourceLink>), {t('modified')}.
       </p>
     </section>
   );

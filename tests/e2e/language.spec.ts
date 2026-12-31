@@ -148,6 +148,7 @@ test('the histogram keeps its selection in the language menu, and the language i
 test('messages about too many rows are in the language of the page', async ({ page }) => {
   test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'deviceMemory', { value: 8 });
     // The least that every device has to offer.
     Object.defineProperty(GPUSupportedLimits.prototype, 'maxStorageBufferBindingSize', { get: () => 2 ** 27 });
   });

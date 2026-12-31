@@ -1968,6 +1968,7 @@ test('m-scatter aggregate modes render sparse alternate x-axis values', async ({
 test('WebGL2 draws more rows than a texture has pixels', async ({ page }) => {
   test.setTimeout(120_000);
   await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'deviceMemory', { value: 8 });
     const { getParameter, texImage2D, texStorage2D } = WebGL2RenderingContext.prototype;
     const refused: number[] = [];
     const isTooLarge = (sides: readonly unknown[]) => sides.some((side) => Number(side) > 4096) && refused.push(...sides.map(Number)) > 0;
@@ -1978,9 +1979,12 @@ test('WebGL2 draws more rows than a texture has pixels', async ({ page }) => {
       texStorage2D(this: WebGL2RenderingContext, ...values: unknown[]) { if (!isTooLarge(values.slice(3, 5))) Reflect.apply(texStorage2D, this, values); },
     });
   });
-  for (const [chart, canvas] of [['scatter', '.scatter-fast-webgl-canvas'], ['parallel', '.parallel-fast-webgl-canvas-base']] as const) {
+  for (const [chart, shell, canvas] of [
+    ['scatter', 'scatter-fast-chart-shell', '.scatter-fast-webgl-canvas'], ['parallel', 'parallel-fast-chart-layout', '.parallel-fast-webgl-canvas-base'],
+  ] as const) {
     await page.goto(`/m-${chart}?renderer=webgl2&points=17000000`);
-    await expect(page.locator(canvas).first()).toBeVisible({ timeout: 50_000 });
+    await expect(page.getByTestId(shell)).toHaveAttribute('data-record-count', '17000000', { timeout: 50_000 });
+    await expect(page.getByTestId(shell)).toHaveAttribute('data-render-state', 'ready', { timeout: 50_000 });
     await assertCanvasHasNonBackgroundPixels(page, canvas);
     await expect(page.getByRole('alert')).toHaveCount(0);
     expect(await page.evaluate(() => (window as unknown as { refused: number[] }).refused)).toEqual([]);
