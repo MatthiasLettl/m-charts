@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: c95973ad59db
+source: 34e82c453a48
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -149,6 +149,10 @@ Die früheren Ansichten behält deine App. `viewportundorequest` fragt nach der 
 `projection: 'globe'` zeigt die Erde als Kugel, die beim Hineinzoomen in die flache Karte übergeht. Mit
 einer Karte darunter stellst du die Projektion dort ein. Nur ein Globus zeigt Orte jenseits von 85 Grad
 Nord und Süd. Eine flache Karte endet dort.
+
+Ziehen dreht den Globus und ändert nie seine Größe. Bei gleichem Zoom ist ein Globus näher an den Polen
+größer, deshalb sinkt sein Zoom auf dem Weg dorthin. Er kann also unter `minZoom` liegen, das am Äquator
+gilt.
 
 `altitudeKey` nennt eine Spalte mit Metern. Eine Zeile steht dann über ihrem Platz am Boden, was du
 siehst, sobald die Karte geneigt ist. Ebenen der Art `segment` nehmen auch `endAltitudeKey`. Eine

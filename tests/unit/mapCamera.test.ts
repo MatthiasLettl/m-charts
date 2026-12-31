@@ -8,7 +8,7 @@ import { findMeasuredCopy, getMeasuredPath } from '../../packages/m-charts/src/m
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { createMapMeasurement } from '../../packages/m-charts/src/m-map/engine/createMapEngine.ts';
 import {
-  calculateMapDomain, extendMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,
+  calculateMapDomain, clampMapViewport, extendMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,
 } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import type { MapBounds, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 
@@ -108,6 +108,55 @@ for (const [name, state] of Object.entries(states)) {
   const after = new MapCamera({ ...state, viewport }, 800, 600).projectPosition(before);
   near(after.x, 420, 0.5, `${name} moved x`);
   near(after.y, 330, 0.5, `${name} moved y`);
+}
+
+// A drag turns a small globe to the poles without changing its size. A flat map keeps its lowest zoom.
+{
+  for (const direction of [-1, 1]) {
+    const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 12, y: 28 * direction }, zoom: 0.8 } }, 390, 844);
+    const moved = moveMapViewport(camera, { from: { x: 195, y: 422 }, to: { x: 195, y: 422 + 110 * direction } });
+    assert.ok(moved.zoom < 0);
+    const viewport = clampMapViewport(moved, 0, 22, 'globe');
+    near(new MapCamera({ projection: 'globe', viewport }, 390, 844).radiusPx, camera.radiusPx, 0.01, 'radius');
+  }
+  const smallest = (latitude: number) => new MapCamera(
+    { projection: 'globe', viewport: clampMapViewport({ center: { x: 0, y: latitude }, zoom: -9 }, 0, 22, 'globe') }, 390, 844,
+  ).radiusPx;
+  near(smallest(80), smallest(0), 0.01, 'smallest radius');
+  assert.equal(clampMapViewport({ center: { x: 0, y: 80 }, zoom: -9 }, 0, 22, 'mercator').zoom, 0);
+}
+
+// A drag turns a globe evenly wherever it starts, also from the ground just in front of a pole or behind it, and stops at the pole.
+for (const side of [-1, 1]) for (const latitude of [28, 84]) for (const start of [-60, -42, -10, 0, 40]) {
+  const viewport = { center: { x: 12, y: latitude * side }, zoom: latitude === 28 ? 0.8 : -2.3 };
+  const camera = new MapCamera({ projection: 'globe', viewport }, 390, 844);
+  const from = { x: 195, y: 422 + start * side };
+  const dragBy = (x: number, y: number) =>
+    clampMapViewport(moveMapViewport(camera, { from, to: { x: from.x + x, y: from.y + y } }), 0, 22, 'globe').center;
+  for (let step = 1; step <= 15; step += 1) {
+    for (const direction of [-1, 1]) {
+      const [before, after] = [dragBy(0, 8 * direction * (step - 1)), dragBy(0, 8 * direction * step)];
+      near(after.x, 12, 1e-6, 'direction');
+      assert.ok((after.y - before.y) * direction >= 0 && Math.abs(after.y - before.y) < 5);
+    }
+    const turned = dragBy(8 * (step - 1), 0).x - dragBy(8 * step, 0).x;
+    near(turned - 360 * Math.round(turned / 360), 8 / camera.radiusPx * 180 / Math.PI / Math.max(0.5, Math.cos(latitude * Math.PI / 180)), 1e-6, 'turn');
+  }
+}
+// Two fingers that zoom move the ground the same way before, at and after the scale of the start.
+{
+  const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, 390, 844);
+  const [below, same, above] = [-1e-4, 0, 1e-4].map((zoom) => moveMapViewport(camera, { from: { x: 271, y: 422 }, to: { x: 119, y: 422 }, zoom }).center.x);
+  near(below!, same!, 0.1, 'smaller');
+  near(above!, same!, 0.1, 'larger');
+}
+// Large, and away from the poles, the ground stays below the pointer.
+{
+  const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 12, y: 28 }, zoom: 6 } }, 800, 600);
+  const viewport = moveMapViewport(camera, { from: { x: 200, y: 150 }, to: { x: 420, y: 330 } });
+  const ground = new MapCamera({ projection: 'globe', viewport }, 800, 600).projectPosition(camera.unprojectPosition(200, 150)!);
+  near(ground.x, 420, 0.1, 'ground x');
+  near(ground.y, 330, 0.1, 'ground y');
 }
 
 // Fits, rectangles and the way between two views.

@@ -35,6 +35,8 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
 }: { fail: LabTools['fail']; maxPlanes: number; meter: FrameMeter; onSteer: () => void; renderer: 'auto' | 'webgl2' | 'webgpu'; signal: AbortSignal; themeMode: ThemeMode }): Promise<Globe> {
   const isDark = themeMode === 'dark';
   const count = rows.longitude.length;
+  /** The same zoom shows a larger globe closer to the poles. This is the zoom that keeps its size. */
+  const keepSize = (zoom: number, from: number, to: number) => zoom + Math.log2(Math.cos(to * Math.PI / 180) / Math.cos(from * Math.PI / 180));
   const getHome = (): MapViewport => ({
     center: { x: 12, y: 28 }, zoom: Math.log2(Math.min(earthHost.clientWidth, earthHost.clientHeight) * FILL / RADIUS_PX),
   });
@@ -110,15 +112,18 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     if (phase === 'render') isComplete ||= (JSON.parse(detail!) as { coarse: boolean }).coarse === false;
   });
   const isMoving = () => motion === 'all' || (motion === 'planes' && planeCount > 0);
+  /** The zoom that shows the size it started with, wherever it was turned to. */
+  const getHomeZoom = ({ center }: MapViewport) => keepSize(home.zoom, home.center.y, center.y);
   const step = (now: number) => {
     const passed = Math.min(100, now - last) / 1000;
     last = now;
     if (motion === 'all' && isComplete) {
       const { viewport } = plot.commands.getStateSnapshot();
       const x = viewport.center.x - DEGREES_PER_SECOND * passed;
-      const missing = isGoingHome ? (home.zoom - viewport.zoom) * Math.exp(-passed * 7) : 0;
-      const zoom = isGoingHome ? home.zoom - (Math.abs(missing) < 0.005 ? 0 : missing) : viewport.zoom;
-      isGoingHome &&= missing !== 0 && zoom !== home.zoom;
+      const homeZoom = getHomeZoom(viewport);
+      const missing = isGoingHome ? (homeZoom - viewport.zoom) * Math.exp(-passed * 7) : 0;
+      const zoom = isGoingHome ? homeZoom - (Math.abs(missing) < 0.005 ? 0 : missing) : viewport.zoom;
+      isGoingHome &&= missing !== 0 && zoom !== homeZoom;
       plot.commands.setViewport({ ...viewport, center: { ...viewport.center, x: x < -180 ? x + 360 : x }, zoom }, 'programmatic', 'preview');
       isTurning = true;
     }
@@ -156,16 +161,17 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     if (next === size || earthHost.clientWidth === 0) return;
     size = next;
     const { viewport } = plot.commands.getStateSnapshot();
-    const isHome = Math.abs(viewport.zoom - home.zoom) < 0.02;
+    const isHome = Math.abs(viewport.zoom - getHomeZoom(viewport)) < 0.02;
     home = getHome();
-    plot.commands.setViewport(isHome ? { ...viewport, zoom: home.zoom } : viewport, 'programmatic');
+    plot.commands.setViewport(isHome ? { ...viewport, zoom: getHomeZoom(viewport) } : viewport, 'programmatic');
   });
   resizing.observe(earthHost);
   follow();
   const reset = () => {
     const isStill = prefersReducedMotion();
     isGoingHome = !isStill;
-    plot.commands.setViewport({ ...getHome(), center: plot.commands.getStateSnapshot().viewport.center }, 'programmatic', 'commit', { durationMs: isStill ? 0 : 600 });
+    const { viewport } = plot.commands.getStateSnapshot();
+    plot.commands.setViewport({ center: viewport.center, zoom: getHomeZoom(viewport) }, 'programmatic', 'commit', { durationMs: isStill ? 0 : 600 });
   };
   const steer = (change: (viewport: MapViewport) => MapViewport) => {
     isGoingHome = false;
@@ -199,11 +205,12 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
       home: reset,
       pan: (right, up) => steer((viewport) => {
         // A globe that fills the picture turns half around over its whole width.
-        const degrees = 180 * 2 ** (home.zoom - viewport.zoom);
+        const degrees = 180 * 2 ** (getHomeZoom(viewport) - viewport.zoom);
         const x = viewport.center.x + right * degrees;
-        return { ...viewport, center: { x: (x + 540) % 360 - 180, y: Math.max(-85, Math.min(85, viewport.center.y + up * degrees)) } };
+        const y = Math.max(-85, Math.min(85, viewport.center.y + up * degrees));
+        return { ...viewport, center: { x: (x + 540) % 360 - 180, y }, zoom: keepSize(viewport.zoom, viewport.center.y, y) };
       }),
-      zoom: (factor) => steer((viewport) => ({ ...viewport, zoom: Math.max(home.zoom - 1, Math.min(16, viewport.zoom - Math.log2(factor))) })),
+      zoom: (factor) => steer((viewport) => ({ ...viewport, zoom: Math.max(getHomeZoom(viewport) - 1, Math.min(16, viewport.zoom - Math.log2(factor))) })),
     },
   };
 }

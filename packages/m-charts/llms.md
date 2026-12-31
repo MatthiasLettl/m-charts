@@ -1222,6 +1222,10 @@ plot.on('viewportundorequest', () => {
 map as you zoom in. With a basemap set the projection there instead. Only a
 globe shows places beyond 85 degrees north and south. A flat map ends there.
 
+Dragging a globe turns it and never changes its size. The same zoom shows a larger
+globe closer to the poles, so its zoom falls on the way there. It can therefore go
+below `minZoom`, which applies at the equator.
+
 `altitudeKey` names a column with meters. A row then stands above its place on the
 ground, which shows once the map is tilted. `segment` layers also take
 `endAltitudeKey`. A view that fits all rows stays above the highest of them. For
@@ -5261,7 +5265,7 @@ How to use them is described in [Maps](https://m-charts.matthiaslettl.com/docs/g
 | `basemap` | `MapBasemap` | A map below the data, see `createMapLibreBasemap`. Creation-only. Empty by default. |
 | `markers` | `MapMarker[]` | Places with a pin above the data. |
 | `maxZoom` | `number` | Default 22, or the limit of the basemap. |
-| `minZoom` | `number` | Default 0, or the limit of the basemap. |
+| `minZoom` | `number` | Default 0, or the limit of the basemap. On a globe it applies at the equator and falls towards the poles, so that the smallest size stays the same. |
 | `onMarkerChange` | `(event: MapMarkerChangeEvent) => void` | Called with every `markerchange`. |
 | `projection` | `'mercator' \| 'globe'` | Without a basemap. A basemap brings its own projection. Default `mercator`. |
 | `sizeScale` | `number` | Multiplies the size of points and the width of lines. Default 1. |

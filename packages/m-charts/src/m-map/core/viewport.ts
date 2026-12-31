@@ -1,4 +1,4 @@
-import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
+import { FIELD_OF_VIEW, GLOBE_MAX_ZOOM, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
 import {
   clampLatitude, EARTH_CIRCUMFERENCE_METERS, isPosition, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
 } from './mercator.js';
@@ -371,12 +371,15 @@ function fitGlobe(
   return { ...viewport, zoom: Math.max(minZoom, zoom) };
 }
 
+interface Point { readonly x: number; readonly y: number }
+
 export interface MapMove {
   readonly bearing?: number;
   readonly pitch?: number;
   /** Position on the screen before and after in CSS pixels. */
-  readonly from: { readonly x: number; readonly y: number };
-  readonly to?: { readonly x: number; readonly y: number };
+  readonly from: Point;
+  readonly to?: Point;
+  /** With a zoom, also the same one, the ground stays below the pointer where possible. Otherwise a small globe turns by the distance. */
   readonly zoom?: number;
 }
 
@@ -390,6 +393,9 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
     zoom: zoom ?? viewport.zoom,
   });
   const projection: MapProjection = globeness > 0 ? 'globe' : 'mercator';
+  // Farther away from the poles than any drag gets, the ground follows the pointer exactly.
+  const reachesPole = camera.radiusPx * (90 - Math.abs(viewport.center.y)) * DEGREES < Math.hypot(width, height) * 2.5;
+  if (projection === 'globe' && reachesPole && zoom === undefined) return turnGlobe(camera, next, from, to);
   const anchor = camera.unproject(from.x, from.y);
   if (anchor === null) {
     // Next to the globe or above the horizon. Move by the same distance at the center.
@@ -421,6 +427,22 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
   return result;
 }
 
+/**
+ * Turns the globe by how far a drag went, like MapLibre. The ground cannot follow the pointer everywhere without turning
+ * the globe around at once, since north stays up.
+ */
+function turnGlobe({ height, originX, radiusPx, viewport, width }: MapCamera, next: ResolvedMapViewport, from: Point, to: Point): ResolvedMapViewport {
+  const { bearing, center: { y: latitude }, pitch } = viewport;
+  const [sin, cos] = [Math.sin(bearing * DEGREES), Math.cos(bearing * DEGREES)];
+  const [right, down] = [(to.x - from.x) / radiusPx, (to.y - from.y) / radiusPx / Math.cos(Math.min(60, pitch) * DEGREES)];
+  // Close to a pole that is in view, a few pixels would turn it around.
+  const slowest = Math.min(0.5, Math.hypot(width, height) / 4 / radiusPx);
+  const east = (down * sin - right * cos) / Math.max(slowest, Math.cos(latitude * DEGREES));
+  return keepGlobeSize(viewport, next, {
+    x: originX + east / (2 * Math.PI) * WORLD_UNITS, y: latToUnits(latitude + (right * sin + down * cos) / DEGREES),
+  });
+}
+
 function withCenter(viewport: ResolvedMapViewport, units: { readonly x: number; readonly y: number }): ResolvedMapViewport {
   const y = Math.min(WORLD_UNITS, Math.max(0, units.y));
   return resolveMapViewport({ ...viewport, center: { x: unitsToLon(units.x), y: unitsToLat(y) } });
@@ -435,13 +457,18 @@ function keepGlobeSize(
   return { ...moved, zoom: next.zoom + change };
 }
 
+/** The lowest zoom at a latitude. A globe is as large there as with `minZoom` at the equator, like in MapLibre. */
+export function getLowestZoom(minZoom: number, latitude: number, projection: MapProjection): number {
+  return projection === 'globe' && minZoom < GLOBE_MAX_ZOOM ? minZoom + Math.log2(Math.cos(clampLatitude(latitude) * DEGREES)) : minZoom;
+}
+
 /** Limits zoom, tilt and center to what can be shown. */
-export function clampMapViewport(viewport: MapViewport, minZoom: number, maxZoom: number): ResolvedMapViewport {
+export function clampMapViewport(viewport: MapViewport, minZoom: number, maxZoom: number, projection: MapProjection): ResolvedMapViewport {
   const resolved = resolveMapViewport(viewport);
   return {
     ...resolved,
     center: { x: resolved.center.x, y: clampLatitude(resolved.center.y) },
-    zoom: Math.min(maxZoom, Math.max(minZoom, resolved.zoom)),
+    zoom: Math.min(maxZoom, Math.max(getLowestZoom(minZoom, resolved.center.y, projection), resolved.zoom)),
   };
 }
 
