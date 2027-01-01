@@ -12,9 +12,9 @@ export const MAX_WAITING_ROWS = 2_000_000;
 export const getColumnPaths = ({ plots }: FastScatterPlotSpec): readonly (readonly string[])[] =>
   [['activeMask'], ['sourceIndex'], ['x'], ...plots.map(({ yKey }) => ['y', yKey])];
 
-/** The styles that a picture needs. */
+/** The styles that a picture needs. Cells and bubbles have their colors from their counts. */
 export function getStyleKeys({ visualizationMode }: FastScatterControllerOptions): readonly string[] {
-  return visualizationMode === 'bubble' ? [] : ['colorFormat', ...COLOR_COLUMNS, ...(visualizationMode === 'heatmap' ? [] : FORM_COLUMNS)];
+  return visualizationMode === 'bubble' || visualizationMode === 'heatmap' ? [] : ['colorFormat', ...COLOR_COLUMNS, ...FORM_COLUMNS];
 }
 
 /** Counts of rows that an application asks for before their picture is there. */

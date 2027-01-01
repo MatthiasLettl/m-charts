@@ -250,6 +250,28 @@ for (const isNeeded of [true, false]) {
   for (const key of ['size', 'opacity']) assert.equal(findScored(Object.getOwnPropertyDescriptor(ownOfScored, key)!.get), Object.getOwnPropertyDescriptor(scored, key)!.get);
 }
 
+// Columns that are computed stay with the others when only those are copied.
+const times = values();
+const timed = { x: times, y: { get delta() { return times.map((value, index) => value - (times[index - 1] ?? value)); } } };
+const ownTimed = new OwnArrays<typeof timed>();
+ownTimed.check(timed, timed, true, [['x'], ['y', 'delta']]);
+const ownOfTimed = ownTimed.take(timed, [['x'], ['y', 'delta']]);
+const delta = [...timed.y.delta];
+times.fill(3);
+times[1] = 30;
+assert.deepEqual([...ownOfTimed.y.delta], delta);
+assert.equal(ownTimed.giveBack()!(ownOfTimed), timed);
+
+// A proxy can also give other styles than it describes. Plain ones stay the same arrays.
+const defaults = values();
+const overridden = new Proxy({ color: defaults, size: defaults, x: sharedPlaceholder, y: {} }, { get: (target, key) => key === 'size' ? undescribed : Reflect.get(target, key) as unknown }) as Record<'color' | 'size' | 'x', Float32Array>;
+const ownOverridden = new OwnArrays<typeof overridden>();
+ownOverridden.check({ ...overridden, color: values(), size: values() }, overridden, true, [['x']]);
+const ownOfOverridden = ownOverridden.take(overridden, [['x']], ['color', 'size']);
+assert.deepEqual(ownOfOverridden.size, undescribed);
+assert.equal(Object.getOwnPropertyDescriptor(ownOfOverridden, 'color')!.value, defaults);
+assert.equal(ownOverridden.giveBack()!(getSizes(ownOfOverridden)), defaults);
+
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);
 const ownTwice = ownGiven.take(ownGiven.take(given, paths), paths);

@@ -19,12 +19,14 @@ function replaceArrays<T extends object>(source: T, { find, getGiven, hasPaths, 
   const own = Object.assign(Object.create(null) as PropertyDescriptorMap, Object.getOwnPropertyDescriptors(source));
   const given = getGiven(source);
   const inherited = listInherited(source, given, own);
+  let isChanged = false;
   for (const [key] of paths) {
     // Proxies can have columns without describing them.
     const value: unknown = key === undefined || key in own || key in inherited ? undefined : source[key as keyof T];
-    if (value !== undefined) inherited[key!] = { configurable: true, enumerable: true, value, writable: true };
+    if (value === undefined) continue;
+    inherited[key!] = { configurable: true, enumerable: true, value, writable: true };
+    isChanged = true;
   }
-  let isChanged = false;
   for (const properties of [own, inherited]) {
     for (const [key, { enumerable = true, get, value: known }] of Object.entries(properties)) {
       const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
@@ -32,7 +34,8 @@ function replaceArrays<T extends object>(source: T, { find, getGiven, hasPaths, 
       const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
         : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
           : inner.length > 0 || isRecord(value) ? replaceArrays(value, { find, getGiven, hasPaths, isFree, outer: [...outer, source], paths: inner, remember, replace }) : value;
-      if (next !== value) isChanged = true;
+      // What a getter or a proxy gives can be another array each time.
+      if (next !== value || (inner.length > 0 && (get !== undefined || value !== known))) isChanged = true;
       if (hasPaths && source === given && inner.length === 0 && (outer.length > 0 || (get !== undefined && !isFree(get)))) {
         // Getters may need the object that was given, and a proxy can give another column than it describes. Both are only asked once a plot needs it.
         const getLater = () => {
@@ -121,6 +124,7 @@ export class OwnArrays<T extends object> {
 
   /** `styles` are columns that are compared by their getters. The picture also needs them as they are now. */
   take(columns: T, paths: readonly Path[] = [], styles: readonly string[] = []): T {
+    if (this.surprises === 0) return columns;
     // The same rows can come twice, as with another subplot, and have copies already.
     const { originals } = this;
     const getGiven = <V extends object>(source: V) => (originals.get(source) as V | undefined) ?? source;
@@ -144,12 +148,16 @@ export class OwnArrays<T extends object> {
     // Nothing is copied from what was given, or it has copies already.
     if (getGiven(taken) === taken) return taken;
     for (const key of styles) {
-      const get = Object.getOwnPropertyDescriptor(taken, key)?.get as (() => unknown) | undefined;
-      if (get === undefined || this.isFree(get)) continue;
-      const asked = get();
+      const property = Object.getOwnPropertyDescriptor(taken, key);
+      const get = property?.get as (() => unknown) | undefined;
+      if (property === undefined || (get !== undefined && this.isFree(get))) continue;
+      const known: unknown = get ?? Object.getOwnPropertyDescriptor(getGiven(columns), key)?.value;
+      const asked = get === undefined ? getGiven(columns)[key as keyof T] : get();
+      // Only a proxy gives another column than it describes.
+      if (asked === known) continue;
       const value = ArrayBuffer.isView(asked) && 'slice' in asked ? copy(asked as NumberView) : asked;
       const getKept = () => value;
-      remember(getKept, get);
+      if (typeof known === 'object' || typeof known === 'function') remember(getKept, known!);
       Object.defineProperty(taken, key, { configurable: true, enumerable: true, get: getKept });
     }
     return taken;
