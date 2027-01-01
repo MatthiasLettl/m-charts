@@ -571,6 +571,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (rebuild) {
       this.deleteAggregateResources();
       this.forgetCounts();
+      this.latestCounts = null;
       this.pointCapacity = normalizePointCapacity(this.rendererOptions.pointCapacity, this.options.columns.x.length);
     }
     // Counts read the columns as they are.
@@ -647,6 +648,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }): void {
     const { columns, spec } = this.latestOptions;
     if (options.columns !== columns || options.spec !== spec) this.isRejected = false;
+    // The same object can come back later with other values.
+    if (options.columns !== columns) this.latestCounts = null;
     this.waiting = { clientView, options };
     this.nameMode();
     if (this.clientViewEvaluation === null && options.columns !== columns) {
@@ -680,7 +683,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.options = extendWithRows(this.options, { columns: this.ownArrays.take(this.options.columns) });
       this.sourceColumns = this.options.columns;
     }
-    if (this.latestCounts?.options === waiting.options) this.latestCounts = { ...this.latestCounts, options: this.options };
+    if (this.latestCounts !== null && hasSameCounts(this.latestCounts.options, waiting.options)) this.latestCounts = { ...this.latestCounts, options: this.options };
     this.pointCapacity = normalizePointCapacity(this.rendererOptions.pointCapacity, this.options.columns.x.length);
     this.forgetCounts();
     this.aggregationProvider.forgetSelection();

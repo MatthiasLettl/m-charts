@@ -99,6 +99,13 @@ const readPicture = async (page: Page): Promise<number[]> => {
   return (await page.evaluate(async ({ data, fixture }) => (await import(fixture)).readFrames([data]), { data, fixture }))[0];
 };
 
+test('the pointer finds the values that waiting rows have by then', async ({ page }) => {
+  await open(page);
+  const { first, refilled } = await page.evaluate(async (fixture) => (await import(fixture)).hoverOverRefilled(), fixture);
+  expect(first).toBeGreaterThan(0);
+  expect(refilled).toEqual([first, null]);
+});
+
 test('a heat map selects and finds whole cells also while rows wait for their picture', async ({ page }) => {
   await open(page);
   const { after, before, meanwhile } = await page.evaluate(async (fixture) => (await import(fixture)).askHeatmap(), fixture);

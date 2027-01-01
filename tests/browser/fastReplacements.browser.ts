@@ -243,6 +243,23 @@ export async function askHeatmap() {
   return { after, before, meanwhile };
 }
 
+/** What the pointer finds while rows wait that are filled again in columns from before the last ones. */
+export async function hoverOverRefilled() {
+  const plot = await createHeatmap(createColumns(5_000, 1));
+  await wait(500);
+  const { heightCssPx, yCssPx } = plot.commands.getLayout().plotRects![0]!;
+  const ask = (level: number) => plot.commands.hoverAtPoint!({ pointerCssX: 400, pointerCssY: yCssPx + heightCssPx * (1 - (level + 0.5) / BANDS), source: 'shift-hover' })?.aggregate?.count ?? null;
+  const columns = createColumns(5_000, 3);
+  plot.update({ columns });
+  const first = ask(3);
+  plot.update({ columns: createColumns(5_000, 5) });
+  columns.y.b.set(createColumns(5_000, 9).y.b);
+  plot.update({ columns });
+  const refilled = [ask(9), ask(3)];
+  plot.dispose();
+  return { first, refilled };
+}
+
 /** How many rows a heat map has counted once a device is lost, right after newer rows came, and with the next device. */
 export async function countAfterLoss() {
   const columns = createColumns(200_000, 1);
