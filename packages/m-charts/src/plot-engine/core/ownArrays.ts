@@ -8,11 +8,11 @@ type Path = readonly string[];
  * stay that way, unless `paths` lead to them. An object inside of itself, one of `outer`, stays as it is.
  * `getGiven` tells what an object is a copy of, or itself, and `remember` hears what stands in for it. `hasPaths` also
  * counts for objects that no path leads into. `isFree` tells which getters need no object and stay the same functions.
- * `find` leads from an array that was given to its copy.
+ * `find` leads from an array that was given to its copy. `replace` hears whether an array came from a getter or a proxy.
  */
-function replaceArrays<T extends object>(source: T, { find, getGiven, hasPaths, isFree, outer = [], paths, remember, replace }: {
-  readonly find: (values: unknown) => unknown; readonly getGiven: <V extends object>(source: V) => V; readonly hasPaths: boolean; readonly isFree: (get: () => unknown) => boolean; readonly outer?: readonly object[]; readonly paths: readonly Path[];
-  readonly remember: (copy: object, source: object) => void; readonly replace: (values: NumberView) => NumberView;
+function replaceArrays<T extends object>(source: T, { find, getGiven, hasPaths, isFree, isLive = false, outer = [], paths, remember, replace }: {
+  readonly find: (values: unknown) => unknown; readonly getGiven: <V extends object>(source: V) => V; readonly hasPaths: boolean; readonly isFree: (get: () => unknown) => boolean; readonly isLive?: boolean; readonly outer?: readonly object[]; readonly paths: readonly Path[];
+  readonly remember: (copy: object, source: object) => void; readonly replace: (values: NumberView, isLive: boolean) => NumberView;
 }): T {
   if (outer.includes(source)) return source;
   // Columns can have the names that every object has.
@@ -27,17 +27,17 @@ function replaceArrays<T extends object>(source: T, { find, getGiven, hasPaths, 
     const value: unknown = source[key as keyof T];
     inherited[key] = { configurable: true, enumerable: true, value, writable: true };
     undescribed.add(key);
-    if (value !== undefined) isChanged = true;
   }
   for (const properties of [own, inherited]) {
     for (const [key, { enumerable = true, get, value: known }] of Object.entries(properties)) {
       const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
       const value: unknown = inner.length > 0 && !undescribed.has(key) ? source[key as keyof T] : known;
-      const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
-        : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
-          : inner.length > 0 || isRecord(value) ? replaceArrays(value, { find, getGiven, hasPaths, isFree, outer: [...outer, source], paths: inner, remember, replace }) : value;
       // What a getter or a proxy gives can be another array each time.
-      if (next !== value || (inner.length > 0 && (get !== undefined || value !== known))) isChanged = true;
+      const isAsked = inner.length > 0 && (get !== undefined || value !== known || undescribed.has(key));
+      const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
+        : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView, isLive || isAsked) : value
+          : inner.length > 0 || isRecord(value) ? replaceArrays(value, { find, getGiven, hasPaths, isFree, isLive: isLive || isAsked, outer: [...outer, source], paths: inner, remember, replace }) : value;
+      if (next !== value || (isAsked && (value !== undefined || !undescribed.has(key)))) isChanged = true;
       if (hasPaths && source === given && inner.length === 0 && (outer.length > 0 || (get !== undefined && !isFree(get)))) {
         // Getters may need the object that was given, and a proxy can give another column than it describes. Both are only asked once a plot needs it.
         const getLater = () => {
@@ -158,7 +158,8 @@ export class OwnArrays<T extends object> {
     const find = (values: unknown) => copies.get(values as NumberView) ?? values;
     const taken = replaceArrays(columns, {
       find, getGiven, hasPaths: paths.length > 0, isFree: this.isFree, paths, remember,
-      replace: (values) => this.surprises < 2 && !this.reused.has(values.buffer) ? values : copy(values),
+      // Later columns need not tell that they have the array behind a getter again.
+      replace: (values, isLive) => this.surprises < 2 && !isLive && !this.reused.has(values.buffer) ? values : copy(values),
     });
     // Nothing is copied from what was given, or it has copies already.
     if (getGiven(taken) === taken) return taken;

@@ -134,7 +134,7 @@ for (const own of [ownOfNamed.y.constructor, ownOfNamed.y.toString]) {
 assert.equal(ownOfNamed.size, sharedValues);
 
 // A proxy can have columns without describing them, and a copy has them as well.
-const undescribed = values();
+const undescribed = Float32Array.of(7, 8);
 const proxy = { x: values(), y: new Proxy({ a: sharedValues } as Record<string, Float32Array>, { get: (target, key) => key === 'b' ? undescribed : target[key as string], ownKeys: () => ['a', 'b'] }) };
 const proxyPaths = [['x'], ['y', 'a'], ['y', 'b'], ['y', 'missing']];
 const ownProxy = new OwnArrays<typeof proxy>();
@@ -142,7 +142,8 @@ assert.equal(ownProxy.check({ x: values(), y: { a: sharedValues } }, proxy, true
 const ownOfProxy = ownProxy.take(proxy, proxyPaths);
 assert.deepEqual(ownOfProxy.y.a, sharedValues);
 assert.notEqual(ownOfProxy.y.a, sharedValues);
-assert.equal(ownOfProxy.y.b, undescribed);
+assert.deepEqual(ownOfProxy.y.b, undescribed);
+assert.notEqual(ownOfProxy.y.b, undescribed);
 assert.equal(ownOfProxy.y.missing, undefined);
 assert.equal(new OwnArrays<typeof proxy>().check({ x: values(), y: { a: undescribed } }, proxy, true, proxyPaths), true);
 
@@ -170,7 +171,7 @@ for (const placeholder of [undefined, null, values(), sharedPlaceholder]) {
   for (const { y } of [ownOfLazy, nextOfLazy]) {
     assert.deepEqual(y.a, sharedValues);
     assert.notEqual(y.a, sharedValues);
-    for (const key of ['b', 'c', 'd']) assert.equal(y[key], undescribed);
+    for (const key of ['b', 'c', 'd']) assert.deepEqual(y[key], undescribed);
   }
   const findLazy = ownLazy.giveBack()!;
   assert.equal(findLazy(nextOfLazy), lazyColumns);
@@ -207,7 +208,7 @@ for (const firstPaths of [[['x'], ['y', 'a']], [['x']]]) {
   const ownOfInheriting = ownInheriting.take(inheriting, firstPaths);
   isInheritedLoaded = true;
   assert.notEqual(ownOfInheriting.x, sharedValues);
-  assert.equal(ownInheriting.take(ownOfInheriting, [['x'], ['y', 'b']]).y.b, undescribed);
+  assert.deepEqual(ownInheriting.take(ownOfInheriting, [['x'], ['y', 'b']]).y.b, undescribed);
 }
 
 // Getters that no plot needed yet are also called on the very object that was given.
@@ -218,7 +219,7 @@ const ownKeyed = new OwnArrays<typeof keyed>();
 ownKeyed.check({ x: values(), y: { a: sharedPlaceholder, b: values() } }, keyed, true, [['x'], ['y', 'a']]);
 const ownOfKeyed = ownKeyed.take(keyed, [['x'], ['y', 'a']]);
 assert.notEqual(ownOfKeyed.y.a, sharedPlaceholder);
-assert.equal(ownKeyed.take(ownOfKeyed, [['x'], ['y', 'b']]).y.b, undescribed);
+assert.deepEqual(ownKeyed.take(ownOfKeyed, [['x'], ['y', 'b']]).y.b, undescribed);
 
 // The same holds for styles, which are compared by their getters. Those that a view has written need no object and stay.
 const getWritten = () => undescribed;
@@ -372,6 +373,15 @@ const ownOfLive = ownLive.take(live, livePaths);
 assert.equal(ownOfLive.x, live.x);
 assert.equal(ownOfLive.y.b, ownOfLive.y.b);
 assert.equal(ownLive.check(ownOfLive, createLive(), true, livePaths), false);
+
+// An array behind a getter is copied before it comes again, as columns whose plots do not need it do not tell that they have it.
+const ownAsked = new OwnArrays<Given>();
+ownAsked.check(given, given, true, [['x']]);
+const ownOfAsked = ownAsked.take(given, paths);
+assert.notEqual(ownOfAsked.y.b, given.y.b);
+const lookedUp = { x: sharedPlaceholder, get y() { return { b: sharedValues }; } };
+ownAsked.check(lookedUp as unknown as Given, lookedUp as unknown as Given, true, [['x']]);
+assert.notEqual(ownAsked.take(lookedUp as unknown as Given, paths).y.b, sharedValues);
 
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);
