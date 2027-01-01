@@ -60,7 +60,7 @@ const cases: (Partial<ReplacementOptions> & Pick<ReplacementOptions, 'chart'>)[]
 for (const options of cases) {
   test(`pictures go on with ${JSON.stringify(options)}`, async ({ page }) => {
     const { pictures, ...result } = await replaceFast(page, options);
-    expect(result).toMatchObject({ ...right, errors: 0 });
+    expect(result).toMatchObject({ ...right, errors: 0, ...options.also === 'select' && options.chart === 'parallel' && { selectedCount: 2 } });
     expect(pictures).toBeGreaterThan(3);
   });
 }
@@ -165,4 +165,11 @@ test('a sample of the next bubbles does not replace a complete picture', async (
 test('lookups before the first picture know the latest filter, and hovered lines wait for it', async ({ page }) => {
   await open(page);
   expect(await page.evaluate(async (fixture) => (await import(fixture)).askBeforePicture(), fixture)).toEqual({ found: [null, null], hovered: null, hoveredLater: true });
+});
+
+test('a device that comes late does not take the canvas from the next one', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async (fixture) => (await import(fixture)).overtakeDevice(), fixture);
+  expect(await readPicture(page)).toEqual([9]);
+  expect(await page.evaluate(async (fixture) => (await import(fixture)).dispose(), fixture)).toBe(0);
 });

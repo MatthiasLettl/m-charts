@@ -316,6 +316,8 @@ const addStep = (total: FrameWork, { speed, work }: FrameStep): FrameWork => new
 const addFrame = (first: FrameWork, second: FrameWork): FrameWork =>
   [...second].reduce((total, [speed, work]) => addStep(total, { speed, work }), first);
 const getStepMs = ({ speed, work }: FrameStep): number => speed.getMs(work);
+/** The pointer has the cells of this many rows counted at once, if they still wait for their picture. */
+const MAX_WAITING_ROWS = 2_000_000;
 
 interface CachedFrameSnapshot {
   /** Whether it shows points of `rowCount` rows, and more of them can go on top. */
@@ -1105,6 +1107,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   /** @internal */
   completeWaitingAggregation(): void {
+    // The page would stand still for it.
+    if (this.latestOptions.columns.x.length > MAX_WAITING_ROWS) return;
     const isCounting = this.hasPicture && this.aggregation === null && (this.isRebuilding || this.awaitsPicture);
     if (!this.disposed && (this.waiting !== null || isCounting)) this.countLatest();
   }

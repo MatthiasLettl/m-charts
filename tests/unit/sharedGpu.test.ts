@@ -29,6 +29,14 @@ try {
   // Later data can have more rows than the first.
   (await leaseWebgpuContext({ canvas, requiredBufferSize: 1_000, requiredStorageBufferBindingSize: 1_000 })).release();
   assert.deepEqual(requested.map((descriptor) => descriptor?.requiredLimits), [limits]);
+  // A device that comes too late must not take the canvas from the one that has it by then.
+  let isDestroyed = false;
+  const free = device.destroy;
+  device.destroy = () => { isDestroyed = true; };
+  const untouched = { getContext() { assert.fail('The canvas belongs to another device.'); } } as unknown as HTMLCanvasElement;
+  await assert.rejects(leaseWebgpuContext({ canvas: untouched }, () => false), /Nothing needs this device/);
+  assert.equal(isDestroyed, true);
+  device.destroy = free;
   const sharedGpu = createSharedGpu();
   const calls: string[] = [];
   const open = (name: string) => leaseWebgpuContext({ canvas, onDeviceLost: () => calls.push(name), sharedGpu });

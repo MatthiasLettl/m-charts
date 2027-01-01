@@ -679,7 +679,7 @@ export function createParallelEngine(
     if (committedBrushIntervals !== null) renderer.previewBrushes?.(brushIntervals);
     createHoverRenderer();
     // Hovering goes on after a lost context.
-    if (!keepsPicture) canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
+    canvas.style.opacity = hoverState.dimBackground && !keepsPicture ? '0.25' : '';
     if (hoverState.dimBackground && optionsState.rendererFactory) renderer.setHoverFocusActive(true);
 
     const rendererSetupMs = performance.now() - setupStartedAt;
@@ -1542,21 +1542,17 @@ export function createParallelEngine(
           emitter.emit('brushcommit', event as ParallelFastBrushEvent & { phase: 'commit' });
           emitter.emit('brushchange', event);
         }
-        if (activeBrushes.length === 0 && nextSelected !== undefined &&
-          previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined) {
-          // Other rows of a client view keep the selection, as `updateClientViewBuffers` does.
+        if (activeBrushes.length === 0 && nextSelected !== undefined && (optionsState.deferSelectionUntilRenderer ||
+          (previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined))) {
+          // These rows come with their selection. Other rows of a client view keep it, as `updateClientViewBuffers` does.
           selectionRequestSequence += 1;
           recreateRenderers();
           emitProgrammaticSelectionChange('command');
-        } else if (optionsState.deferSelectionUntilRenderer) {
+        } else if (optionsState.deferSelectionUntilRenderer && activeBrushes.length > 0) {
           selectionRequestSequence += 1;
           recreateRenderers();
-          if (activeBrushes.length === 0) {
-            computeAndCommitSelection(brushIntervals, 'set', 'command', {
-              scheduleVisualUpdate: false,
-            });
-          }
         } else {
+          // Without brushes, the next renderer must not get the selected rows of the one before.
           computeAndCommitSelection(brushIntervals, 'set', 'command', {
             scheduleVisualUpdate: false,
           });

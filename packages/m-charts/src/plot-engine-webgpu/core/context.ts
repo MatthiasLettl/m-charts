@@ -26,7 +26,8 @@ export async function createWebgpuContext(
   return context;
 }
 
-export async function leaseWebgpuContext(options: WebgpuContextOptions): Promise<LeasedWebgpuContext> {
+/** Another device may have the canvas by the time that this one comes. `isWanted` tells whether it still gets it. */
+export async function leaseWebgpuContext(options: WebgpuContextOptions, isWanted = () => true): Promise<LeasedWebgpuContext> {
   const gpu = globalThis.navigator?.gpu;
   if (gpu === undefined) {
     throw new Error(WEBGPU_UNAVAILABLE_MESSAGE);
@@ -55,6 +56,7 @@ export async function leaseWebgpuContext(options: WebgpuContextOptions): Promise
   try {
     assertBufferRequirements(adapter, options);
     device ??= await requestDevice(adapter, options);
+    if (!isWanted()) throw new Error('Nothing needs this device any more.');
     canvasContext = options.canvas.getContext('webgpu');
     if (canvasContext === null) {
       throw new Error('The canvas could not create a WebGPU context.');

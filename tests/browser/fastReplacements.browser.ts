@@ -20,11 +20,16 @@ export interface ReplacementOptions {
 const memory = { now: 0, peak: 0 };
 /** Takes away the device that a chart got last, as a driver does. */
 let loseDevice = () => {};
+/** How long the next device takes. */
+let delayMs = 0;
 
 function watchDevices(): void {
   const { requestDevice } = GPUAdapter.prototype;
   GPUAdapter.prototype.requestDevice = async function (options) {
+    const ms = delayMs;
+    delayMs = 0;
     const device = await requestDevice.call(this, options);
+    if (ms > 0) await wait(ms);
     const sizes = new Map<object, number>();
     const free = (resource: object) => {
       memory.now -= sizes.get(resource) ?? 0;
@@ -356,6 +361,20 @@ export async function askBeforePicture() {
   const result = { found, hovered, hoveredLater: plot.commands.setHoverSourceIndex!(6) !== null };
   plot.dispose();
   return result;
+}
+
+/** Other rows, whose device comes before the one that the rows before them still wait for. */
+export async function overtakeDevice() {
+  const plot = await createLinePlot(createLines(5_000, 1));
+  await wait(500);
+  delayMs = 300;
+  loseDevice();
+  await nextTask();
+  plot.update({ buffers: createLines(5_000, 5) });
+  await wait(700);
+  plot.update({ buffers: createLines(5_000, 9) });
+  await wait(500);
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
 }
 
 /** A chart whose host has no size until its rows were replaced. */

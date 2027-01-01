@@ -654,6 +654,64 @@ const document = installDomGlobals();
   plot.dispose();
 }
 
+// The canvas keeps the picture of earlier rows until the one of the next. Nothing of a hover or a selection may go from one to the other.
+{
+  class LateRenderer extends MockRenderer {
+    show!: () => void;
+    readonly interactive = new Promise<void>((resolve) => { this.show = resolve; });
+    isRetired = false;
+    retire(): void { this.isRetired = true; }
+    async selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals) {
+      return selectParallelRecordIdsByBrushes(buffers, brushIntervals);
+    }
+  }
+  const renderers: LateRenderer[] = [];
+  const hovers: MockHoverRenderer[] = [];
+  const pause = () => new Promise((resolve) => globalThis.setTimeout(resolve, 5));
+  const plot = createParallelEngine(new FakeElement(document) as unknown as HTMLElement, {
+    buffers: createBuffers(), deferSelectionUntilRenderer: true, selectedVisualUpdateDelayMs: 0,
+  }, {
+    hoverRendererFactory: () => { hovers.push(new MockHoverRenderer()); return hovers.at(-1)!; },
+    rendererFactory: () => { renderers.push(new LateRenderer()); return renderers.at(-1)!; },
+  });
+  const { style } = plot.commands.getCanvas();
+  const hover = () => plot.commands.setHoverState({ dimBackground: true, sourceIndex: 1, sourceIndices: Uint32Array.of(1) });
+  renderers[0]!.show();
+  await pause();
+  hover();
+  assert.equal(style.opacity, '0.25');
+  for (let turn = 1; turn < 4; turn += 1) {
+    plot.update({ buffers: createBuffers() });
+    assert.equal(renderers[turn - 1]!.isRetired, true);
+    assert.equal(style.opacity, '');
+    // Retired ones get their picture too.
+    renderers[turn - 1]!.show();
+    hover();
+    await pause();
+    assert.deepEqual([style.opacity, hovers.at(-1)!.hoverUpdates], ['', []]);
+  }
+  renderers.at(-1)!.show();
+  await pause();
+  assert.deepEqual([style.opacity, hovers.at(-1)!.hoverUpdates], ['0.25', [1]]);
+
+  const counts: number[] = [];
+  plot.on('selectionchange', ({ selectedCount }) => { counts.push(selectedCount); });
+  plot.commands.commitBrushIntervals({ a: { max: 2.5, min: 1.5 } });
+  await pause();
+  const shown = () => [...renderers.at(-1)!.selectedUpdates.at(-1) ?? []];
+  assert.deepEqual(shown(), [1]);
+  plot.update({ brushIntervals: {}, buffers: createBuffers() });
+  await pause();
+  assert.deepEqual([shown(), counts], [[], [1, 0]]);
+  plot.update({ buffers: createBuffers(), selectedSourceIndices: Uint32Array.of(0, 2) });
+  await pause();
+  assert.deepEqual([shown(), counts, plot.commands.getStateSnapshot().selection.selectedCount], [[0, 2], [1, 0, 2], 2]);
+  plot.update({ buffers: createBuffers() });
+  await pause();
+  assert.deepEqual([shown(), counts], [[], [1, 0, 2, 0]]);
+  plot.dispose();
+}
+
 // Some renderers show the rows of a brush by themselves. Clearing it earlier than the delay of the engine has to reach it too.
 {
   const renderer = new class extends MockRenderer {

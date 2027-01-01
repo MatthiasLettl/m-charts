@@ -556,7 +556,11 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       taken = previous.handOver();
     }
     this.copyRefilledArrays();
-    const lease = taken ?? await this.leaseContext();
+    const lease = taken ?? await this.leaseContext().catch((error: unknown) => {
+      if (this.disposed) return null;
+      throw error;
+    });
+    if (lease === null) return;
     const { context } = lease;
     if (this.disposed) {
       context.release();
@@ -567,7 +571,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.keepsPicture = taken !== null;
     // The device before this one can be lost since before the chart had it.
     this.releaseGpu();
-    const gpu = this.gpu = this.createGpu(lease);
+    const gpu = this.gpu = this.createGpuOrRelease(lease);
     void gpu.loop.interactive.then(() => waitForGpuWork(context.device.queue)).catch(() => undefined).then(() => { this.finish(); });
     void gpu.loop.interactive.then(this.resolveInteractive);
     if (this.isRefilled) {
@@ -595,7 +599,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     const context = await leaseWebgpuContext({
       alphaMode: 'opaque', canvas: this.canvas, onDeviceLost: (info) => holder.current.handleDeviceLost(info),
       requestTimestampQuery: this.options.requestTimestampQuery, sharedGpu: this.options.sharedGpu,
-    });
+    }, () => !this.disposed);
     return { context, holder };
   }
 
@@ -608,6 +612,15 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.buffers = buffers;
     this.copied = { buffers, given };
     this.updateRows();
+  }
+
+  private createGpuOrRelease(lease: Lease): Gpu {
+    try {
+      return this.createGpu(lease);
+    } catch (error) {
+      lease.context.release();
+      throw error;
+    }
   }
 
   private createGpu(lease: Lease): Gpu {
@@ -676,7 +689,6 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       const before = gpu?.pages.uploadBytes ?? 0;
       const isSame = hasSameLines(this.buffers, next);
       const isSelected = selected === undefined || hasSameRows(this.marked[2], selected);
-      this.version++;
       this.buffers = next;
       gpu?.pages.update(next);
       if (!isSelected) this.marked[2] = selected;
