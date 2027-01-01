@@ -6,12 +6,17 @@ type Path = readonly string[];
 /**
  * Replaces arrays of numbers in an object and in the objects that it has. Values that something still has to compute
  * stay that way, unless `paths` lead to them. An object inside of itself, one of `outer`, stays as it is.
+ * `getGiven` tells what an object is a copy of, or itself, and `remember` hears what stands in for it.
  */
-function replaceArrays<T extends object>(source: T, replace: (values: NumberView) => NumberView, paths: readonly Path[], outer: readonly object[] = []): T {
+function replaceArrays<T extends object>(source: T, { getGiven, outer = [], paths, remember, replace }: {
+  readonly getGiven: <V extends object>(source: V) => V; readonly outer?: readonly object[]; readonly paths: readonly Path[];
+  readonly remember: (copy: object, source: object) => void; readonly replace: (values: NumberView) => NumberView;
+}): T {
   if (outer.includes(source)) return source;
   // Columns can have the names that every object has.
   const own = Object.assign(Object.create(null) as PropertyDescriptorMap, Object.getOwnPropertyDescriptors(source));
-  const inherited = listInherited(source, own);
+  const given = getGiven(source);
+  const inherited = listInherited(source, given, own);
   for (const [key] of paths) {
     // Proxies can have columns without describing them.
     const value: unknown = key === undefined || key in own || key in inherited ? undefined : source[key as keyof T];
@@ -22,29 +27,33 @@ function replaceArrays<T extends object>(source: T, replace: (values: NumberView
     for (const [key, { enumerable = true, value: known }] of Object.entries(properties)) {
       const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
       const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
-      if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
-      const next = ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
-        : inner.length > 0 || isRecord(value) ? replaceArrays(value, replace, inner, [...outer, source]) : value;
-      if (next === value) continue;
-      properties[key] = { configurable: true, enumerable, value: next, writable: true };
-      isChanged = true;
+      const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
+        : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
+          : inner.length > 0 || isRecord(value) ? replaceArrays(value, { getGiven, outer: [...outer, source], paths: inner, remember, replace }) : value;
+      if (next !== value) isChanged = true;
+      if (next !== known) properties[key] = { configurable: true, enumerable, value: next, writable: true };
     }
   }
-  if (!isChanged) return source;
-  // Styles only count when they belong to the columns themselves, so that the rest stays inherited.
-  const parent = Reflect.ownKeys(inherited).length > 0 ? Object.create(Object.prototype, inherited) as object : Object.getPrototypeOf(source) as object | null;
-  return Object.create(parent, own) as T;
+  if (!isChanged) {
+    remember(source, source);
+    return source;
+  }
+  // Styles only count when they belong to the columns themselves, so that the rest stays inherited. What nothing describes comes from what was given.
+  const parent = paths.length > 0 ? given : Object.getPrototypeOf(source) as object | null;
+  const copy = Object.create(Reflect.ownKeys(inherited).length > 0 ? Object.create(parent, inherited) as object : parent, own) as T;
+  remember(copy, source);
+  return copy;
 }
 
 /** What an object inherits besides its own properties. Getters of a class can still read what only the object itself has. */
-function listInherited(source: object, own: PropertyDescriptorMap): PropertyDescriptorMap {
+function listInherited(source: object, given: object, own: PropertyDescriptorMap): PropertyDescriptorMap {
   const found = Object.create(null) as PropertyDescriptorMap;
-  for (let from = Object.getPrototypeOf(source) as object | null; from !== null && from !== Object.prototype; from = Object.getPrototypeOf(from) as object | null) {
+  for (let from = Object.getPrototypeOf(given) as object | null; from !== null && from !== Object.prototype; from = Object.getPrototypeOf(from) as object | null) {
     const properties = Object.getOwnPropertyDescriptors(from) as PropertyDescriptorMap;
     for (const key of Reflect.ownKeys(properties)) {
-      const property = properties[key]!;
+      const { enumerable, get } = properties[key]!;
       if (key in own || key in found) continue;
-      found[key] = property.get === undefined ? property : { configurable: true, enumerable: property.enumerable, get: () => source[key as never] as unknown };
+      found[key] = { configurable: true, enumerable, ...(get === undefined ? { value: source[key as never], writable: true } : { get: () => given[key as never] as unknown }) };
     }
   }
   return found;
@@ -57,10 +66,13 @@ function isRecord(value: object): boolean {
 
 function listMemory(source: object, paths: readonly Path[]): readonly ArrayBufferLike[] {
   const found: ArrayBufferLike[] = [];
-  replaceArrays(source, (values) => {
-    if (values.byteLength > 0) found.push(values.buffer);
-    return values;
-  }, paths);
+  replaceArrays(source, {
+    getGiven: (given) => given, paths, remember: () => {},
+    replace: (values) => {
+      if (values.byteLength > 0) found.push(values.buffer);
+      return values;
+    },
+  });
   return found;
 }
 
@@ -95,18 +107,19 @@ export class OwnArrays<T extends object> {
   take(columns: T, paths: readonly Path[] = []): T {
     // The same rows can come twice, as with another subplot, and have copies already.
     const known = this.originals;
+    const getGiven = <V>(source: V) => (known.get(source) as V | undefined) ?? source;
     const originals = this.originals = new Map();
-    const remember = <V>(own: V, given: V): V => {
-      if (own !== given || known.has(given)) originals.set(own, known.get(given) ?? given);
-      return own;
-    };
     const copies = new Map<NumberView, NumberView>();
-    return remember(replaceArrays(columns, (values) => {
-      if (this.surprises < 2 && !this.reused.has(values.buffer)) return remember(values, values);
-      const copy = copies.get(values) ?? values.slice();
-      copies.set(values, copy);
-      return remember(copy, values);
-    }, paths), columns);
+    const remember = (own: object, source: object) => { if (own !== source || known.has(source)) originals.set(own, getGiven(source)); };
+    return replaceArrays(columns, {
+      getGiven, paths, remember,
+      replace: (values) => {
+        const own = this.surprises < 2 && !this.reused.has(values.buffer) ? values : copies.get(values) ?? values.slice();
+        copies.set(values, own);
+        remember(own, values);
+        return own;
+      },
+    });
   }
 
   /** Finds what `take` got last by what it returned, also each array, and leaves everything else as it is. Null if it had nothing to copy. Call this once no newer columns wait. */

@@ -142,6 +142,30 @@ assert.equal(ownOfProxy.y.b, undescribed);
 assert.equal(ownOfProxy.y.missing, undefined);
 assert.equal(new OwnArrays<typeof proxy>().check({ x: values(), y: { a: undescribed } }, proxy, true, proxyPaths), true);
 
+// It also has columns that no plot showed yet, and the values that it gives count, not the ones that it describes. So do copies of copies.
+const described = { a: sharedValues, b: undefined as Float32Array | undefined };
+const lazyColumns = { x: values(), y: new Proxy(described, { get: (target, key) => key === 'b' || key === 'c' ? undescribed : target[key as 'a'] }) as Record<string, Float32Array> };
+const ownLazy = new OwnArrays<typeof lazyColumns>();
+ownLazy.check({ x: values(), y: { a: sharedValues } }, lazyColumns, true, proxyPaths);
+const ownOfLazy = ownLazy.take(lazyColumns, proxyPaths);
+const nextOfLazy = ownLazy.take(ownOfLazy, [['x'], ['y', 'a'], ['y', 'c']]);
+for (const { y } of [ownOfLazy, nextOfLazy]) {
+  assert.deepEqual(y.a, sharedValues);
+  assert.notEqual(y.a, sharedValues);
+  assert.equal(y.b, undescribed);
+  assert.equal(y.c, undescribed);
+}
+const findLazy = ownLazy.giveBack()!;
+assert.equal(findLazy(nextOfLazy), lazyColumns);
+assert.equal(findLazy(nextOfLazy.y.a), sharedValues);
+
+// A copy of a copy can still read what only the object of the class has.
+ownGiven.check(given, given, true, paths);
+const ownTwice = ownGiven.take(ownGiven.take(given, paths), paths);
+assert.equal(ownTwice.size, given.size);
+assert.deepEqual(ownTwice.y.b, given.y.b);
+assert.equal(ownGiven.giveBack()!(ownTwice), given);
+
 // Copies that come again lead to what was given first.
 const again = ownDerived.take(ownOfDerived);
 const findFirst = ownDerived.giveBack()!;
