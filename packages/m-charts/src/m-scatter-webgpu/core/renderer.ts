@@ -83,7 +83,8 @@ import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } 
 import { BubbleGpuMemory, countBubblesWithGpu } from './bubbleCounter.js';
 import { CountSpeed } from './countSpeed.js';
 import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
-import { heatmapRowFinders, replaceHeatmapArrays } from '../../m-scatter/core/heatmap.js';
+import { replaceAggregationArrays } from '../../m-scatter/core/aggregation.js';
+import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
@@ -423,7 +424,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private awaitsPicture = false;
   /** Whether the arrays of `options` can have other values by now, as an application may fill them again. */
   private isRefilled = false;
-  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(['x', 'y']);
   /** Whether the rows that wait are not valid. Only others get another try. */
   private isRejected = false;
   /** Counts for a query about rows that are not on the graphics card yet. */
@@ -723,9 +724,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.scheduleDraw();
     }
     for (const column of [gpu.x, gpu.sourceX, ...gpu.plots.flatMap(({ sourceY, y }) => [sourceY, y])]) column.values = find(column.values);
+    for (const styles of new Set([gpu.sourceStyles, gpu.styles])) styles.renameValues(find);
     this.options = extendWithRows(this.options, { columns: find(this.options.columns) });
     this.sourceColumns = find(this.sourceColumns);
-    if (this.aggregation?.kind === 'heatmap') for (const subplot of this.aggregation.subplots) replaceHeatmapArrays(subplot, find);
+    replaceAggregationArrays(this.aggregation, find);
   }
 
   async appendData({

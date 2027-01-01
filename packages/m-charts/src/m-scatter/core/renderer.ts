@@ -27,7 +27,7 @@ import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
-import { replaceHeatmapArrays } from './heatmap.js';
+import { replaceAggregationArrays } from './aggregation.js';
 import { MAX_WAITING_ROWS, WaitingCounts } from './waitingCounts.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
@@ -368,7 +368,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** Newer options that the picture in work holds up. Without that, rows that come faster than pictures would never get one. */
   private waiting: FastScatterControllerOptions | null = null;
   private readonly waitingCounts = new WaitingCounts();
-  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(['x', 'y']);
   /** Whether the current rows have a picture with all of them or their counts. */
   private picture: 'due' | 'started' | 'shown' = 'due';
   /** The current rows had to wait, so that others probably follow. */
@@ -584,6 +584,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.options = extendWithRows(this.options, options);
 
     if (replacesRows) {
+      if (this.heldMetrics === null) this.waitingCounts.forget();
       this.hadToWait = false;
       this.picture = 'due';
       this.aggregationProvider.reset();
@@ -700,8 +701,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (columns !== this.latestOptions.columns) {
       // The same object can come back later with other values.
       this.waitingCounts.forget();
-      isRefilled = (!boundScatterColumns.has(columns) || hasRenewedValues(this.options.columns, columns)) &&
-        this.ownArrays.check(this.options.columns, columns, true);
+      isRefilled = !continues(columns, this.options.columns) &&
+        (!boundScatterColumns.has(columns) || hasRenewedValues(this.options.columns, columns)) && this.ownArrays.check(this.options.columns, columns, true);
     }
     this.waiting = options;
     // A picture could mix the old values of arrays with the new ones, and without a size or a page that shows it none comes.
@@ -743,7 +744,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private giveUpPicture(): void {
     if (this.picture !== 'started') return;
     this.picture = 'shown';
-    if (this.waiting !== null) this.scheduleDraw();
+    if (this.waiting === null) this.waitingCounts.forget();
+    else this.scheduleDraw();
   }
 
   private finishPicture(): void {
@@ -765,7 +767,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.points.renameValues(find);
     this.densityLayer?.renameValues(find);
     this.options = extendWithRows(this.options, { columns: find(this.options.columns) });
-    if (this.lastAggregation?.kind === 'heatmap') for (const subplot of this.lastAggregation.subplots) replaceHeatmapArrays(subplot, find);
+    replaceAggregationArrays(this.lastAggregation, find);
   }
 
   /** Previews may move a finished image. A commit shows every point, but one of many in a row may take a moment. */
@@ -863,8 +865,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** @internal New styles of the rows so far have to be there before other rows come. */
   settle(): Promise<void> | null {
-    this.takeWaiting();
-    return this.styleRun.idle;
+    return this.waiting === null ? this.styleRun.idle : null;
   }
 
   /** @internal Stream columns are contiguous, and packed styles are already decoded. */
@@ -875,15 +876,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
     startPoint: number;
   }): void {
     if (this.disposed) return;
-    this.takeWaiting();
+    const count = columns.x.length;
+    const previousCount = this.latestOptions.columns.x.length;
     // The rows so far can have other positions, for example after the difference to a row that is new.
-    if (clientView !== undefined && !continues(columns, this.options.columns)) {
+    const isOther = clientView !== undefined && !continues(columns, this.latestOptions.columns);
+    if (!isOther && (startPoint !== previousCount || count < startPoint)) {
+      throw new Error(`Streamed scatter append starts at ${startPoint}; expected ${previousCount}.`);
+    }
+    if (isOther || this.waiting !== null) {
       this.update({ columns });
       return;
-    }
-    const count = columns.x.length;
-    if (startPoint !== this.options.columns.x.length || count < startPoint) {
-      throw new Error(`Streamed scatter append starts at ${startPoint}; expected ${this.options.columns.x.length}.`);
     }
     this.completeUpload();
     this.rowsVersion += 1;
@@ -1169,6 +1171,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private scheduleDraw(): void {
+    // A listener may have done that.
+    if (this.disposed) return;
     if (this.previewTimer !== undefined) {
       window.clearTimeout(this.previewTimer);
       this.previewTimer = undefined;
@@ -1192,7 +1196,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         throw error;
       }
       this.animationFrame = 0;
-      this.draw();
+      if (!this.disposed) this.draw();
     });
   }
 
@@ -2604,10 +2608,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 }
 
-/** Whether an application has filled arrays of a client view again, which has other objects for the same memory then. */
+/** Whether an application has filled arrays of a client view again, which has other objects for the same memory then. More rows of a stream have that too. */
 function hasRenewedValues({ x, y }: FastScatterPointColumns, next: FastScatterPointColumns): boolean {
-  return [[x, next.x], ...Object.keys(next.y).map((key) => [y[key], next.y[key]])].some(([before, after]) =>
-    before !== after && ArrayBuffer.isView(before) && ArrayBuffer.isView(after) && before.buffer === after.buffer);
+  const before = [x, ...Object.values(y)];
+  return [next.x, ...Object.values(next.y)].some((after) => !before.includes(after) && before.some((values) =>
+    ArrayBuffer.isView(values) && ArrayBuffer.isView(after) && values.buffer === after.buffer && !continues(after, values)));
 }
 
 export function normalizeFastScatterPointSizeScale(

@@ -1,4 +1,4 @@
-import { createParallelPlot, createParallelPlotBuffers, createScatterClientDataView, createScatterPlot, type ResolvedPlotRenderer } from '@matthiaslettl/m-charts/plots';
+import { createParallelPlot, createParallelPlotBuffers, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot, type ResolvedPlotRenderer } from '@matthiaslettl/m-charts/plots';
 
 export interface ReplacementOptions {
   readonly chart: 'bubble' | 'heatmap' | 'parallel' | 'points';
@@ -7,8 +7,8 @@ export interface ReplacementOptions {
   /** Time between two replacements. Without it, they come as fast as the page takes them. */
   readonly everyMs?: number;
   readonly renderer: ResolvedPlotRenderer;
-  /** Which arrays later rows have again: the ones of X, all of them with other values, also twice in a frame or in a client view, or X and Y by turns. */
-  readonly reuse?: 'all' | 'turns' | 'twice' | 'view' | 'x';
+  /** Which arrays later rows have again: the ones of X, all of them with other values, also twice in a frame or in a client view, Y behind a getter, or X and Y by turns. */
+  readonly reuse?: 'all' | 'getter' | 'turns' | 'twice' | 'view' | 'x';
   readonly rowCount: number;
   /** Something else that happens with every replacement. */
   readonly also?: 'brush' | 'hover' | 'other count' | 'query' | 'resize' | 'select' | 'spec' | 'zoom';
@@ -80,8 +80,8 @@ interface Rows { readonly a: Float32Array; readonly b: Float32Array; readonly ro
 
 /** All rows of a version are in one band, so that a picture tells which version it shows, and whether it has rows of another one. */
 function createRows(version: number, rowCount: number, places: Float32Array, known: Rows | undefined, reuse: ReplacementOptions['reuse']): Rows {
-  const a = reuse !== undefined && known ? known.a : places.slice(0, rowCount);
-  const b = (reuse === 'all' || reuse === 'twice' || reuse === 'view') && known ? known.b : new Float32Array(rowCount);
+  const a = reuse !== undefined && reuse !== 'getter' && known ? known.a : places.slice(0, rowCount);
+  const b = (reuse === 'all' || reuse === 'getter' || reuse === 'twice' || reuse === 'view') && known ? known.b : new Float32Array(rowCount);
   const level = (version % BANDS + 0.5) / BANDS * 10;
   for (let row = 0; row < rowCount; row += 1) b[row] = level + (row % 7 - 3) / 40;
   return { a, b, rowCount };
@@ -100,7 +100,7 @@ interface Plot {
     setViewport?(viewport: object): void;
   };
   dispose(): void;
-  on(event: string, listener: (event: { aggregateCount?: number; phase?: string; state?: string }) => void): void;
+  on(event: string, listener: (event: { aggregateCount?: number; phase?: string; populatedCellCount?: number; state?: string }) => void): void;
   update(options: object): void;
 }
 
@@ -123,7 +123,7 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
     return isParallel
       // The middle between the first two axes tells the version.
       ? { buffers: createParallelPlotBuffers({ axisOrder: ['a', 'b', 'c'], ids, valuesByAxis: { a: b, b, c: a } }, { preparedDomainsByAxis: { a: range, b: range, c: range } }) }
-      : { columns: { ids, x: a, y: { b } } };
+      : { columns: { ids, x: a, y: reuse === 'getter' ? { get b() { return b; } } : { b } } };
   };
   const specOf = (label: string) => ({ plots: [{ id: 'b', label, yKey: 'b' }], xLabel: 'A' });
   const places = Float32Array.from({ length: rowCount }, (_, row) => (row * 7919 % rowCount) / rowCount * 10);
@@ -216,9 +216,9 @@ const createColumns = (rowCount: number, level: number) => {
   const { a, b } = createRows(level, rowCount, Float32Array.from({ length: rowCount }, (_, row) => row / rowCount * 10), undefined, undefined);
   return { ids: Array.from({ length: rowCount }, (_, row) => String(row)), x: a, y: { b } };
 };
-const createScatter = async (columns: object, visualizationMode: string, renderer: ResolvedPlotRenderer = 'webgpu') => {
+const createScatter = async (columns: object, visualizationMode: string, renderer: ResolvedPlotRenderer = 'webgpu', clientView?: object) => {
   const plot = await createScatterPlot(host(), {
-    axisMode: 'xy', columns, mode: 'pan', renderer, spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' }, viewport: view, visualizationMode,
+    axisMode: 'xy', columns, mode: 'pan', renderer, spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' }, viewport: view, visualizationMode, ...clientView && { clientView: { view: clientView } },
   } as never) as unknown as Plot;
   findPlotArea(plot, host());
   return plot;
@@ -267,6 +267,39 @@ export async function hoverOverRefilled() {
   const refilled = [ask(9), ask(3)];
   plot.dispose();
   return { first, refilled };
+}
+
+/** Swaps the arrays of X and Y in a client view and fills them again while their picture is in work. Returns how many cells the pictures have then, and before that. */
+export async function swapWhileCounting(renderer: ResolvedPlotRenderer) {
+  const rowCount = 2_000_000;
+  const columns = createColumns(rowCount, 3);
+  const places = columns.x.slice();
+  const levels = columns.y.b.slice();
+  const clientView = createScatterClientDataView({ columns, fields: {}, spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' } } as never);
+  const plot = await createScatter(columns, 'heatmap', renderer, clientView);
+  const cells = new Set<number>();
+  plot.on('metrics', ({ phase, populatedCellCount }) => { if (phase === 'render' && populatedCellCount !== undefined) cells.add(populatedCellCount); });
+  plot.commands.setViewport!({ ...view, x: { ...range } });
+  await wait(700);
+  const before = [...cells];
+  cells.clear();
+  let arrays = [columns.x, columns.y.b];
+  const swap = () => {
+    arrays = arrays.reverse();
+    arrays[0]!.set(places);
+    arrays[1]!.set(levels);
+    const [x, b] = arrays.map((values) => ({ kind: 'numeric' as const, values: values! }));
+    clientView.updateFields({ b: b!, x: x! });
+  };
+  for (let turn = 0; turn < 6; turn += 1) {
+    swap();
+    await new Promise(requestAnimationFrame);
+    await nextTask();
+    swap();
+    await wait(300);
+  }
+  plot.dispose();
+  return { before, meanwhile: [...cells] };
 }
 
 /** What the pointer finds in rows that wait for the picture of others, also when they are in the same arrays as these. */
@@ -347,6 +380,96 @@ export async function failInListener(chart: ReplacementOptions['chart'], rendere
   await wait(700);
   dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
   return hasFailed;
+}
+
+/** Remembers the copies that the page makes of some arrays from now on, and how many of them are still in memory. */
+function watchCopies(isWatched: (values: ArrayBufferView) => boolean): () => number {
+  const copies: WeakRef<object>[] = [];
+  const typedArray = Object.getPrototypeOf(Float32Array.prototype) as Float32Array;
+  const { slice } = typedArray;
+  typedArray.slice = function (this: Float32Array, ...range) {
+    const copy = slice.apply(this, range);
+    if (isWatched(this)) copies.push(new WeakRef(copy));
+    return copy;
+  };
+  return () => copies.filter((copy) => copy.deref() !== undefined).length;
+}
+
+/** Replaces rows in the same arrays until the chart needs copies. Returns how many it made, and a function that counts the ones still in memory. */
+export let countCopies = () => 0;
+export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRenderer) {
+  slowDownWebgl();
+  // With WebGL2, only the counts of more rows take longer than a frame.
+  const rowCount = renderer === 'webgl2' && chart !== 'bubble' ? 2_000_000 : 100_000;
+  const columns = { ...createColumns(rowCount, 1), color: Uint32Array.from({ length: rowCount }, (_, row) => 0xff00_0000 + row), colorFormat: 'rgba32', size: Float32Array.from({ length: rowCount }, (_, row) => 2 + row % 5) };
+  const plot = await createScatter(columns, chart, renderer);
+  const values = Array.from({ length: 10 }, (_, version) => createRows(version, rowCount, columns.x, undefined, undefined).b);
+  await wait(500);
+  const memoryOfRows = [columns.x, columns.y.b, columns.color, columns.size].map(({ buffer }) => buffer);
+  countCopies = watchCopies(({ buffer }) => memoryOfRows.includes(buffer as ArrayBuffer));
+  for (let version = 2; version <= 9; version += 1) {
+    await new Promise(requestAnimationFrame);
+    // The chart has started its picture by then.
+    await nextTask();
+    for (let turn = 0; turn < 2; turn += 1) {
+      columns.y.b.set(values[version]!);
+      plot.update({ columns: { ...columns, y: { ...columns.y } } });
+    }
+  }
+  const made = countCopies();
+  await wait(1_500);
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+  return made;
+}
+
+/** Streams rows whose positions depend on the ones after them, so that every batch replaces all of them. */
+export async function streamDifferences(renderer: ResolvedPlotRenderer) {
+  slowDownWebgl();
+  const [batch, batchCount] = [20_000, 40];
+  const { x } = createColumns(batch * batchCount, 0);
+  const copies = watchCopies((values) => values instanceof Float32Array);
+  async function* batches() {
+    for (let start = 0; start < x.length; start += batch) {
+      const part = x.subarray(start, start + batch);
+      yield { columns: { ids: Array.from(part, (_, row) => String(start + row)), x: part, y: { b: part } } };
+      await wait(20);
+    }
+  }
+  const plot = await createScatterStreamingPlot(host(), {
+    axisMode: 'xy', clientView: { state: { transformations: [{ direction: 'forward', id: 'place', input: 'b', op: 'difference', order: 'x', output: 'place' }] }, yFieldByKey: { b: 'place' } },
+    dataSource: { batches: batches(), spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' } }, renderer, viewport: { x: range, yByPlot: { b: { max: 1e-3, min: -1e-3 } } }, viewportPolicy: 'preserve', visualizationMode: 'bubble',
+  } as never) as unknown as Plot & { streaming: { done: Promise<unknown> } };
+  let pictures = 0;
+  plot.on('metrics', ({ phase }) => { pictures += Number(phase === 'render'); });
+  await plot.streaming.done;
+  const during = pictures;
+  await wait(1_000);
+  const pointCount = plot.commands.getAggregation!()?.pointCount;
+  plot.dispose();
+  return { copies: copies(), during, pointCount };
+}
+
+/** A listener that removes the chart once newer rows are on the GPU, and fails. Returns how many frames the chart wants after that. */
+export async function disposeInListener(renderer: ResolvedPlotRenderer) {
+  const plot = await createScatter(createColumns(200_000, 1), 'bubble', renderer);
+  await wait(500);
+  let [frames, isDisposed, isReplacing] = [0, false, false];
+  const { requestAnimationFrame: request } = window;
+  plot.on('metrics', ({ phase }) => {
+    if (isDisposed || isReplacing || phase !== 'buffer-upload') return;
+    isDisposed = true;
+    plot.dispose();
+    window.requestAnimationFrame = (callback) => { frames += 1; return request.call(window, callback); };
+    throw new Error('A listener failed.');
+  });
+  for (let version = 2; !isDisposed && version < 100; version += 1) {
+    isReplacing = true;
+    plot.update({ columns: createColumns(200_000, version) });
+    isReplacing = false;
+    await nextTask();
+  }
+  await wait(300);
+  return { frames, isDisposed };
 }
 
 /** Lets the graphics card seem to take a while for everything, so that pictures come in parts. */

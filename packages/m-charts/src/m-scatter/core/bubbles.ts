@@ -614,9 +614,15 @@ export class BubbleRows {
 
   /** `shared` marks at least the rows of all places that have several ones. */
   constructor(
-    private readonly columns: BubbleColumns, private readonly yValues: ArrayLike<number>,
+    public columns: BubbleColumns, private yValues: ArrayLike<number>,
     private readonly bubbles: Pick<BubbleCounts, 'counts' | 'firstRows'>, private readonly shared?: Uint32Array,
   ) {}
+
+  /** Names the same values in other arrays. */
+  renameValues(find: <V>(values: V) => V): void {
+    this.columns = find(this.columns);
+    this.yValues = find(this.yValues);
+  }
 
   /** The first and last source index of a bubble, or null if only the list of its rows tells. */
   getBounds(aggregate: number): { max: number; min: number } | null {

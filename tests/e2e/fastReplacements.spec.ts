@@ -62,7 +62,7 @@ const cases: (Partial<ReplacementOptions> & Pick<ReplacementOptions, 'chart'>)[]
   ...(['other count', 'resize', 'select', 'spec', 'zoom'] as const).map((also) => ({ also, chart: 'bubble', renderer: 'webgl2' }) as const),
   ...(['x', 'all', 'turns', 'twice', 'view'] as const).map((reuse) => ({ chart: 'bubble', renderer: 'webgl2', reuse }) as const),
   { chart: 'points', durationMs: 2_000, renderer: 'webgl2', rowCount: 5_000_000 },
-  ...(['twice', 'view'] as const).map((reuse) => ({ chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', reuse, rowCount: 2_000_000 }) as const),
+  ...(['getter', 'twice', 'view'] as const).map((reuse) => ({ chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', reuse, rowCount: 2_000_000 }) as const),
   { chart: 'heatmap', reuse: 'twice' },
   { also: 'query', chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', rowCount: 2_000_000 },
   { also: 'select', chart: 'parallel', renderer: 'webgl2' },
@@ -204,6 +204,42 @@ for (const renderer of renderers) {
     expect(await readPicture(page)).toEqual([9]);
   });
 }
+
+for (const [chart, renderer] of [['points', 'webgpu'], ['bubble', 'webgpu'], ['heatmap', 'webgpu'], ['points', 'webgl2'], ['bubble', 'webgl2'], ['heatmap', 'webgl2']] as const) {
+  test(`${renderer} ${chart}: copies of rows leave the memory once nothing waits any more`, async ({ page }) => {
+    await open(page);
+    expect(await page.evaluate(async ({ chart, fixture, renderer }) => (await import(fixture)).replaceWithCopies(chart, renderer), { chart, fixture, renderer })).toBeGreaterThan(0);
+    // Timers that free graphics memory keep them for a few seconds.
+    await expect.poll(async () => {
+      await page.requestGC();
+      return page.evaluate(async (fixture) => (await import(fixture)).countCopies(), fixture);
+    }, { timeout: 10_000 }).toBe(0);
+    expect(await readPicture(page)).toEqual([9]);
+  });
+}
+
+for (const renderer of renderers) {
+  test(`${renderer} bubble: a stream whose batches move all rows shows them without copies`, async ({ page }) => {
+    await open(page);
+    const { during, ...result } = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).streamDifferences(renderer), { fixture, renderer });
+    expect(result).toEqual({ copies: 0, pointCount: 800_000 });
+    expect(during).toBeGreaterThan(5);
+  });
+}
+
+for (const renderer of renderers) {
+  test(`${renderer} heatmap: arrays of X and Y that change places do not mix their values`, async ({ page }) => {
+    await open(page);
+    const { before, meanwhile } = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).swapWhileCounting(renderer), { fixture, renderer });
+    expect(before).toEqual([expect.any(Number)]);
+    expect(meanwhile).toEqual(before);
+  });
+}
+
+test('webgl2 bubble: a chart that a failing listener has removed wants no other frame', async ({ page }) => {
+  await open(page);
+  expect(await page.evaluate(async (fixture) => (await import(fixture)).disposeInListener('webgl2'), fixture)).toEqual({ frames: 0, isDisposed: true });
+});
 
 test('a sample of the next bubbles does not replace a complete picture', async ({ page }) => {
   await open(page);

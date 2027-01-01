@@ -503,6 +503,10 @@ export class ScatterWebglPoints {
   /** Names the same values in other arrays. */
   renameValues(find: <V>(values: V) => V): void {
     for (const column of [this.x, ...this.getPlotColumns()]) column.values = find(column.values);
+    for (const name of ['colors', 'forms'] as const) {
+      const rows = this[name];
+      if (rows !== null) this[name] = { ...rows, keys: rows.keys.map(find) };
+    }
   }
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */

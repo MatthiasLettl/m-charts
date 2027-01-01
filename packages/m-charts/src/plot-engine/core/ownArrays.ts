@@ -1,13 +1,14 @@
 type NumberView = ArrayBufferView & ArrayLike<number> & { slice(): NumberView };
 
-/** Replaces arrays of numbers in an object and in the objects that it has. Values that something still has to compute stay that way. */
-function replaceArrays<T extends object>(source: T, replace: (values: NumberView) => NumberView): T {
+/** Replaces arrays of numbers in an object and in the objects that it has. Values that something still has to compute stay that way, unless `isRead` names them. */
+function replaceArrays<T extends object>(source: T, replace: (values: NumberView) => NumberView, isRead: (key: string) => boolean): T {
   let changes: PropertyDescriptorMap | null = null;
-  for (const [key, property] of Object.entries(Object.getOwnPropertyDescriptors(source))) {
-    const value: unknown = property.value;
+  for (const [key, { enumerable = true, ...property }] of Object.entries(Object.getOwnPropertyDescriptors(source))) {
+    const isNeeded = isRead(key);
+    const value: unknown = isNeeded ? source[key as keyof T] : property.value;
     if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
-    const next = ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value : isRecord(value) ? replaceArrays(value, replace) : value;
-    if (next !== value) (changes ??= {})[key] = { ...property, value: next };
+    const next = ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value : isRecord(value) ? replaceArrays(value, replace, () => isNeeded) : value;
+    if (next !== value) (changes ??= {})[key] = { configurable: true, enumerable, value: next, writable: true };
   }
   if (changes === null) return source;
   return Object.defineProperties(Object.create(Object.getPrototypeOf(source) as object | null) as T, { ...Object.getOwnPropertyDescriptors(source), ...changes });
@@ -18,12 +19,12 @@ function isRecord(value: object): boolean {
   return prototype === Object.prototype || prototype === null;
 }
 
-function listMemory(source: object): readonly ArrayBufferLike[] {
+function listMemory(source: object, isRead: (key: string) => boolean): readonly ArrayBufferLike[] {
   const found: ArrayBufferLike[] = [];
   replaceArrays(source, (values) => {
     if (values.byteLength > 0) found.push(values.buffer);
     return values;
-  });
+  }, isRead);
   return found;
 }
 
@@ -39,12 +40,18 @@ export class OwnArrays<T extends object> {
   private surprises = 0;
   /** What was given, by what stands in for it: each array, and the columns. */
   private originals = new Map<unknown, unknown>();
+  private readonly isRead: (key: string) => boolean;
+
+  /** `read` names the columns that a picture always needs, so that getters of an application count as well. */
+  constructor(read: readonly (keyof T & string)[] = []) {
+    this.isRead = (key) => (read as readonly string[]).includes(key);
+  }
 
   /** Whether columns and the ones after them have memory in common. `isNeeded` has `take` copy it from now on. */
   check(columns: T, next: T, isNeeded: boolean): boolean {
-    const known = new Set(listMemory(columns));
+    const known = new Set(listMemory(columns, this.isRead));
     let [isShared, isSurprise] = [false, false];
-    for (const memory of listMemory(next)) {
+    for (const memory of listMemory(next, this.isRead)) {
       if (!known.has(memory)) continue;
       isShared = true;
       if (!isNeeded || this.reused.has(memory)) continue;
@@ -64,7 +71,7 @@ export class OwnArrays<T extends object> {
       copies.set(values, copy);
       this.originals.set(copy, values);
       return copy;
-    });
+    }, this.isRead);
     if (own !== columns) this.originals.set(own, columns);
     return own;
   }

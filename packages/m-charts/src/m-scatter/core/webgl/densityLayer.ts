@@ -314,7 +314,7 @@ export class ScatterWebglDensityLayer {
 
   /** Names the same values in other arrays. */
   renameValues(find: <V>(values: V) => V): void {
-    if (this.keys !== null) this.keys = { colors: this.keys.colors?.map(find) ?? null, selected: this.keys.selected?.map(find) ?? null };
+    if (this.keys !== null) this.keys = { colors: this.keys.colors.map(find), selected: this.keys.selected.map(find) };
   }
 
   /** Replaces the sums of the colors, or of the selected points, by what the processor has counted. Null stands for no points. */
