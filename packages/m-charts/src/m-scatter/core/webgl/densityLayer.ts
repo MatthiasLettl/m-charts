@@ -312,6 +312,11 @@ export class ScatterWebglDensityLayer {
     this.keys = { colors, selected };
   }
 
+  /** Names the same values in other arrays. */
+  renameValues(find: <V>(values: V) => V): void {
+    if (this.keys !== null) this.keys = { colors: this.keys.colors?.map(find) ?? null, selected: this.keys.selected?.map(find) ?? null };
+  }
+
   /** Replaces the sums of the colors, or of the selected points, by what the processor has counted. Null stands for no points. */
   load(cells: DensityCells, counts: DensityCounts | null, look: { readonly color: Color; readonly theme: FastScatterTheme; readonly tint: Color } | null): void {
     const { gl, loadProgram } = this;

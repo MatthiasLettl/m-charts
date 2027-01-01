@@ -25,9 +25,9 @@ export class WaitingCounts {
     if (aggregation !== null) this.known = { aggregation, options: next };
   }
 
-  count(options: FastScatterControllerOptions, mode: 'bubble' | 'heatmap', plotRects: readonly FastScatterPlotRect[]): void {
+  count(options: FastScatterControllerOptions, mode: 'bubble' | 'heatmap', getPlotRects: (options: FastScatterControllerOptions) => readonly FastScatterPlotRect[]): void {
     if (options.aggregation !== undefined || this.get(options) !== null) return;
-    const request = createAggregationRequest(options, mode, plotRects);
+    const request = createAggregationRequest(options, mode, getPlotRects(options));
     this.known = { aggregation: runNow(new ScatterAggregationProvider().start(options.columns, request)), options };
   }
 }

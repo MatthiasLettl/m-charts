@@ -1,4 +1,4 @@
-import { createParallelPlot, createParallelPlotBuffers, createScatterPlot, type ResolvedPlotRenderer } from '@matthiaslettl/m-charts/plots';
+import { createParallelPlot, createParallelPlotBuffers, createScatterClientDataView, createScatterPlot, type ResolvedPlotRenderer } from '@matthiaslettl/m-charts/plots';
 
 export interface ReplacementOptions {
   readonly chart: 'bubble' | 'heatmap' | 'parallel' | 'points';
@@ -7,8 +7,8 @@ export interface ReplacementOptions {
   /** Time between two replacements. Without it, they come as fast as the page takes them. */
   readonly everyMs?: number;
   readonly renderer: ResolvedPlotRenderer;
-  /** Which arrays later rows have again: the ones of X, all of them with other values, or X and Y by turns. */
-  readonly reuse?: 'all' | 'turns' | 'x';
+  /** Which arrays later rows have again: the ones of X, all of them with other values, also twice in a frame or in a client view, or X and Y by turns. */
+  readonly reuse?: 'all' | 'turns' | 'twice' | 'view' | 'x';
   readonly rowCount: number;
   /** Something else that happens with every replacement. */
   readonly also?: 'brush' | 'hover' | 'other count' | 'query' | 'resize' | 'select' | 'spec' | 'zoom';
@@ -81,7 +81,7 @@ interface Rows { readonly a: Float32Array; readonly b: Float32Array; readonly ro
 /** All rows of a version are in one band, so that a picture tells which version it shows, and whether it has rows of another one. */
 function createRows(version: number, rowCount: number, places: Float32Array, known: Rows | undefined, reuse: ReplacementOptions['reuse']): Rows {
   const a = reuse !== undefined && known ? known.a : places.slice(0, rowCount);
-  const b = reuse === 'all' && known ? known.b : new Float32Array(rowCount);
+  const b = (reuse === 'all' || reuse === 'twice' || reuse === 'view') && known ? known.b : new Float32Array(rowCount);
   const level = (version % BANDS + 0.5) / BANDS * 10;
   for (let row = 0; row < rowCount; row += 1) b[row] = level + (row % 7 - 3) / 40;
   return { a, b, rowCount };
@@ -129,9 +129,10 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
   const places = Float32Array.from({ length: rowCount }, (_, row) => (row * 7919 % rowCount) / rowCount * 10);
   let version = 0;
   let rows = createRows(version, rowCount, places, undefined, undefined);
+  const clientView = reuse === 'view' ? createScatterClientDataView({ ...toOptions(rows), fields: {} } as never) : undefined;
   const create = (isParallel ? createParallelPlot : createScatterPlot) as unknown as (host: HTMLElement, options: object) => Promise<Plot>;
   const plot = await create(host, {
-    ...toOptions(rows), renderer, ...!isParallel && { axisMode: 'xy', mode: 'pan', spec: specOf('B'), viewport: view, visualizationMode: chart },
+    ...toOptions(rows), ...clientView && { clientView: { view: clientView } }, renderer, ...!isParallel && { axisMode: 'xy', mode: 'pan', spec: specOf('B'), viewport: view, visualizationMode: chart },
   });
   let errors = 0;
   plot.on('renderstate', ({ state }) => { errors += Number(state === 'error'); });
@@ -176,7 +177,12 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
     }
     version += 1;
     rows = createRows(version, also === 'other count' && version % 2 ? Math.floor(rowCount * 0.7) : rowCount, places, rows, reuse);
-    plot.update({
+    if (reuse === 'twice') {
+      await new Promise(requestAnimationFrame);
+      plot.update(toOptions(rows));
+    }
+    if (clientView) clientView.updateFields({ b: clientView.dataset.fields.b! });
+    else plot.update({
       ...toOptions(rows),
       ...also === 'select' && { selectedSourceIndices: Uint32Array.of(version % 50, 100) },
       ...also === 'brush' && { brushIntervals: { b: { max: 5, min: 0 } } },
@@ -321,23 +327,66 @@ export async function replaceAfterLoss(chart: 'bubble' | 'heatmap') {
 }
 
 /** A listener that fails once, while rows are replaced. Returns whether it did. */
-export async function failInListener(chart: ReplacementOptions['chart'], renderer: ResolvedPlotRenderer, rowCount: number) {
+export async function failInListener(chart: ReplacementOptions['chart'], renderer: ResolvedPlotRenderer, rowCount: number, failing: string) {
   const create = (version: number) => chart === 'parallel' ? { buffers: createLines(rowCount, version) } : { columns: createColumns(rowCount, version) };
   const plot = await (chart === 'parallel' ? createLinePlot(createLines(rowCount, 0), renderer) : createScatter(createColumns(rowCount, 0), chart, renderer));
   await wait(500);
   let hasFailed = false;
+  let latest = 0;
   plot.on('metrics', ({ phase }) => {
-    if (hasFailed || chart !== 'parallel' && phase !== 'render') return;
+    // No rows come after the last ones to make up for it.
+    if (hasFailed || failing === 'buffer-upload' && latest < 9 || chart !== 'parallel' && phase !== failing) return;
     hasFailed = true;
     throw new Error('A listener failed.');
   });
   for (let version = 1; version <= 9; version += 1) {
+    latest = version;
     try { plot.update(create(version)); } catch { /* The application hears of it. */ }
     await (version < 6 ? wait(50) : nextTask());
   }
   await wait(700);
   dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
   return hasFailed;
+}
+
+/** Lets the graphics card seem to take a while for everything, so that pictures come in parts. */
+function slowDownWebgl(): void {
+  const { fenceSync, getSyncParameter } = WebGL2RenderingContext.prototype;
+  const starts = new WeakMap<WebGLSync, number>();
+  WebGL2RenderingContext.prototype.fenceSync = function (...given) {
+    const sync = fenceSync.apply(this, given);
+    if (sync) starts.set(sync, performance.now());
+    return sync;
+  };
+  WebGL2RenderingContext.prototype.getSyncParameter = function (sync, name) {
+    return performance.now() - (starts.get(sync) ?? 0) < 40 ? this.UNSIGNALED : getSyncParameter.call(this, sync, name) as unknown;
+  };
+}
+
+/** Switches from bubbles to points while the picture of other rows is in work, at several moments of it. Returns how many of the rows after that got no picture. */
+export async function switchToPoints(renderer: ResolvedPlotRenderer) {
+  slowDownWebgl();
+  const rows = [1, 5, 9].map((level) => createColumns(200_000, level));
+  const plot = await createScatter(rows[0]!, 'bubble', renderer);
+  let pictures = 0;
+  plot.on('metrics', ({ phase }) => { pictures += Number(phase === 'render'); });
+  let missing = 0;
+  for (const ms of [20, 35, 50, 65, 80, 95]) {
+    plot.update({ visualizationMode: 'bubble' });
+    await wait(250);
+    plot.update({ columns: { ...rows[1]! } });
+    await wait(ms);
+    plot.update({ viewport: { ...view, x: { ...range, max: 9 } } });
+    await wait(ms % 30 + 20);
+    plot.update({ visualizationMode: 'points', viewport: view });
+    await wait(5);
+    plot.update({ columns: { ...rows[2]! } });
+    pictures = 0;
+    await wait(1_500);
+    missing += Number(pictures === 0);
+  }
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+  return missing;
 }
 
 /** How many pictures of bubbles without all counts come when many rows replace others. */

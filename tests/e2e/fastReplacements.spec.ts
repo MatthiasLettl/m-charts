@@ -60,8 +60,10 @@ const cases: (Partial<ReplacementOptions> & Pick<ReplacementOptions, 'chart'>)[]
   { also: 'hover', chart: 'parallel' },
   // With WebGL2, only these take longer than a frame.
   ...(['other count', 'resize', 'select', 'spec', 'zoom'] as const).map((also) => ({ also, chart: 'bubble', renderer: 'webgl2' }) as const),
-  ...(['x', 'all', 'turns'] as const).map((reuse) => ({ chart: 'bubble', renderer: 'webgl2', reuse }) as const),
+  ...(['x', 'all', 'turns', 'twice', 'view'] as const).map((reuse) => ({ chart: 'bubble', renderer: 'webgl2', reuse }) as const),
   { chart: 'points', durationMs: 2_000, renderer: 'webgl2', rowCount: 5_000_000 },
+  ...(['twice', 'view'] as const).map((reuse) => ({ chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', reuse, rowCount: 2_000_000 }) as const),
+  { chart: 'heatmap', reuse: 'twice' },
   { also: 'query', chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', rowCount: 2_000_000 },
   { also: 'select', chart: 'parallel', renderer: 'webgl2' },
 ];
@@ -183,13 +185,22 @@ for (const chart of ['bubble', 'heatmap'] as const) {
   });
 }
 
-for (const [chart, renderer, rowCount] of [
-  ['points', 'webgpu', 5_000], ['heatmap', 'webgpu', 5_000], ['bubble', 'webgpu', 5_000], ['parallel', 'webgpu', 5_000], ['points', 'webgl2', 5_000], ['bubble', 'webgl2', 200_000],
+for (const [chart, renderer, rowCount, failing] of [
+  ['points', 'webgpu', 5_000, 'render'], ['heatmap', 'webgpu', 5_000, 'render'], ['bubble', 'webgpu', 5_000, 'render'], ['parallel', 'webgpu', 5_000, 'any'],
+  ['points', 'webgl2', 5_000, 'render'], ['bubble', 'webgl2', 200_000, 'render'], ['bubble', 'webgl2', 200_000, 'buffer-upload'],
 ] as const) {
-  test(`${renderer} ${chart}: pictures go on after a listener has failed`, async ({ page }) => {
+  test(`${renderer} ${chart}: pictures go on after a listener has failed with ${failing}`, async ({ page }) => {
     await open(page);
-    const settings = { chart, fixture, renderer, rowCount };
-    expect(await page.evaluate(async ({ chart, fixture, renderer, rowCount }) => (await import(fixture)).failInListener(chart, renderer, rowCount), settings)).toBe(true);
+    const settings = { chart, failing, fixture, renderer, rowCount };
+    expect(await page.evaluate(async ({ chart, failing, fixture, renderer, rowCount }) => (await import(fixture)).failInListener(chart, renderer, rowCount, failing), settings)).toBe(true);
+    expect(await readPicture(page)).toEqual([9]);
+  });
+}
+
+for (const renderer of renderers) {
+  test(`${renderer}: points follow the bubbles of rows whose picture is in work`, async ({ page }) => {
+    await open(page);
+    expect(await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).switchToPoints(renderer), { fixture, renderer })).toBe(0);
     expect(await readPicture(page)).toEqual([9]);
   });
 }

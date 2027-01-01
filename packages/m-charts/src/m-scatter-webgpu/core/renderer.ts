@@ -1118,7 +1118,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const options = this.latestOptions;
     const mode = normalizeFastScatterVisualizationMode(options.visualizationMode);
     if (mode === 'points' || this.canvasSize.width === 0 || this.canvasSize.height === 0) return;
-    this.waitingCounts.count(options, mode, this.getPlotRects(options));
+    this.waitingCounts.count(options, mode, (given) => this.getPlotRects(given));
   }
 
   private getPlotRects(options: FastScatterControllerOptions): readonly FastScatterPlotRect[] {
