@@ -147,10 +147,21 @@ const sharedPlaceholder = values();
 // That also holds when the described values come again.
 for (const placeholder of [undefined, null, values(), sharedPlaceholder]) {
   const described = { a: sharedValues, b: placeholder, d: placeholder };
-  const lazyColumns = { x: values(), y: new Proxy(described, { get: (target, key) => key === 'a' ? target.a : undescribed }) as unknown as Record<string, Float32Array> };
+  // Nothing else may be read before a plot shows it.
+  let isLoaded = false;
+  const lazyColumns = { x: values(), y: new Proxy(described, {
+    get: (target, key) => {
+      if (key === 'a') return target.a;
+      assert.ok(isLoaded);
+      return undescribed;
+    },
+  }) as unknown as Record<string, Float32Array> };
   const ownLazy = new OwnArrays<typeof lazyColumns>();
-  ownLazy.check({ x: values(), y: { a: sharedValues, b: sharedPlaceholder } }, lazyColumns, true, proxyPaths);
-  const ownOfLazy = ownLazy.take(lazyColumns, [['x'], ['y', 'a'], ['y', 'b']]);
+  ownLazy.check({ x: values(), y: { a: sharedValues, b: sharedPlaceholder } }, lazyColumns, true, [['x'], ['y', 'a']]);
+  const ownOfLazy = ownLazy.take(lazyColumns, [['x'], ['y', 'a']]);
+  ownLazy.check({ x: values(), y: { a: sharedValues } }, ownOfLazy, true, [['x'], ['y', 'a']]);
+  ownLazy.take(ownOfLazy, [['x'], ['y', 'a']]);
+  isLoaded = true;
   const nextOfLazy = ownLazy.take(ownOfLazy, [['x'], ['y', 'a'], ['y', 'c'], ['y', 'd']]);
   for (const { y } of [ownOfLazy, nextOfLazy]) {
     assert.deepEqual(y.a, sharedValues);
