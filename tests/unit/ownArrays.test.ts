@@ -129,9 +129,18 @@ for (const own of [ownOfNamed.y.constructor, ownOfNamed.y.toString]) {
 }
 assert.equal(ownOfNamed.size, sharedValues);
 
-// A proxy can name columns without describing them.
-const proxy = new Proxy({ x: sharedValues }, { ownKeys: () => ['x', 'late'] });
-assert.equal(new OwnArrays<typeof proxy>().check(proxy, proxy, true), true);
+// A proxy can have columns without describing them, and a copy has them as well.
+const undescribed = values();
+const proxy = { x: values(), y: new Proxy({ a: sharedValues } as Record<string, Float32Array>, { get: (target, key) => key === 'b' ? undescribed : target[key as string], ownKeys: () => ['a', 'b'] }) };
+const proxyPaths = [['x'], ['y', 'a'], ['y', 'b'], ['y', 'missing']];
+const ownProxy = new OwnArrays<typeof proxy>();
+assert.equal(ownProxy.check({ x: values(), y: { a: sharedValues } }, proxy, true, proxyPaths), true);
+const ownOfProxy = ownProxy.take(proxy, proxyPaths);
+assert.deepEqual(ownOfProxy.y.a, sharedValues);
+assert.notEqual(ownOfProxy.y.a, sharedValues);
+assert.equal(ownOfProxy.y.b, undescribed);
+assert.equal(ownOfProxy.y.missing, undefined);
+assert.equal(new OwnArrays<typeof proxy>().check({ x: values(), y: { a: undescribed } }, proxy, true, proxyPaths), true);
 
 // Copies that come again lead to what was given first.
 const again = ownDerived.take(ownOfDerived);

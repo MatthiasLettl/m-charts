@@ -12,6 +12,11 @@ function replaceArrays<T extends object>(source: T, replace: (values: NumberView
   // Columns can have the names that every object has.
   const own = Object.assign(Object.create(null) as PropertyDescriptorMap, Object.getOwnPropertyDescriptors(source));
   const inherited = listInherited(source, own);
+  for (const [key] of paths) {
+    // Proxies can have columns without describing them.
+    const value: unknown = key === undefined || key in own || key in inherited ? undefined : source[key as keyof T];
+    if (value !== undefined) inherited[key!] = { configurable: true, enumerable: true, value, writable: true };
+  }
   let isChanged = false;
   for (const properties of [own, inherited]) {
     for (const [key, { enumerable = true, value: known }] of Object.entries(properties)) {
