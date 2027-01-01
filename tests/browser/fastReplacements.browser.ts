@@ -7,8 +7,8 @@ export interface ReplacementOptions {
   /** Time between two replacements. Without it, they come as fast as the page takes them. */
   readonly everyMs?: number;
   readonly renderer: ResolvedPlotRenderer;
-  /** Which arrays later rows have again: the ones of X, or all of them with other values. */
-  readonly reuse?: 'all' | 'x';
+  /** Which arrays later rows have again: the ones of X, all of them with other values, or X and Y by turns. */
+  readonly reuse?: 'all' | 'turns' | 'x';
   readonly rowCount: number;
   /** Something else that happens with every replacement. */
   readonly also?: 'brush' | 'hover' | 'other count' | 'query' | 'resize' | 'select' | 'spec' | 'zoom';
@@ -165,6 +165,11 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
         plot.update({ hoverSourceIndex: 1 });
         await wait(100);
       }
+    }
+    if (reuse === 'turns') {
+      rows = { ...rows, a: rows.a.slice() };
+      plot.update(toOptions(rows));
+      await nextTask();
     }
     version += 1;
     rows = createRows(version, also === 'other count' && version % 2 ? Math.floor(rowCount * 0.7) : rowCount, places, rows, reuse);

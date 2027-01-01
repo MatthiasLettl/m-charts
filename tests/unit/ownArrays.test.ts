@@ -40,6 +40,17 @@ assert.equal(find(first), first);
 assert.equal(own.giveBack(), null);
 assert.equal(own.take(next), next);
 
+// Arrays that take turns: the next rows always have another one again.
+const [a, b] = [create(values(), values()), create(values(), values())];
+own.check(a, create(a.x, b.y.value!), true);
+const second = own.take(create(b.x, b.y.value!));
+assert.equal(second.x, b.x);
+assert.equal(own.check(second, create(values(), b.y.value!), true), true);
+const third = own.take(create(b.x, a.y.value!));
+assert.equal(own.check(third, create(b.x, a.y.value!), true), false);
+assert.notEqual(own.giveBack(), null);
+assert.equal(own.take(b), b);
+
 // Two names of one array need one copy.
 own.check(first, create(first.x, first.x), true);
 const twice = own.take(create(first.x, first.x));

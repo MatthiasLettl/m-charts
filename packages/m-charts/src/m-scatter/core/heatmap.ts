@@ -27,7 +27,8 @@ const rowsByAggregation = new WeakMap<FastScatterHeatmapSubplotAggregation, Heat
 /** Has a heat map look up its rows in other arrays with the same values. `find` leaves what it does not know as it is. */
 export function replaceHeatmapArrays(aggregation: FastScatterHeatmapSubplotAggregation, find: <V>(values: V) => V): void {
   const rows = rowsByAggregation.get(aggregation);
-  if (rows !== undefined) rowsByAggregation.set(aggregation, { ...rows, columns: find(rows.columns), yValues: find(rows.yValues) });
+  if (rows === undefined) return;
+  rowsByAggregation.set(aggregation, { ...rows, columns: find(rows.columns), sourceIndex: find(rows.sourceIndex), yValues: find(rows.yValues) });
 }
 
 /** What a heat map has counted, for a pass that only adds the rows after them. */

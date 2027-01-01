@@ -1083,7 +1083,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   getAggregation(): FastScatterAggregationSet | null {
-    if (this.latestCounts?.options === this.latestOptions) return this.latestCounts.aggregation;
+    if (this.latestCounts !== null && hasSameCounts(this.latestCounts.options, this.latestOptions)) return this.latestCounts.aggregation;
     // The counts belong to the rows before.
     return this.waiting === null ? this.aggregation : null;
   }
@@ -1118,7 +1118,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const options = this.latestOptions;
     const mode = normalizeFastScatterVisualizationMode(options.visualizationMode);
     if (mode === 'points' || options.aggregation !== undefined || this.canvasSize.width === 0 || this.canvasSize.height === 0 ||
-      this.latestCounts?.options === options) return;
+      (this.latestCounts !== null && hasSameCounts(this.latestCounts.options, options))) return;
     const request = createAggregationRequest(options, mode, this.getPlotRects(options));
     this.latestCounts = { aggregation: runNow(new ScatterAggregationProvider().start(options.columns, request)), options };
   }
@@ -4294,6 +4294,13 @@ function areViewportsEqual(
     return firstRange !== undefined && secondRange !== undefined &&
       firstRange.min === secondRange.min && firstRange.max === secondRange.max;
   });
+}
+
+/** Whether the counts are the same, as after another row under the pointer. A new size forgets them. */
+function hasSameCounts(known: FastScatterControllerOptions, next: FastScatterControllerOptions): boolean {
+  return known === next || (getRows(known, 'selectedSourceIndices') === getRows(next, 'selectedSourceIndices') && ([
+    'aggregation', 'columns', 'focusedPlotId', 'heatmapBinSizePx', 'navigatorCssPx', 'spec', 'viewport', 'visualizationMode',
+  ] as const).every((key) => known[key] === next[key]));
 }
 
 function createAggregationRequest(

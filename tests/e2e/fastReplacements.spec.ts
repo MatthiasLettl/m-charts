@@ -52,7 +52,7 @@ for (const chart of ['points', 'heatmap', 'bubble', 'parallel'] as const) {
 
 const cases: (Partial<ReplacementOptions> & Pick<ReplacementOptions, 'chart'>)[] = [
   ...(['points', 'heatmap', 'parallel'] as const).flatMap((chart) => [
-    { also: 'other count', chart }, { also: 'resize', chart }, { also: 'select', chart }, { chart, reuse: 'x' }, { chart, reuse: 'all' },
+    { also: 'other count', chart }, { also: 'resize', chart }, { also: 'select', chart }, { chart, reuse: 'x' }, { chart, reuse: 'all' }, { chart, reuse: 'turns' },
   ] as const),
   ...(['points', 'heatmap'] as const).flatMap((chart) => [{ also: 'query', chart }, { also: 'spec', chart }, { also: 'zoom', chart }] as const),
   { also: 'hover', chart: 'parallel' },

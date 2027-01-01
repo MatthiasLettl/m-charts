@@ -13,6 +13,8 @@ should remain unchanged.
 - Parallel coordinates with WebGPU report the rows that `update({ buffers, selectedSourceIndices })`
   selects. Before, they drew them, but reported none. Buffers without a selection no longer
   show the selected rows of the buffers before.
+- With WebGPU and WebGL2, preselected rows that came with the buffers of parallel coordinates
+  change together with them.
 - The guides explain how to show a
   [moving time window](https://m-charts.matthiaslettl.com/docs/guides/streaming/#show-a-moving-time-window)
   without replacing all rows.

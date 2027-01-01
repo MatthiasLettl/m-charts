@@ -30,22 +30,28 @@ function listMemory(source: object): readonly ArrayBufferLike[] {
 /**
  * An application may pass new columns with the same arrays, and other values in them. Rows that
  * still wait for their picture then need arrays of their own, or they never get one while the
- * values keep changing. Only arrays that did come again are copied.
+ * values keep changing. Only arrays that did come again are copied, unless they take turns: then
+ * the next rows always bring another one, and all arrays are copied.
  */
 export class OwnArrays<T extends object> {
   private reused = new WeakSet<ArrayBufferLike>();
+  /** How often arrays came again that had not done so before. */
+  private surprises = 0;
   /** What was given, by what stands in for it: each array, and the columns. */
   private originals = new Map<unknown, unknown>();
 
   /** Whether columns and the ones after them have memory in common. `isNeeded` has `take` copy it from now on. */
   check(columns: T, next: T, isNeeded: boolean): boolean {
     const known = new Set(listMemory(columns));
-    let isShared = false;
+    let [isShared, isSurprise] = [false, false];
     for (const memory of listMemory(next)) {
       if (!known.has(memory)) continue;
       isShared = true;
-      if (isNeeded) this.reused.add(memory);
+      if (!isNeeded || this.reused.has(memory)) continue;
+      this.reused.add(memory);
+      isSurprise = true;
     }
+    if (isSurprise) this.surprises += 1;
     return isShared;
   }
 
@@ -53,7 +59,7 @@ export class OwnArrays<T extends object> {
     this.originals = new Map();
     const copies = new Map<NumberView, NumberView>();
     const own = replaceArrays(columns, (values) => {
-      if (!this.reused.has(values.buffer)) return values;
+      if (this.surprises < 2 && !this.reused.has(values.buffer)) return values;
       const copy = copies.get(values) ?? values.slice();
       copies.set(values, copy);
       this.originals.set(copy, values);
@@ -67,6 +73,7 @@ export class OwnArrays<T extends object> {
   giveBack(): (<V>(values: V) => V) | null {
     const { originals } = this;
     this.reused = new WeakSet();
+    this.surprises = 0;
     this.originals = new Map();
     return originals.size === 0 ? null : <V>(values: V) => (originals.get(values) as V | undefined) ?? values;
   }
