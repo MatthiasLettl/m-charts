@@ -63,7 +63,7 @@ import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../
 import { getStreamPreviewMs, ScatterAggregationProvider, type ScatterAggregationHelp } from '../../m-scatter/core/aggregationProvider.js';
 import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
-import { createAggregationRequest, getColumnPaths, MAX_WAITING_ROWS, takeColumns, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
+import { createAggregationRequest, MAX_WAITING_ROWS, takeColumns, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
 import { extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { findOwnSource, findRowNumbers } from '../../plot-engine/core/rowNumbers.js';
@@ -90,7 +90,7 @@ import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
 import { addWork, NO_WORK, usualSpeed, WorkSpeed, type Work } from './workSpeed.js';
 import { hasOwnColors, hasOwnForms } from '../../m-scatter/core/pointStyles.js';
-import { getStylePainting, hasSameStyles, isStyleGetter } from '../../xy-plot/core/styleColumns.js';
+import { getStylePainting, hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import type {
   FastScatterWebgpuAggregationBackend,
   FastScatterWebgpuDiagnostics,
@@ -424,7 +424,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private awaitsPicture = false;
   /** Whether the arrays of `options` can have other values by now, as an application may fill them again. */
   private isRefilled = false;
-  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(isStyleGetter);
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
   /** Whether the rows that wait are not valid. Only others get another try. */
   private isRejected = false;
   /** Counts for a query about rows that are not on the graphics card yet. */
@@ -655,7 +655,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.waiting = { clientView, options };
     this.nameMode();
     if (this.clientViewEvaluation === null && options.columns !== columns) {
-      if (this.ownArrays.check(this.options.columns, options.columns, this.isRebuilding || this.awaitsPicture, getColumnPaths(this.options.spec), getColumnPaths(options.spec)) && !this.isRefilled) {
+      if (this.ownArrays.check(this.options.columns, options.columns, this.isRebuilding || this.awaitsPicture) && !this.isRefilled) {
         // A picture could mix their old values with the new ones.
         this.isRefilled = true;
         this.cancelExactFrame();
@@ -682,7 +682,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.clientViewEvaluation = waiting.clientView ?? this.clientViewEvaluation;
     this.options = waiting.options;
     if (this.clientViewEvaluation === null) {
-      this.options = extendWithRows(this.options, { columns: takeColumns(this.ownArrays, this.options) });
+      this.options = extendWithRows(this.options, { columns: takeColumns(this.ownArrays, this.options.columns) });
       this.sourceColumns = this.options.columns;
     }
     this.waitingCounts.move(waiting.options, this.options);

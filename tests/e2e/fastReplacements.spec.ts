@@ -60,10 +60,10 @@ const cases: (Partial<ReplacementOptions> & Pick<ReplacementOptions, 'chart'>)[]
   { also: 'hover', chart: 'parallel' },
   // With WebGL2, only these take longer than a frame.
   ...(['other count', 'resize', 'select', 'spec', 'zoom'] as const).map((also) => ({ also, chart: 'bubble', renderer: 'webgl2' }) as const),
-  ...(['x', 'all', 'computed', 'turns', 'twice', 'view'] as const).map((reuse) => ({ chart: 'bubble', renderer: 'webgl2', reuse }) as const),
+  ...(['x', 'all', 'turns', 'twice', 'view'] as const).map((reuse) => ({ chart: 'bubble', renderer: 'webgl2', reuse }) as const),
   { chart: 'points', durationMs: 2_000, renderer: 'webgl2', rowCount: 5_000_000 },
-  ...(['getter', 'twice', 'view'] as const).map((reuse) => ({ chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', reuse, rowCount: 2_000_000 }) as const),
-  { chart: 'heatmap', reuse: 'computed' }, { chart: 'heatmap', reuse: 'twice' },
+  ...(['twice', 'view'] as const).map((reuse) => ({ chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', reuse, rowCount: 2_000_000 }) as const),
+  { chart: 'heatmap', reuse: 'twice' },
   { also: 'query', chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', rowCount: 2_000_000 },
   { also: 'select', chart: 'parallel', renderer: 'webgl2' },
 ];
@@ -72,6 +72,13 @@ for (const options of cases) {
     const { pictures, ...result } = await replaceFast(page, options);
     expect(result).toMatchObject({ ...right, errors: 0, ...options.also === 'select' && options.chart === 'parallel' && { selectedCount: 2 } });
     expect(pictures).toBeGreaterThan(3);
+  });
+}
+
+for (const [chart, reuse, rowCount] of [['bubble', 'computed', 200_000], ['heatmap', 'getter', 2_000_000]] as const) {
+  test(`webgl2 ${chart}: the latest rows show up when they come from a class (${reuse})`, async ({ page }) => {
+    // Such rows never wait, so that the chart can stand still until they pause.
+    expect(await replaceFast(page, { chart, renderer: 'webgl2', reuse, rowCount })).toMatchObject({ ...right, errors: 0 });
   });
 }
 

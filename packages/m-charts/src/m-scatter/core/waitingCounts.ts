@@ -1,37 +1,40 @@
 import { defineRows, getRows } from '../../client-data-view/core/rowList.js';
 import type { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
+import { isStyleGetter } from '../../xy-plot/core/styleColumns.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
-import { hasOwnColors, hasOwnForms } from './pointStyles.js';
 import { invalidateScatterRows } from './sourceSelection.js';
 import type { FastScatterPlotRect } from './transforms.js';
 import type {
-  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterControllerOptions, FastScatterPlotSpec, FastScatterPointColumns,
+  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterControllerOptions, FastScatterPointColumns,
 } from './types.js';
 
 /** The pointer finds nothing in more rows that wait for their picture, as the page would stand still for their counts. */
 export const MAX_WAITING_ROWS = 2_000_000;
 
-/** Where the columns have what a picture needs, see `OwnArrays`. */
-export const getColumnPaths = ({ plots }: FastScatterPlotSpec): readonly (readonly string[])[] =>
-  [['activeMask'], ['sourceIndex'], ['x'], ...plots.map(({ yKey }) => ['y', yKey])];
+const COLUMNS = ['activeMask', 'color', 'colorFormat', 'opacity', 'rotation', 'rotationRadians', 'shape', 'size', 'sourceIndex', 'x', 'xOrder', 'y'] as const;
 
-/** The styles that a picture reads. Cells and bubbles have their colors from their counts, and inherited styles only count next to those of the columns themselves. */
-function getStyleKeys({ columns, visualizationMode }: FastScatterControllerOptions): readonly (readonly string[])[] {
-  if (visualizationMode === 'bubble' || visualizationMode === 'heatmap') return [];
-  return [
-    ...(hasOwnColors(columns) ? [['color'], ['colorFormat'], ['opacity']] : []),
-    ...(hasOwnForms(columns) ? [['rotation', 'rotationRadians'], ['shape'], ['size']] : []),
-  ];
+/** Whether rows are arrays in plain objects, so that they can have copies while an application fills its arrays again. What getters, classes or proxies give can change at any time. */
+export function hasPlainColumns({ columns, spec }: FastScatterControllerOptions): boolean {
+  return isPlain(columns, COLUMNS) && isPlain(columns.y, spec.plots.map(({ yKey }) => yKey));
+}
+
+function isPlain<T extends object>(source: T, keys: readonly (keyof T & string)[]): boolean {
+  const prototype: unknown = Object.getPrototypeOf(source);
+  const properties = Object.getOwnPropertyDescriptors(source) as Record<string, PropertyDescriptor>;
+  // Styles of a client view are written once something reads them, and then stay the same.
+  return (prototype === Object.prototype || prototype === null) && Object.values(properties).every(({ get }) => get === undefined || isStyleGetter(get as () => unknown)) &&
+    keys.every((key) => {
+      const property = Object.hasOwn(properties, key) ? properties[key] : undefined;
+      return property?.get !== undefined || property?.value === source[key];
+    });
 }
 
 /** Columns that stay as they are while an application fills its arrays again. */
-export function takeColumns(ownArrays: OwnArrays<FastScatterPointColumns>, options: FastScatterControllerOptions): FastScatterPointColumns {
-  const columns = ownArrays.take(options.columns, getColumnPaths(options.spec), getStyleKeys(options));
-  if (columns === options.columns) return columns;
-  const { sourceIndex } = columns;
+export function takeColumns(ownArrays: OwnArrays<FastScatterPointColumns>, given: FastScatterPointColumns): FastScatterPointColumns {
+  const columns = ownArrays.take(given);
   // The array comes back later, with other numbers than the ones that were looked at.
-  if (sourceIndex !== undefined) invalidateScatterRows(ownArrays.getGiven(sourceIndex));
+  if (columns !== given && columns.sourceIndex !== undefined) invalidateScatterRows(ownArrays.getGiven(columns.sourceIndex));
   return columns;
 }
 

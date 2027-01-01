@@ -25,10 +25,10 @@ import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
-import { hasSameStyles, isStyleGetter } from '../../xy-plot/core/styleColumns.js';
+import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
 import { replaceAggregationArrays } from './aggregation.js';
-import { getColumnPaths, MAX_WAITING_ROWS, takeColumns, WaitingCounts } from './waitingCounts.js';
+import { hasPlainColumns, MAX_WAITING_ROWS, takeColumns, WaitingCounts } from './waitingCounts.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from './bubbleLayer.js';
@@ -370,7 +370,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** What changed while options waited. The same objects can come back with other values. */
   private changedWaiting = { selection: false, spec: false };
   private readonly waitingCounts = new WaitingCounts();
-  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(isStyleGetter);
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
   /** Whether the current rows have a picture with all of them or their counts. */
   private picture: 'due' | 'started' | 'shown' = 'due';
   /** The current rows had to wait, so that others probably follow. */
@@ -536,9 +536,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
     // While points only show a sample of their rows, the one of newer rows can follow at once. Rows that had to wait can have
     // arrays of their own. With those of an application again, several updates in a frame would take turns with them.
     // Without a size or a page that shows it, no picture comes that rows could wait for.
-    if (this.waiting !== null || (this.canShow && replacesRows && (this.picture === 'due' ? this.hadToWait : this.picture === 'started' && !(this.sample !== null && this.showsPoints)))) {
-      this.wait(extendWithRows(this.latestOptions, options));
-      return;
+    const isBusy = this.canShow && replacesRows && (this.picture === 'due' ? this.hadToWait : this.picture === 'started' && !(this.sample !== null && this.showsPoints));
+    if (this.waiting !== null || isBusy) {
+      const latest = extendWithRows(this.latestOptions, options);
+      if (this.waiting !== null || (hasPlainColumns(this.options) && hasPlainColumns(latest))) {
+        this.wait(latest);
+        return;
+      }
     }
     const focusedPlotChanged =
       options.focusedPlotId !== undefined &&
@@ -706,7 +710,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const { columns, spec } = options;
     for (const { yKey } of spec.plots) checkYColumn(columns.y[yKey], yKey);
     let isRefilled = false;
-    const { columns: shown, spec: shownSpec } = this.options;
+    const { columns: shown } = this.options;
     const { columns: latestColumns, spec: latestSpec } = this.latestOptions;
     const { changedWaiting } = this;
     if (spec !== latestSpec) changedWaiting.spec = true;
@@ -715,7 +719,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (columns !== latestColumns || spec !== latestSpec || isOtherSelection) this.waitingCounts.forget();
     if (columns !== latestColumns) {
       isRefilled = (boundScatterColumns.has(columns) ? hasRenewedValues(shown, columns) : columns === shown || !continues(columns, shown)) &&
-        this.ownArrays.check(shown, columns, true, getColumnPaths(shownSpec), getColumnPaths(spec));
+        this.ownArrays.check(shown, columns, true);
       if (columns === shown && !boundScatterColumns.has(columns)) {
         isRefilled = true;
         this.ownArrays.copyAll();
@@ -723,7 +727,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     this.waiting = options;
     // A picture could mix the old values of arrays with the new ones.
-    if (isRefilled || !this.canShow) this.takeWaiting();
+    if (isRefilled || !this.canShow || !hasPlainColumns(options)) this.takeWaiting();
     else if (this.picture !== 'started') this.scheduleDraw();
   }
 
@@ -734,7 +738,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.picture = 'due';
     this.hadToWait = false;
     // Without a picture, only the rows so far need a copy, so that they count as new.
-    const columns = this.canShow || waiting.columns === this.options.columns ? takeColumns(this.ownArrays, waiting) : waiting.columns;
+    const columns = this.canShow || waiting.columns === this.options.columns ? takeColumns(this.ownArrays, waiting.columns) : waiting.columns;
     if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
     const options = extendWithRows(waiting, { columns });
     this.waitingCounts.move(waiting, options);
