@@ -654,6 +654,24 @@ const document = installDomGlobals();
   plot.dispose();
 }
 
+// A selection that comes with other rows belongs to them, also without a renderer that has to look for it.
+{
+  const renderers: MockRenderer[] = [];
+  const plot = createParallelEngine(new FakeElement(document) as unknown as HTMLElement, { buffers: createBuffers(), selectedVisualUpdateDelayMs: 0 }, {
+    hoverRendererFactory: () => new MockHoverRenderer(),
+    rendererFactory: () => { renderers.push(new MockRenderer()); return renderers.at(-1)!; },
+  });
+  const reported: number[] = [];
+  plot.on('selectionchange', ({ selectedCount }) => { reported.push(selectedCount); });
+  plot.update({ buffers: createBuffers(), selectedSourceIndices: Uint32Array.of(1) });
+  assert.deepEqual([...plot.commands.getStateSnapshot().selectedSourceIndices], [1]);
+  assert.deepEqual(reported, [1]);
+  assert.deepEqual(renderers.at(-1)!.selectedUpdates.map((rows) => [...rows]), [[1]]);
+  plot.update({ buffers: createBuffers() });
+  assert.deepEqual([...plot.commands.getStateSnapshot().selectedSourceIndices], [], 'the next rows are other ones');
+  plot.dispose();
+}
+
 // The canvas keeps the picture of earlier rows until the one of the next. Nothing of a hover or a selection may go from one to the other.
 {
   class LateRenderer extends MockRenderer {

@@ -1547,8 +1547,7 @@ export function createParallelEngine(
           emitter.emit('brushcommit', event as ParallelFastBrushEvent & { phase: 'commit' });
           emitter.emit('brushchange', event);
         }
-        if (activeBrushes.length === 0 && nextSelected !== undefined && (optionsState.deferSelectionUntilRenderer ||
-          (previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined))) {
+        if (activeBrushes.length === 0 && nextSelected !== undefined) {
           // These rows come with their selection. Other rows of a client view keep it, as `updateClientViewBuffers` does.
           selectionRequestSequence += 1;
           brushed = null;

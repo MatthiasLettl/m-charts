@@ -11,7 +11,6 @@ import {
   normalizeFastScatterVisualizationMode,
   rectToDevicePixels,
   resolveFastScatterHeatmapBorderAlpha,
-  type FastScatterAggregationRequest,
   type FastScatterAggregationSet,
   type FastScatterHeatmapSubplotAggregation,
   type FastScatterControllerOptions,
@@ -64,10 +63,11 @@ import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../
 import { getStreamPreviewMs, ScatterAggregationProvider, type ScatterAggregationHelp } from '../../m-scatter/core/aggregationProvider.js';
 import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
-import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
+import { createAggregationRequest, MAX_WAITING_ROWS, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
+import { extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { findOwnSource, findRowNumbers } from '../../plot-engine/core/rowNumbers.js';
-import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
 import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../m-scatter/core/cachedView.js';
@@ -316,8 +316,6 @@ const addStep = (total: FrameWork, { speed, work }: FrameStep): FrameWork => new
 const addFrame = (first: FrameWork, second: FrameWork): FrameWork =>
   [...second].reduce((total, [speed, work]) => addStep(total, { speed, work }), first);
 const getStepMs = ({ speed, work }: FrameStep): number => speed.getMs(work);
-/** The pointer has the cells of this many rows counted at once, if they still wait for their picture. */
-const MAX_WAITING_ROWS = 2_000_000;
 
 interface CachedFrameSnapshot {
   /** Whether it shows points of `rowCount` rows, and more of them can go on top. */
@@ -429,7 +427,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   /** Whether the rows that wait are not valid. Only others get another try. */
   private isRejected = false;
   /** Counts for a query about rows that are not on the graphics card yet. */
-  private latestCounts: { readonly aggregation: FastScatterAggregationSet; readonly options: FastScatterControllerOptions } | null = null;
+  private readonly waitingCounts = new WaitingCounts();
   private settling: (() => void)[] = [];
   private coalescedFrameCount = 0;
   private submittedFrameCount = 0;
@@ -571,7 +569,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (rebuild) {
       this.deleteAggregateResources();
       this.forgetCounts();
-      this.latestCounts = null;
+      this.waitingCounts.forget();
       this.pointCapacity = normalizePointCapacity(this.rendererOptions.pointCapacity, this.options.columns.x.length);
     }
     // Counts read the columns as they are.
@@ -649,7 +647,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const { columns, spec } = this.latestOptions;
     if (options.columns !== columns || options.spec !== spec) this.isRejected = false;
     // The same object can come back later with other values.
-    if (options.columns !== columns) this.latestCounts = null;
+    if (options.columns !== columns) this.waitingCounts.forget();
     this.waiting = { clientView, options };
     this.nameMode();
     if (this.clientViewEvaluation === null && options.columns !== columns) {
@@ -683,7 +681,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.options = extendWithRows(this.options, { columns: this.ownArrays.take(this.options.columns) });
       this.sourceColumns = this.options.columns;
     }
-    if (this.latestCounts !== null && hasSameCounts(this.latestCounts.options, waiting.options)) this.latestCounts = { ...this.latestCounts, options: this.options };
+    this.waitingCounts.move(waiting.options, this.options);
     this.pointCapacity = normalizePointCapacity(this.rendererOptions.pointCapacity, this.options.columns.x.length);
     this.forgetCounts();
     this.aggregationProvider.forgetSelection();
@@ -714,7 +712,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.rebuildWaiting();
       return;
     }
-    this.latestCounts = null;
+    this.waitingCounts.forget();
     const { gpu } = this;
     const find = this.ownArrays.giveBack();
     if (find === null || gpu === null) return;
@@ -1062,7 +1060,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ? Math.max(1, Math.floor(this.heightCssPx * this.devicePixelRatio))
       : 0;
     this.canvasSize = { height, width };
-    this.latestCounts = null;
+    this.waitingCounts.forget();
     // A canvas that changes its size is empty, so it keeps its picture until the next one.
     if (width === 0 || height === 0 || !this.hasPicture) this.sizeCanvas();
     this.cancelExactFrame();
@@ -1086,9 +1084,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   getAggregation(): FastScatterAggregationSet | null {
-    if (this.latestCounts !== null && hasSameCounts(this.latestCounts.options, this.latestOptions)) return this.latestCounts.aggregation;
-    // The counts belong to the rows before.
-    return this.waiting === null ? this.aggregation : null;
+    // The other counts belong to the rows before.
+    return this.waitingCounts.get(this.latestOptions) ?? (this.waiting === null ? this.aggregation : null);
   }
 
   /** @internal Counts right away what would otherwise wait for the next frames. */
@@ -1120,10 +1117,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private countLatest(): void {
     const options = this.latestOptions;
     const mode = normalizeFastScatterVisualizationMode(options.visualizationMode);
-    if (mode === 'points' || options.aggregation !== undefined || this.canvasSize.width === 0 || this.canvasSize.height === 0 ||
-      (this.latestCounts !== null && hasSameCounts(this.latestCounts.options, options))) return;
-    const request = createAggregationRequest(options, mode, this.getPlotRects(options));
-    this.latestCounts = { aggregation: runNow(new ScatterAggregationProvider().start(options.columns, request)), options };
+    if (mode === 'points' || this.canvasSize.width === 0 || this.canvasSize.height === 0) return;
+    this.waitingCounts.count(options, mode, this.getPlotRects(options));
   }
 
   private getPlotRects(options: FastScatterControllerOptions): readonly FastScatterPlotRect[] {
@@ -1360,7 +1355,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
     this.rebuildVersion += 1;
     this.waiting = null;
-    this.latestCounts = null;
+    this.waitingCounts.forget();
     this.settleRebuilds();
     if (this.animationFrame !== 0) {
       globalThis.cancelAnimationFrame(this.animationFrame);
@@ -3357,12 +3352,6 @@ function clampByte(value: number): number {
   return Math.max(0, Math.min(255, Math.round(value)));
 }
 
-function normalizeHeatmapBinSize(value: number | undefined): number {
-  return value === undefined || !Number.isFinite(value)
-    ? 12
-    : Math.max(1, Math.floor(value));
-}
-
 export function createFastScatterWebgpuSelectedBitset(
   pointIndices: Uint32Array,
   pointCount: number,
@@ -4297,32 +4286,6 @@ function areViewportsEqual(
     return firstRange !== undefined && secondRange !== undefined &&
       firstRange.min === secondRange.min && firstRange.max === secondRange.max;
   });
-}
-
-/** Whether the counts are the same, as after another row under the pointer. A new size forgets them. */
-function hasSameCounts(known: FastScatterControllerOptions, next: FastScatterControllerOptions): boolean {
-  return known === next || (getRows(known, 'selectedSourceIndices') === getRows(next, 'selectedSourceIndices') && ([
-    'aggregation', 'columns', 'focusedPlotId', 'heatmapBinSizePx', 'navigatorCssPx', 'spec', 'viewport', 'visualizationMode',
-  ] as const).every((key) => known[key] === next[key]));
-}
-
-function createAggregationRequest(
-  options: FastScatterControllerOptions, mode: 'bubble' | 'heatmap', plotRects: readonly FastScatterPlotRect[],
-): FastScatterAggregationRequest {
-  const common = {
-    hoverSourceIndex: null,
-    subplots: options.spec.plots.flatMap((plot, index) => {
-      const rect = plotRects[index];
-      const yRange = options.viewport.yByPlot[plot.id];
-      return rect === undefined || yRange === undefined
-        ? []
-        : [{ plotHeightPx: rect.heightCssPx, plotId: plot.id, plotWidthPx: rect.widthCssPx, yKey: plot.yKey, yRange }];
-    }),
-    xRange: options.viewport.x,
-  };
-  return defineRows(mode === 'bubble' ? { ...common, mode } : {
-    ...common, mode, heatBinPx: normalizeHeatmapBinSize(options.heatmapBinSizePx),
-  }, 'selectedSourceIndices', getRows(options, 'selectedSourceIndices') ?? new Uint32Array(0));
 }
 
 function areThemesEqual(

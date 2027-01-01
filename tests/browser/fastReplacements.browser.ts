@@ -13,7 +13,7 @@ export interface ReplacementOptions {
   /** Something else that happens with every replacement. */
   readonly also?: 'brush' | 'hover' | 'other count' | 'query' | 'resize' | 'select' | 'spec' | 'zoom';
   /** What happens once in between. */
-  readonly interruption?: 'dispose' | 'lose device' | 'wrong rows';
+  readonly interruption?: 'dispose' | 'lose device' | 'missing column' | 'wrong rows';
 }
 
 /** The graphics memory of all devices of the page. */
@@ -157,6 +157,9 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
       isInterrupted = true;
       if (interruption === 'dispose') break;
       if (interruption === 'lose device') loseDevice();
+      else if (interruption === 'missing column') {
+        try { plot.update({ columns: { ids: [], x: rows.a, y: {} } }); } catch { errors += 1; }
+      }
       else {
         const { a, b } = createRows(version, 100, places, undefined, undefined);
         try { plot.update({ columns: { ids: [], x: a, y: { b: b.subarray(1) } } }); } catch { errors += 1; }
@@ -207,9 +210,9 @@ const createColumns = (rowCount: number, level: number) => {
   const { a, b } = createRows(level, rowCount, Float32Array.from({ length: rowCount }, (_, row) => row / rowCount * 10), undefined, undefined);
   return { ids: Array.from({ length: rowCount }, (_, row) => String(row)), x: a, y: { b } };
 };
-const createScatter = async (columns: object, visualizationMode: string) => {
+const createScatter = async (columns: object, visualizationMode: string, renderer: ResolvedPlotRenderer = 'webgpu') => {
   const plot = await createScatterPlot(host(), {
-    axisMode: 'xy', columns, mode: 'pan', renderer: 'webgpu', spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' }, viewport: view, visualizationMode,
+    axisMode: 'xy', columns, mode: 'pan', renderer, spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' }, viewport: view, visualizationMode,
   } as never) as unknown as Plot;
   findPlotArea(plot, host());
   return plot;
@@ -260,6 +263,30 @@ export async function hoverOverRefilled() {
   return { first, refilled };
 }
 
+/** What the pointer finds in rows that wait for the picture of others, also when they are in the same arrays as these. */
+export async function hoverOverWaiting(renderer: ResolvedPlotRenderer) {
+  const rowCount = 1_500_000;
+  const [, next, others, refill] = [1, 3, 5, 9].map((level) => createColumns(rowCount, level));
+  const plot = await createScatter(createColumns(rowCount, 1), 'heatmap', renderer);
+  await wait(700);
+  const { heightCssPx, yCssPx } = plot.commands.getLayout().plotRects![0]!;
+  const ask = () => [3, 5, 9].filter((level) => plot.commands.hoverAtPoint!({
+    pointerCssX: 400, pointerCssY: yCssPx + heightCssPx * (1 - (level + 0.5) / BANDS), source: 'shift-hover',
+  }));
+  plot.update({ columns: next });
+  await new Promise(requestAnimationFrame);
+  await nextTask();
+  plot.update({ columns: others });
+  const found = [ask()];
+  next!.y.b.set(refill!.y.b);
+  plot.update({ columns: next });
+  found.push(ask());
+  await wait(1_000);
+  found.push(ask());
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+  return found;
+}
+
 /** How many rows a heat map has counted once a device is lost, right after newer rows came, and with the next device. */
 export async function countAfterLoss() {
   const columns = createColumns(200_000, 1);
@@ -294,9 +321,9 @@ export async function replaceAfterLoss(chart: 'bubble' | 'heatmap') {
 }
 
 /** A listener that fails once, while rows are replaced. Returns whether it did. */
-export async function failInListener(chart: ReplacementOptions['chart']) {
-  const create = (version: number) => chart === 'parallel' ? { buffers: createLines(5_000, version) } : { columns: createColumns(5_000, version) };
-  const plot = await (chart === 'parallel' ? createLinePlot(createLines(5_000, 0)) : createScatter(createColumns(5_000, 0), chart));
+export async function failInListener(chart: ReplacementOptions['chart'], renderer: ResolvedPlotRenderer, rowCount: number) {
+  const create = (version: number) => chart === 'parallel' ? { buffers: createLines(rowCount, version) } : { columns: createColumns(rowCount, version) };
+  const plot = await (chart === 'parallel' ? createLinePlot(createLines(rowCount, 0), renderer) : createScatter(createColumns(rowCount, 0), chart, renderer));
   await wait(500);
   let hasFailed = false;
   plot.on('metrics', ({ phase }) => {
@@ -337,7 +364,7 @@ const createLines = (rowCount: number, version: number, activeMask?: Uint32Array
     { preparedDomainsByAxis: { a: range, b: range } });
   return activeMask ? { ...buffers, activeMask } : buffers;
 };
-const createLinePlot = (buffers: object) => createParallelPlot(host(), { buffers, renderer: 'webgpu' } as never) as unknown as Promise<Plot>;
+const createLinePlot = (buffers: object, renderer: ResolvedPlotRenderer = 'webgpu') => createParallelPlot(host(), { buffers, renderer } as never) as unknown as Promise<Plot>;
 
 /** Other rows with a brush, and a filter with every second row for them before they have a picture. Returns once the chart had the time to show them. */
 export async function filterWhileSelecting(rowCount: number) {

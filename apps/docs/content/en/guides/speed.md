@@ -45,6 +45,8 @@ acceleration when available" is off.
 - Keep the chart and call `plot.update(…)`. Creating one again uploads everything again.
 - Pass a new `columns` object only when values changed. For looks and filters, use a
   [client data view](/guides/filter-and-style/).
+- For live data, [add the new rows](/guides/streaming/) instead of replacing all of them, also for a
+  [moving time window](/guides/streaming/#show-a-moving-time-window).
 - Hide a chart with CSS instead of removing it, if it comes back soon.
 
 ## Prepare the data

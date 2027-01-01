@@ -37,13 +37,15 @@ async function replaceFast(page: Page, options: Partial<ReplacementOptions> & Pi
   };
 }
 
+const renderers = ['webgpu', 'webgl2'] as const;
 const right = { blank: 0, isLatest: true, leftMemory: 0, mixed: 0, problems: [], wrongQueries: 0 };
 
-for (const chart of ['points', 'heatmap', 'bubble', 'parallel'] as const) {
-  test(`${chart}: rows that come faster than pictures neither stop nor empty the chart`, async ({ page }) => {
-    const { memory, pictures, ...result } = await replaceFast(page, { chart });
+for (const renderer of renderers) for (const chart of ['points', 'heatmap', 'bubble', 'parallel'] as const) {
+  test(`${renderer} ${chart}: rows that come faster than pictures neither stop nor empty the chart`, async ({ page }) => {
+    const { memory, pictures, ...result } = await replaceFast(page, { chart, renderer });
     expect(result).toMatchObject({ ...right, errors: 0 });
     expect(pictures).toBeGreaterThan(3);
+    if (renderer === 'webgl2') return;
     // Rows give their graphics memory back before others get theirs.
     expect(memory.peak).toBeLessThan(memory.ofStart * 1.1);
     expect(memory.atRest).toBeLessThan(memory.ofStart * 1.1);
@@ -56,6 +58,12 @@ const cases: (Partial<ReplacementOptions> & Pick<ReplacementOptions, 'chart'>)[]
   ] as const),
   ...(['points', 'heatmap'] as const).flatMap((chart) => [{ also: 'query', chart }, { also: 'spec', chart }, { also: 'zoom', chart }] as const),
   { also: 'hover', chart: 'parallel' },
+  // With WebGL2, only these take longer than a frame.
+  ...(['other count', 'resize', 'select', 'spec', 'zoom'] as const).map((also) => ({ also, chart: 'bubble', renderer: 'webgl2' }) as const),
+  ...(['x', 'all', 'turns'] as const).map((reuse) => ({ chart: 'bubble', renderer: 'webgl2', reuse }) as const),
+  { chart: 'points', durationMs: 2_000, renderer: 'webgl2', rowCount: 5_000_000 },
+  { also: 'query', chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', rowCount: 2_000_000 },
+  { also: 'select', chart: 'parallel', renderer: 'webgl2' },
 ];
 for (const options of cases) {
   test(`pictures go on with ${JSON.stringify(options)}`, async ({ page }) => {
@@ -71,6 +79,19 @@ test('a brush selects the rows that come last', async ({ page }) => {
     expect(result).toMatchObject({ ...right, errors: 0, selectedCount: result.versions % 16 < 8 ? rowCount : 0 });
     expect(pictures).toBeGreaterThan(3);
   }
+});
+
+for (const chart of ['points', 'bubble'] as const) {
+  test(`webgl2 ${chart}: rows without a column do not stop the ones after them`, async ({ page }) => {
+    const { pictures, ...result } = await replaceFast(page, { chart, interruption: 'missing column', renderer: 'webgl2' });
+    expect(result).toMatchObject({ ...right, errors: 1 });
+    expect(pictures).toBeGreaterThan(3);
+  });
+}
+
+test('webgl2 bubble: a chart that goes while its rows are replaced has no errors', async ({ page }) => {
+  const { errors, problems } = await replaceFast(page, { chart: 'bubble', interruption: 'dispose', renderer: 'webgl2' });
+  expect({ errors, problems }).toEqual({ errors: 0, problems: [] });
 });
 
 for (const chart of ['points', 'heatmap', 'parallel'] as const) {
@@ -105,6 +126,14 @@ test('the pointer finds the values that waiting rows have by then', async ({ pag
   expect(first).toBeGreaterThan(0);
   expect(refilled).toEqual([first, null]);
 });
+
+for (const renderer of renderers) {
+  test(`${renderer}: the pointer finds the rows that wait for the picture of others`, async ({ page }) => {
+    await open(page);
+    expect(await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).hoverOverWaiting(renderer), { fixture, renderer })).toEqual([[5], [9], [9]]);
+    expect(await readPicture(page)).toEqual([9]);
+  });
+}
 
 test('a heat map selects and finds whole cells also while rows wait for their picture', async ({ page }) => {
   await open(page);
@@ -154,10 +183,13 @@ for (const chart of ['bubble', 'heatmap'] as const) {
   });
 }
 
-for (const chart of ['points', 'heatmap', 'bubble', 'parallel'] as const) {
-  test(`${chart}: pictures go on after a listener has failed`, async ({ page }) => {
+for (const [chart, renderer, rowCount] of [
+  ['points', 'webgpu', 5_000], ['heatmap', 'webgpu', 5_000], ['bubble', 'webgpu', 5_000], ['parallel', 'webgpu', 5_000], ['points', 'webgl2', 5_000], ['bubble', 'webgl2', 200_000],
+] as const) {
+  test(`${renderer} ${chart}: pictures go on after a listener has failed`, async ({ page }) => {
     await open(page);
-    expect(await page.evaluate(async ({ chart, fixture }) => (await import(fixture)).failInListener(chart), { chart, fixture })).toBe(true);
+    const settings = { chart, fixture, renderer, rowCount };
+    expect(await page.evaluate(async ({ chart, fixture, renderer, rowCount }) => (await import(fixture)).failInListener(chart, renderer, rowCount), settings)).toBe(true);
     expect(await readPicture(page)).toEqual([9]);
   });
 }

@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: fd08ef824de5
+source: 630238f0297a
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -41,6 +41,8 @@ falls verfügbar“ aus.
 - Behalte das Diagramm und ruf `plot.update(…)` auf. Ein neues Diagramm lädt alles noch einmal hoch.
 - Übergib nur dann ein neues `columns`-Objekt, wenn sich Werte geändert haben. Für Aussehen und Filter
   nimmst du eine [Datenansicht](/guides/filter-and-style/).
+- Bei Live-Daten [fügst du die neuen Zeilen hinzu](/guides/streaming/), statt alle zu ersetzen, auch für ein
+  [wanderndes Zeitfenster](/guides/streaming/#ein-wanderndes-zeitfenster-zeigen).
 - Kommt ein Diagramm bald wieder, blende es mit CSS aus, statt es zu entfernen.
 
 ## Die Daten vorbereiten
