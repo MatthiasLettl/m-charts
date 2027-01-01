@@ -8,9 +8,10 @@ type Path = readonly string[];
  * stay that way, unless `paths` lead to them. An object inside of itself, one of `outer`, stays as it is.
  * `getGiven` tells what an object is a copy of, or itself, and `remember` hears what stands in for it. `hasPaths` also
  * counts for objects that no path leads into. `isFree` tells which getters need no object and stay the same functions.
+ * `find` leads from an array that was given to its copy.
  */
-function replaceArrays<T extends object>(source: T, { getGiven, hasPaths, isFree, outer = [], paths, remember, replace }: {
-  readonly getGiven: <V extends object>(source: V) => V; readonly hasPaths: boolean; readonly isFree: (get: () => unknown) => boolean; readonly outer?: readonly object[]; readonly paths: readonly Path[];
+function replaceArrays<T extends object>(source: T, { find, getGiven, hasPaths, isFree, outer = [], paths, remember, replace }: {
+  readonly find: (values: unknown) => unknown; readonly getGiven: <V extends object>(source: V) => V; readonly hasPaths: boolean; readonly isFree: (get: () => unknown) => boolean; readonly outer?: readonly object[]; readonly paths: readonly Path[];
   readonly remember: (copy: object, source: object) => void; readonly replace: (values: NumberView) => NumberView;
 }): T {
   if (outer.includes(source)) return source;
@@ -30,18 +31,18 @@ function replaceArrays<T extends object>(source: T, { getGiven, hasPaths, isFree
       const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
       const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
         : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
-          : inner.length > 0 || isRecord(value) ? replaceArrays(value, { getGiven, hasPaths, isFree, outer: [...outer, source], paths: inner, remember, replace }) : value;
+          : inner.length > 0 || isRecord(value) ? replaceArrays(value, { find, getGiven, hasPaths, isFree, outer: [...outer, source], paths: inner, remember, replace }) : value;
       if (next !== value) isChanged = true;
       if (hasPaths && source === given && inner.length === 0 && (outer.length > 0 || (get !== undefined && !isFree(get)))) {
         // Getters may need the object that was given, and a proxy can give another column than it describes. Both are only asked once a plot needs it.
         const getLater = () => {
           const asked: unknown = given[key as keyof T];
-          return asked === known ? next : asked;
+          return asked === known ? next : find(asked);
         };
         properties[key] = { configurable: true, enumerable, get: getLater };
         // Styles are compared by their getters.
         if (get !== undefined) remember(getLater, get);
-      } else if (next !== known) properties[key] = { configurable: true, enumerable, value: next, writable: true };
+      } else if (next !== known || (get !== undefined && inner.length > 0)) properties[key] = { configurable: true, enumerable, value: next, writable: true };
     }
   }
   if (!isChanged) {
@@ -78,7 +79,7 @@ function isRecord(value: object): boolean {
 function listMemory(source: object, paths: readonly Path[]): readonly ArrayBufferLike[] {
   const found: ArrayBufferLike[] = [];
   replaceArrays(source, {
-    getGiven: (given) => given, hasPaths: paths.length > 0, isFree: () => true, paths, remember: () => {},
+    find: (values) => values, getGiven: (given) => given, hasPaths: paths.length > 0, isFree: () => true, paths, remember: () => {},
     replace: (values) => {
       if (values.byteLength > 0) found.push(values.buffer);
       return values;
@@ -118,7 +119,8 @@ export class OwnArrays<T extends object> {
     return isShared;
   }
 
-  take(columns: T, paths: readonly Path[] = []): T {
+  /** `styles` are columns that are compared by their getters. The picture also needs them as they are now. */
+  take(columns: T, paths: readonly Path[] = [], styles: readonly string[] = []): T {
     // The same rows can come twice, as with another subplot, and have copies already.
     const { originals } = this;
     const getGiven = <V extends object>(source: V) => (originals.get(source) as V | undefined) ?? source;
@@ -128,15 +130,29 @@ export class OwnArrays<T extends object> {
       originals.set(own, getGiven(source));
       this.hasCopies = true;
     };
-    return replaceArrays(columns, {
-      getGiven, hasPaths: paths.length > 0, isFree: this.isFree, paths, remember,
-      replace: (values) => {
-        const own = this.surprises < 2 && !this.reused.has(values.buffer) ? values : copies.get(values) ?? values.slice();
-        copies.set(values, own);
-        remember(own, values);
-        return own;
-      },
+    const copy = (values: NumberView) => {
+      const own = copies.get(values) ?? values.slice();
+      for (const known of [values, getGiven(values), own]) copies.set(known, own);
+      remember(own, values);
+      return own;
+    };
+    const find = (values: unknown) => copies.get(values as NumberView) ?? values;
+    const taken = replaceArrays(columns, {
+      find, getGiven, hasPaths: paths.length > 0, isFree: this.isFree, paths, remember,
+      replace: (values) => this.surprises < 2 && !this.reused.has(values.buffer) ? values : copy(values),
     });
+    // Nothing is copied from what was given, or it has copies already.
+    if (getGiven(taken) === taken) return taken;
+    for (const key of styles) {
+      const get = Object.getOwnPropertyDescriptor(taken, key)?.get as (() => unknown) | undefined;
+      if (get === undefined || this.isFree(get)) continue;
+      const asked = get();
+      const value = ArrayBuffer.isView(asked) && 'slice' in asked ? copy(asked as NumberView) : asked;
+      const getKept = () => value;
+      remember(getKept, get);
+      Object.defineProperty(taken, key, { configurable: true, enumerable: true, get: getKept });
+    }
+    return taken;
   }
 
   /** Finds what `take` got by what it returned, also each array, and leaves everything else as it is. Null if it had nothing to copy. Call this once no newer columns wait. */

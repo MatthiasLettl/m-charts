@@ -85,7 +85,8 @@ const ownOfGiven = ownGiven.take(given, paths);
 assert.notEqual(ownOfGiven.x, given.x);
 assert.notEqual(ownOfGiven.y.b, given.y.b);
 assert.deepEqual(ownOfGiven.y.b, given.y.b);
-assert.equal(ownOfGiven.size, given.size);
+// It is the same column as `b`, and stays that.
+assert.equal(ownOfGiven.size, ownOfGiven.y.b);
 // Renderers only draw styles that belong to the columns themselves, which a copy must not change.
 assert.equal(Object.hasOwn(ownOfGiven, 'size'), false);
 assert.equal(reads, 0);
@@ -229,10 +230,30 @@ assert.equal(ownOfStyled.size, undescribed);
 assert.equal(Object.getOwnPropertyDescriptor(ownOfStyled, 'color')!.get, getWritten);
 assert.equal(ownStyled.giveBack()!(getSizes(ownOfStyled)), getSizes(styled));
 
+// Styles that a picture needs are as new as its rows, also when they come from a column or are computed from one.
+for (const isNeeded of [true, false]) {
+  const score = values();
+  const scored = { x: sharedPlaceholder, y: { score }, get size() { return this.y.score; }, get opacity() { return this.y.score.map((value) => value * 2); }, get activeMask() { return privateColumns.get(this); } };
+  const ownScored = new OwnArrays<typeof scored>();
+  const scoredPaths = [['x'], ['activeMask'], ['y', 'score']];
+  ownScored.check(scored, scored, true, scoredPaths);
+  const ownOfScored = ownScored.take(scored, scoredPaths, isNeeded ? ['size', 'opacity', 'shape'] : []);
+  const before = [...score];
+  score.fill(9);
+  assert.deepEqual([...ownOfScored.size], before);
+  assert.equal(ownOfScored.size, ownOfScored.y.score);
+  if (isNeeded) assert.deepEqual([...ownOfScored.opacity], before.map((value) => value * 2));
+  // What was asked for is known, also when there is nothing.
+  assert.deepEqual(Object.getOwnPropertyDescriptor(ownOfScored, 'activeMask')?.get, undefined);
+  const findScored = ownScored.giveBack()!;
+  assert.equal(findScored(ownOfScored), scored);
+  for (const key of ['size', 'opacity']) assert.equal(findScored(Object.getOwnPropertyDescriptor(ownOfScored, key)!.get), Object.getOwnPropertyDescriptor(scored, key)!.get);
+}
+
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);
 const ownTwice = ownGiven.take(ownGiven.take(given, paths), paths);
-assert.equal(ownTwice.size, given.size);
+assert.deepEqual(ownTwice.size, given.size);
 assert.deepEqual(ownTwice.y.b, given.y.b);
 assert.equal(ownGiven.giveBack()!(ownTwice), given);
 

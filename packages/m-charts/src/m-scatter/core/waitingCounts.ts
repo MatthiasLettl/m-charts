@@ -1,6 +1,7 @@
 import { defineRows, getRows } from '../../client-data-view/core/rowList.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
+import { COLOR_COLUMNS, FORM_COLUMNS } from './pointStyles.js';
 import type { FastScatterPlotRect } from './transforms.js';
 import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterControllerOptions, FastScatterPlotSpec } from './types.js';
 
@@ -10,6 +11,11 @@ export const MAX_WAITING_ROWS = 2_000_000;
 /** Where the columns have what a picture needs, see `OwnArrays`. */
 export const getColumnPaths = ({ plots }: FastScatterPlotSpec): readonly (readonly string[])[] =>
   [['activeMask'], ['sourceIndex'], ['x'], ...plots.map(({ yKey }) => ['y', yKey])];
+
+/** The styles that a picture needs. */
+export function getStyleKeys({ visualizationMode }: FastScatterControllerOptions): readonly string[] {
+  return visualizationMode === 'bubble' ? [] : ['colorFormat', ...COLOR_COLUMNS, ...(visualizationMode === 'heatmap' ? [] : FORM_COLUMNS)];
+}
 
 /** Counts of rows that an application asks for before their picture is there. */
 export class WaitingCounts {
