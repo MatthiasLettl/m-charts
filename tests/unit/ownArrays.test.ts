@@ -110,6 +110,23 @@ assert.notEqual(ownOfDerived.x, derived.x);
 assert.deepEqual(ownOfDerived.sourceIndex, sourceIndex);
 assert.notEqual(ownOfDerived.sourceIndex, sourceIndex);
 
+// Columns can have any name, a getter can use a symbol, and an object can have itself in it.
+const secret = Symbol('sizes');
+const createNamed = (shared: Float32Array) => {
+  const named = { x: values(), y: { constructor: shared, toString: shared }, get size() { return this[secret]; }, [secret]: shared, self: {} };
+  named.self = { named };
+  return named;
+};
+const ownNamed = new OwnArrays<ReturnType<typeof createNamed>>();
+const sharedValues = values();
+assert.equal(ownNamed.check(createNamed(sharedValues), createNamed(sharedValues), true), true);
+const ownOfNamed = ownNamed.take(createNamed(sharedValues));
+for (const own of [ownOfNamed.y.constructor, ownOfNamed.y.toString]) {
+  assert.deepEqual(own, sharedValues);
+  assert.notEqual(own, sharedValues);
+}
+assert.equal(ownOfNamed.size, sharedValues);
+
 // Copies that come again lead to what was given first.
 const again = ownDerived.take(ownOfDerived);
 const findFirst = ownDerived.giveBack()!;

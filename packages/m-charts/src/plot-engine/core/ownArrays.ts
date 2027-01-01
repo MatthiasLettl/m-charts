@@ -5,9 +5,10 @@ type Path = readonly string[];
 
 /**
  * Replaces arrays of numbers in an object and in the objects that it has. Values that something still has to compute
- * stay that way, unless `paths` lead to them.
+ * stay that way, unless `paths` lead to them. An object inside of itself, one of `outer`, stays as it is.
  */
-function replaceArrays<T extends object>(source: T, replace: (values: NumberView) => NumberView, paths: readonly Path[]): T {
+function replaceArrays<T extends object>(source: T, replace: (values: NumberView) => NumberView, paths: readonly Path[], outer: readonly object[] = []): T {
+  if (outer.includes(source)) return source;
   let changes: PropertyDescriptorMap | null = null;
   const properties = listProperties(source);
   for (const [key, { enumerable = true, value: known }] of Object.entries(properties)) {
@@ -15,17 +16,21 @@ function replaceArrays<T extends object>(source: T, replace: (values: NumberView
     const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
     if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
     const next = ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
-      : inner.length > 0 || isRecord(value) ? replaceArrays(value, replace, inner) : value;
-    if (next !== value) (changes ??= {})[key] = { configurable: true, enumerable, value: next, writable: true };
+      : inner.length > 0 || isRecord(value) ? replaceArrays(value, replace, inner, [...outer, source]) : value;
+    if (next !== value) (changes ??= createDescriptors())[key] = { configurable: true, enumerable, value: next, writable: true };
   }
   return changes === null ? source : Object.defineProperties({} as T, { ...properties, ...changes });
 }
 
+/** Without the names that every object has, as columns can have them as well. */
+const createDescriptors = () => Object.create(null) as PropertyDescriptorMap;
+
 /** The properties of an object, also the ones that it inherits. Getters of a class can still read what only the object itself has. */
 function listProperties(source: object): PropertyDescriptorMap {
-  const found: PropertyDescriptorMap = {};
+  const found = createDescriptors();
   for (let from: object | null = source; from !== null && from !== Object.prototype; from = Object.getPrototypeOf(from) as object | null) {
-    for (const [key, property] of Object.entries(Object.getOwnPropertyDescriptors(from))) {
+    for (const key of Reflect.ownKeys(from)) {
+      const property = Object.getOwnPropertyDescriptor(from, key)!;
       found[key] ??= from === source || property.get === undefined ? property
         : { configurable: true, enumerable: property.enumerable, get: () => source[key as never] as unknown };
     }
