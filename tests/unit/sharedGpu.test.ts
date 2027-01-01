@@ -34,7 +34,7 @@ try {
   const free = device.destroy;
   device.destroy = () => { isDestroyed = true; };
   const untouched = { getContext() { assert.fail('The canvas belongs to another device.'); } } as unknown as HTMLCanvasElement;
-  await assert.rejects(leaseWebgpuContext({ canvas: untouched }, () => false), /Nothing needs this device/);
+  await assert.rejects(leaseWebgpuContext({ canvas: untouched }, () => false), /could not create a WebGPU context/);
   assert.equal(isDestroyed, true);
   device.destroy = free;
   const sharedGpu = createSharedGpu();

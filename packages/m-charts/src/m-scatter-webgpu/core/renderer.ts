@@ -83,7 +83,7 @@ import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } 
 import { BubbleGpuMemory, countBubblesWithGpu } from './bubbleCounter.js';
 import { CountSpeed } from './countSpeed.js';
 import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
-import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
+import { heatmapRowFinders, replaceHeatmapArrays } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
@@ -724,6 +724,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     for (const column of [gpu.x, gpu.sourceX, ...gpu.plots.flatMap(({ sourceY, y }) => [sourceY, y])]) column.values = find(column.values);
     this.options = extendWithRows(this.options, { columns: find(this.options.columns) });
     this.sourceColumns = find(this.sourceColumns);
+    if (this.aggregation?.kind === 'heatmap') for (const subplot of this.aggregation.subplots) replaceHeatmapArrays(subplot, find);
   }
 
   async appendData({

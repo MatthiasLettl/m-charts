@@ -24,6 +24,12 @@ interface HeatmapRows extends HeatmapSource, PlaceCounts {
 
 const rowsByAggregation = new WeakMap<FastScatterHeatmapSubplotAggregation, HeatmapRows>();
 
+/** Has a heat map look up its rows in other arrays with the same values. `find` leaves what it does not know as it is. */
+export function replaceHeatmapArrays(aggregation: FastScatterHeatmapSubplotAggregation, find: <V>(values: V) => V): void {
+  const rows = rowsByAggregation.get(aggregation);
+  if (rows !== undefined) rowsByAggregation.set(aggregation, { ...rows, columns: find(rows.columns), yValues: find(rows.yValues) });
+}
+
 /** What a heat map has counted, for a pass that only adds the rows after them. */
 export type CountedHeatmapRows = Pick<HeatmapRows, 'counts' | 'end' | 'firstRows' | 'grid' | 'lastRows' | 'start'> & {
   readonly selected?: { readonly counts: Uint32Array; readonly key: SelectionKey };
@@ -107,7 +113,7 @@ export function* countHeatmapRows(
   return {
     attach: (aggregation) => { rowsByAggregation.set(aggregation, rows); },
     // An app can transfer the other ones to a worker.
-    counted: { ...rows, counts: counts.slice(), ...(hasSelection && { selected: { counts: selectedCounts.slice(), key } }) },
+    counted: { counts: counts.slice(), end, firstRows: cells.firstRows, grid, lastRows: cells.lastRows, start, ...(hasSelection && { selected: { counts: selectedCounts.slice(), key } }) },
     counts, hovered, populatedCellCount, selectedCounts,
   };
 }

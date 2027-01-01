@@ -662,6 +662,7 @@ const document = installDomGlobals();
     isRetired = false;
     retire(): void { this.isRetired = true; }
     async selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals) {
+      await Promise.resolve();
       return selectParallelRecordIdsByBrushes(buffers, brushIntervals);
     }
   }
@@ -700,15 +701,31 @@ const document = installDomGlobals();
   await pause();
   const shown = () => [...renderers.at(-1)!.selectedUpdates.at(-1) ?? []];
   assert.deepEqual(shown(), [1]);
+  const known = () => plot.commands.getStateSnapshot().selection.selectedCount;
+  // Until the rows of the brush are known, there are none instead of the ones before.
+  plot.update({ buffers: createBuffers() });
+  assert.deepEqual([shown(), known()], [[], 0]);
+  await pause();
+  assert.deepEqual([shown(), known(), counts], [[1], 1, [1, 1]]);
   plot.update({ brushIntervals: {}, buffers: createBuffers() });
   await pause();
-  assert.deepEqual([shown(), counts], [[], [1, 0]]);
-  plot.update({ buffers: createBuffers(), selectedSourceIndices: Uint32Array.of(0, 2) });
+  assert.deepEqual([shown(), counts], [[], [1, 1, 0]]);
+  plot.update({ buffers: createBuffers(), selectedSourceIndices: Uint32Array.of(0, 1) });
   await pause();
-  assert.deepEqual([shown(), counts, plot.commands.getStateSnapshot().selection.selectedCount], [[0, 2], [1, 0, 2], 2]);
+  assert.deepEqual([shown(), known(), counts], [[0, 1], 2, [1, 1, 0, 2]]);
   plot.update({ buffers: createBuffers() });
   await pause();
-  assert.deepEqual([shown(), counts], [[], [1, 0, 2, 0]]);
+  assert.deepEqual([shown(), counts], [[], [1, 1, 0, 2, 0]]);
+
+  // Preselected rows of the buffers change with them, and those of the app stay.
+  const preselected = () => [...plot.commands.getStateSnapshot().preselectedSourceIndices];
+  for (const rows of [[0], [1]]) {
+    plot.update({ buffers: { ...createBuffers(), preselectedSourceIndices: Uint32Array.from(rows) } });
+    assert.deepEqual(preselected(), rows);
+  }
+  plot.update({ preselectedSourceIndices: Uint32Array.of(0, 1) });
+  plot.update({ buffers: createBuffers() });
+  assert.deepEqual(preselected(), [0, 1]);
   plot.dispose();
 }
 

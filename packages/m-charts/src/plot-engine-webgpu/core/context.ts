@@ -45,19 +45,19 @@ export async function leaseWebgpuContext(options: WebgpuContextOptions, isWanted
   let canvasContext: GPUCanvasContext | null = null;
   let unwatch: (() => void) | undefined;
   const release = () => {
+    // Who gives a device back does not want to hear that it is gone.
+    unwatch?.();
     if (lease === undefined) {
       device?.destroy();
       return;
     }
-    unwatch?.();
     canvasContext?.unconfigure();
     lease.release();
   };
   try {
     assertBufferRequirements(adapter, options);
     device ??= await requestDevice(adapter, options);
-    if (!isWanted()) throw new Error('Nothing needs this device any more.');
-    canvasContext = options.canvas.getContext('webgpu');
+    canvasContext = isWanted() ? options.canvas.getContext('webgpu') : null;
     if (canvasContext === null) {
       throw new Error('The canvas could not create a WebGPU context.');
     }

@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.ts';
+import { replaceHeatmapArrays } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
 import { OwnArrays } from '../../packages/m-charts/src/plot-engine/core/ownArrays.ts';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
 interface Columns { readonly ids: readonly string[]; readonly x: Float32Array; readonly y: Record<string, Float32Array> }
 const create = (x: Float32Array, y: Float32Array): Columns => ({ ids: ['a', 'b'], x, y: { value: y } });
@@ -50,5 +53,21 @@ own.check(first, lazy, true);
 const copied = own.take(lazy);
 assert.equal(reads, 0);
 assert.equal(typeof Object.getOwnPropertyDescriptor(copied, 'color')!.get, 'function');
+
+// A heat map that has counted copies lists its rows from what was given once it is back.
+own.check(first, first, true);
+const counted = own.take(first);
+const range = { max: 3, min: 0, span: 3 };
+const heatmap = runNow(new ScatterAggregationProvider().start(counted, {
+  heatBinPx: 10, hoverSourceIndex: null, mode: 'heatmap', selectedSourceIndices: new Uint32Array(0),
+  subplots: [{ plotHeightPx: 30, plotId: 'value', plotWidthPx: 30, yKey: 'value', yRange: range }], xRange: range,
+}));
+assert.equal(heatmap.kind, 'heatmap');
+const findGiven = own.giveBack()!;
+for (const subplot of heatmap.kind === 'heatmap' ? heatmap.subplots : []) {
+  replaceHeatmapArrays(subplot, findGiven);
+  counted.x.fill(Number.NaN);
+  assert.deepEqual([...subplot.sourceIndices], [0, 1]);
+}
 
 console.log('Own arrays tests passed');

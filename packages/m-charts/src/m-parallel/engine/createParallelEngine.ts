@@ -1452,7 +1452,12 @@ export function createParallelEngine(
       selected = nextSelected ?? selected;
       const previousBuffers = optionsState.buffers;
       const previousPreserveDrawingBuffer = optionsState.preserveDrawingBuffer;
-      optionsState = normalizeOptions(extendWithRows(optionsState, partialOptions));
+      // Preselected rows that came with the buffers go with them.
+      const isPreselectedByBuffers = optionsState.preselectedSourceIndices === previousBuffers.preselectedSourceIndices;
+      const { buffers: { preselectedSourceIndices } = previousBuffers } = partialOptions;
+      optionsState = normalizeOptions(extendWithRows(
+        isPreselectedByBuffers ? extendWithRows(optionsState, { preselectedSourceIndices }) : optionsState, partialOptions,
+      ));
       if (
         optionsState.buffers !== previousBuffers ||
         optionsState.preserveDrawingBuffer !== previousPreserveDrawingBuffer
@@ -1546,13 +1551,20 @@ export function createParallelEngine(
           (previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined))) {
           // These rows come with their selection. Other rows of a client view keep it, as `updateClientViewBuffers` does.
           selectionRequestSequence += 1;
+          brushed = null;
           recreateRenderers();
           emitProgrammaticSelectionChange('command');
-        } else if (optionsState.deferSelectionUntilRenderer && activeBrushes.length > 0) {
+        } else if (optionsState.deferSelectionUntilRenderer) {
           selectionRequestSequence += 1;
+          // The selected rows of the buffers before are other ones in these.
+          selected = MarkedRows.list(new Uint32Array(0));
           recreateRenderers();
+          if (activeBrushes.length === 0) {
+            computeAndCommitSelection(brushIntervals, 'set', 'command', {
+              scheduleVisualUpdate: false,
+            });
+          }
         } else {
-          // Without brushes, the next renderer must not get the selected rows of the one before.
           computeAndCommitSelection(brushIntervals, 'set', 'command', {
             scheduleVisualUpdate: false,
           });

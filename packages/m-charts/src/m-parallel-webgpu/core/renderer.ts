@@ -599,7 +599,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     const context = await leaseWebgpuContext({
       alphaMode: 'opaque', canvas: this.canvas, onDeviceLost: (info) => holder.current.handleDeviceLost(info),
       requestTimestampQuery: this.options.requestTimestampQuery, sharedGpu: this.options.sharedGpu,
-    }, () => !this.disposed);
+      // Everything here lives as long as the device, so that it must not hold on to this renderer.
+    }, () => !holder.current.disposed);
     return { context, holder };
   }
 
