@@ -13,6 +13,9 @@ export class WorkRun<T extends object> {
   private signal: Promise<void> | null = null;
   private hasWaited = false;
 
+  /** `onError` tells that the work in the background or its `onFinish` has failed, and that no result comes. */
+  constructor(private readonly onError?: () => void) {}
+
   get busy(): boolean {
     return this.work !== null;
   }
@@ -61,13 +64,18 @@ export class WorkRun<T extends object> {
   private async finish(work: RowWork<T>, onFinish: (result: T) => void): Promise<void> {
     const letFramesPass = createFramePace();
     let result: T | null = null;
-    while (result === null) {
-      await this.signal;
-      await letFramesPass();
-      if (this.work !== work) return;
-      result = this.continue(work, MAX_BACKGROUND_WORK_MS);
+    try {
+      while (result === null) {
+        await this.signal;
+        await letFramesPass();
+        if (this.work !== work) return;
+        result = this.continue(work, MAX_BACKGROUND_WORK_MS);
+      }
+      onFinish(result);
+    } catch (error) {
+      this.onError?.();
+      throw error;
     }
-    onFinish(result);
   }
 
   private continue(work: RowWork<T>, maxMs: number): T | null {

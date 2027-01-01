@@ -279,6 +279,8 @@ function lookupAggregateHoverAtPoint(
   context: ScatterContext,
 ): FastScatterHoverEvent | null {
   const optionsState = context.getOptions();
+  // Bubbles take as long to count as their picture, so that the pointer finds none as long as newer rows wait.
+  if (optionsState.visualizationMode === 'heatmap') context.getRenderer()?.completeWaitingAggregation?.();
   const aggregation = getShownAggregation(context);
   if (aggregation === null) {
     return null;

@@ -73,7 +73,7 @@ export function createParallelWebgpuPlot(
         requestTimestampQuery,
         sharedGpu,
         theme: rendererOptions.theme,
-      });
+      }, renderer);
       renderer = nextRenderer;
       return nextRenderer;
     },

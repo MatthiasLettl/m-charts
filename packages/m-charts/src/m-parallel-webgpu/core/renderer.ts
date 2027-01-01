@@ -38,6 +38,7 @@ import { hasSameBrushes, hasSameRows, MarkedRows } from '../../m-parallel/core/m
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
+import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { createDeviceRestart } from '../../plot-engine-webgpu/core/deviceRestart.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { ParallelGpuInspection } from './gpuInspection.js';
@@ -68,12 +69,20 @@ const GPU_HOVER_ROWS = 100_000;
 /** The CPU finds the rows of a brush in fewer rows within a millisecond. */
 const GPU_BRUSH_ROWS = 1_000_000;
 
+/** The device and the canvas, which go from one renderer of a chart to the next. */
+interface Lease {
+  readonly context: LeasedWebgpuContext;
+  /** Who has to know when the device is lost. */
+  readonly holder: { current: ParallelWebgpuRenderer };
+}
+
 interface Gpu {
   axes: GPUBuffer;
   context: LeasedWebgpuContext;
   field: ParallelLineField<GpuLineTable, GpuLineImage>;
   images: GpuLineImages;
   inspection: ParallelGpuInspection;
+  lease: Lease;
   loop: LineFieldLoop<GpuLineImage>;
   pages: ParallelGpuPages;
 }
@@ -90,6 +99,27 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private clientUpdate: Promise<void> | null = null;
   private clientViewUploadBytes = 0;
   private disposed = false;
+  /** Whether the first picture is on the screen, or it is clear that there will be none. */
+  private isDone = false;
+  /** Those who wait for that. */
+  private waiters: (() => void)[] = [];
+  /** Whether the canvas still has the picture of other rows, which only a complete one replaces. */
+  private keepsPicture = false;
+  private isLost = false;
+  /** Whether other rows wait for the picture of these. */
+  private isRetired = false;
+  /** Whether the arrays can have other values by now, as an application may fill them again. */
+  private isRefilled = false;
+  private readonly ownArrays: OwnArrays<ParallelBuffers>;
+  /** The buffers that the application passed, if this renderer has its own copy of them. */
+  private copied: { readonly buffers: ParallelBuffers; readonly given: ParallelBuffers } | null = null;
+  /** The renderer that still has the canvas. */
+  private previous: ParallelWebgpuRenderer | null = null;
+  private resolveInteractive!: () => void;
+  /** Whether the rows inside of the brushes are still unknown. */
+  private isSelecting = false;
+  /** Zero as long as the chart was never visible. */
+  private size = { height: 0, width: 0 };
   /** The visible rows when each layer was marked. */
   private readonly filters: (RowMask | undefined)[] = [];
   private gpu: Gpu | null = null;
@@ -116,10 +146,12 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private diagnostics: Omit<ParallelWebgpuDiagnostics, 'binCount' | 'binResolution' | 'densityVisible' | 'lastAggregationMs' | 'lastAggregationPairCount' |
     'pageCount' | 'residentBytes' | 'uploadBytes'>;
 
+  /** The picture of `replaced`, the last renderer of the same canvas, stays until this one has its first. Nothing may hold on to it after that. */
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private buffers: ParallelBuffers,
     private readonly options: ParallelWebgpuRendererOptions = {},
+    replaced: ParallelWebgpuRenderer | null = null,
   ) {
     this.restart = createDeviceRestart(() => this.initialize(), options.lifecycle);
     this.theme = options.theme ?? DEFAULT_THEME;
@@ -156,14 +188,20 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     };
     this.updateRowCount();
     this.updateRows();
-    let resolveInteractive!: () => void;
     let rejectInteractive!: (error: unknown) => void;
     this.interactive = new Promise((resolve, reject) => {
-      resolveInteractive = resolve;
+      this.resolveInteractive = resolve;
       rejectInteractive = reject;
     });
-    this.ready = this.initialize(resolveInteractive);
+    const previous = this.previous = replaced?.passOn() ?? null;
+    // Once rows have their picture, the next ones need no copies.
+    const isWaiting = previous !== null && (!previous.isDone || previous.isRefilled);
+    this.ownArrays = isWaiting ? previous.ownArrays : new OwnArrays();
+    if (previous !== null && previous.buffers !== buffers && !boundParallelBuffers.has(buffers) &&
+      this.ownArrays.check(previous.buffers, buffers, isWaiting)) previous.stop();
+    this.ready = this.initialize();
     this.ready.catch((error: unknown) => {
+      this.finish();
       if (this.disposed) return;
       rejectInteractive(error);
       options.lifecycle?.onError?.(error);
@@ -182,7 +220,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       lastAggregationMs: gpu?.field.countMs ?? 0,
       lastAggregationPairCount: gpu?.field.countedPairs ?? 0,
       pageCount: gpu?.pages.pages.length ?? 0,
-      residentBytes: gpu === null ? 0 : gpu.pages.bytes + gpu.images.gpuBytes,
+      residentBytes: gpu === null ? this.previous?.getDiagnostics().residentBytes ?? 0 : gpu.pages.bytes + gpu.images.gpuBytes,
       uploadBytes: gpu?.pages.uploadBytes ?? 0,
       ...readWebgpuGpuInfo(gpu?.context.adapter),
     };
@@ -232,6 +270,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       return Promise.reject(new TypeError('Client views must retain the source row count and axes.'));
     }
     this.requested = { buffers, selected };
+    // Rows that are still looked up could be hidden ones now.
+    this.version++;
     this.interrupt?.();
     this.clientUpdate ??= this.applyClientViews().finally(() => {
       this.clientUpdate = null;
@@ -252,19 +292,74 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.disposed = true;
     this.version++;
     this.releaseGpu();
+    this.previous?.dispose();
+    this.previous = null;
+    this.resolveInteractive();
+    this.finish();
+  }
+
+  /** @internal The next renderer gets this one as `previous`. */
+  retire(): void {
+    this.isRetired = true;
+    // Rows that are still looked up would be earlier ones.
+    this.version++;
+  }
+
+  private finish(): void {
+    this.isDone = true;
+    this.wake();
+  }
+
+  private wake(): void {
+    for (const resolve of this.waiters.splice(0)) resolve();
+  }
+
+  private waitUntilDone(): Promise<void> {
+    return this.isDone ? Promise.resolve() : new Promise((resolve) => { this.waiters.push(resolve); });
+  }
+
+  /** The renderer that the next one has to wait for. Rows that only waited themselves get no picture any more. */
+  private passOn(): ParallelWebgpuRenderer | null {
+    if (this.disposed) return null;
+    const { previous } = this;
+    if (previous === null && !this.isLost) return this;
+    this.previous = null;
+    this.dispose();
+    // Nothing may keep these rows in memory as long as the picture of the ones before takes.
+    previous?.wake();
+    return previous;
+  }
+
+  /** Leaves the last picture as it is, since others could mix old values with new ones. */
+  private stop(): void {
+    this.isRefilled = true;
+    // Without a device, the next renderer gets the one that is on its way.
+    if (this.gpu === null) return;
+    this.gpu.loop.dispose();
+    this.finish();
+  }
+
+  /** Frees everything but the device and the canvas, which keeps its picture. */
+  private handOver(): Lease | null {
+    const lease = this.gpu?.lease ?? null;
+    this.releaseGpu(true);
+    this.dispose();
+    return lease;
   }
 
   /** Draws the current state, or returns null until there is a first complete picture. */
   draw(): ParallelWebgl2RendererDrawMetrics | null {
     const { gpu } = this;
-    if (this.disposed || gpu === null) return null;
+    // Meanwhile, the picture of the rows before follows the size of the chart.
+    if (gpu === null) this.previous?.draw();
+    if (this.disposed || gpu === null || this.isRefilled) return null;
     if (!this.isVisible()) {
       gpu.loop.skip();
       return null;
     }
     const startedAt = performance.now();
-    this.syncCanvasSize();
-    gpu.field.resize(this.canvas.width, this.canvas.height);
+    this.size = this.measure();
+    gpu.field.resize(this.size.width, this.size.height);
     const drawCallCount = gpu.loop.draw();
     if (drawCallCount === null) return null;
     const redrawMs = performance.now() - startedAt;
@@ -293,6 +388,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   updateSelectedRows(marked: MarkedRows): ParallelWebgl2SelectedUpdateMetrics {
     const startedAt = performance.now();
     this.selection++;
+    this.isSelecting = false;
     this.updateBrushState();
     this.setMarkedRows(2, marked);
     this.diagnostics = { ...this.diagnostics, selectedCount: marked.count };
@@ -321,6 +417,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   updateBrushIntervals(brushIntervals: ParallelBrushIntervals): void {
     // A selection that is still being computed belongs to earlier brushes.
     this.selection++;
+    this.isSelecting = false;
     this.brushIntervals = brushIntervals;
     this.updateBrushState();
     this.gpu?.loop.refresh();
@@ -367,7 +464,27 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     // Right away, as the brush stays when the app selects other rows before this selection is ready.
     this.brushIntervals = brushIntervals;
     this.updateBrushState();
-    await this.clientUpdate;
+    this.isSelecting = true;
+    try {
+      return await this.findSelection(buffers, brushIntervals, isLatest);
+    } finally {
+      if (request === this.selection) {
+        this.isSelecting = false;
+        this.gpu?.loop.refresh();
+      }
+    }
+  }
+
+  private async findSelection(
+    given: ParallelBuffers, brushIntervals: ParallelBrushIntervals, isLatest: () => boolean,
+  ): Promise<ParallelBrushSelectionResult> {
+    // Most of the rows that only wait never get a picture.
+    while (this.previous !== null) await this.previous.waitUntilDone();
+    if (this.disposed) return createCountedResult(given, brushIntervals, 0);
+    const buffers = given === this.copied?.given ? this.copied.buffers : given;
+    // Another view comes after the first picture, which waits for this selection if it replaces one.
+    const isFirst = this.keepsPicture && this.gpu?.loop.complete === false;
+    if (!isFirst) await this.clientUpdate;
     let result: ParallelBrushSelectionResult | undefined;
     const found = this.disposed ? null : this.findBrushedRows(buffers, brushIntervals);
     if (found !== null) {
@@ -378,7 +495,11 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     }
     if (result === undefined) {
       const selection = new BrushSelection(buffers, brushIntervals);
-      while (!selection.run(performance.now() + SELECTION_MS)) await yieldToPage();
+      while (!selection.run(performance.now() + SELECTION_MS)) {
+        await yieldToPage();
+        // Nobody wants to know any more.
+        if (this.disposed) return createCountedResult(buffers, brushIntervals, 0);
+      }
       result = selection.result;
     }
     if (isLatest()) {
@@ -396,8 +517,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     // reaching across empty space.
     const near = { ...query, maxDistancePx: Math.min(3, Math.max(0, query.maxDistancePx)) };
     const isCurrent = () => this.version === version && !this.disposed;
-    const inspectOnProcessor = () => inspectParallelColumns(this.buffers, near, this.viewports, isCurrent);
-    const result = await (this.inspectsOnGpu(near)
+    // The graphics card gets a view that waits for its turn later.
+    const buffers = this.requested?.buffers ?? this.buffers;
+    const inspectOnProcessor = () => inspectParallelColumns(buffers, near, this.viewports, isCurrent);
+    const result = await (buffers === this.buffers && this.inspectsOnGpu(near)
       ? this.inspectOnGpu(this.gpu!, near, version).catch(inspectOnProcessor)
       : inspectOnProcessor());
     this.diagnostics = {
@@ -422,19 +545,39 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     return binResolution === undefined ? undefined : normalizeParallelDensityBinResolution(binResolution);
   }
 
-  private async initialize(resolveInteractive?: () => void): Promise<void> {
-    const context = await leaseWebgpuContext({
-      alphaMode: 'opaque', canvas: this.canvas, onDeviceLost: (info) => this.handleDeviceLost(info),
-      requestTimestampQuery: this.options.requestTimestampQuery, sharedGpu: this.options.sharedGpu,
+  private async initialize(): Promise<void> {
+    const { previous } = this;
+    let taken: Lease | null = null;
+    if (previous !== null) {
+      await previous.waitUntilDone();
+      // Newer rows can wait for it instead.
+      if (this.disposed) return;
+      this.previous = null;
+      taken = previous.handOver();
+    }
+    this.copyRefilledArrays();
+    const lease = taken ?? await this.leaseContext().catch((error: unknown) => {
+      if (this.disposed) return null;
+      throw error;
     });
+    if (lease === null) return;
+    const { context } = lease;
     if (this.disposed) {
       context.release();
       return;
     }
+    lease.holder.current = this;
+    this.isLost = false;
+    this.keepsPicture = taken !== null;
     // The device before this one can be lost since before the chart had it.
     this.releaseGpu();
-    const gpu = this.gpu = this.createGpu(context);
-    if (resolveInteractive !== undefined) void gpu.loop.interactive.then(resolveInteractive);
+    const gpu = this.gpu = this.createGpuOrRelease(lease);
+    void gpu.loop.interactive.then(() => waitForGpuWork(context.device.queue)).catch(() => undefined).then(() => { this.finish(); });
+    void gpu.loop.interactive.then(this.resolveInteractive);
+    if (this.isRefilled) {
+      gpu.loop.dispose();
+      return;
+    }
     void gpu.pages.load();
     this.draw();
     await gpu.pages.loading;
@@ -451,15 +594,51 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     };
   }
 
-  private createGpu(context: LeasedWebgpuContext): Gpu {
+  private async leaseContext(): Promise<Lease> {
+    const holder = { current: this as ParallelWebgpuRenderer };
+    const context = await leaseWebgpuContext({
+      alphaMode: 'opaque', canvas: this.canvas, onDeviceLost: (info) => holder.current.handleDeviceLost(info),
+      requestTimestampQuery: this.options.requestTimestampQuery, sharedGpu: this.options.sharedGpu,
+      // Everything here lives as long as the device, so that it must not hold on to this renderer.
+    }, () => !holder.current.disposed);
+    return { context, holder };
+  }
+
+  /** Rows that wait for their picture must not change, see `OwnArrays`. */
+  private copyRefilledArrays(): void {
+    const { buffers: given } = this;
+    if (boundParallelBuffers.has(given)) return;
+    const buffers = this.ownArrays.take(given);
+    if (buffers === given) return;
+    this.buffers = buffers;
+    this.copied = { buffers, given };
+    this.updateRows();
+  }
+
+  private createGpuOrRelease(lease: Lease): Gpu {
+    try {
+      return this.createGpu(lease);
+    } catch (error) {
+      lease.context.release();
+      throw error;
+    }
+  }
+
+  private createGpu(lease: Lease): Gpu {
+    const { context } = lease;
     const { device, format } = context;
     const images = new GpuLineImages(device, format);
     const field = new ParallelLineField(images, this.diagnostics.renderMode === 'direct' ? undefined : this.binResolution);
-    const loop = new LineFieldLoop<GpuLineImage>(field, (pictures) => images.composite(
-      context.canvasContext.getCurrentTexture(), pictures,
-      createLineComposite(this.theme, this.setupMetrics.lineAlpha, this.lineOpacityScale,
-        this.brushActive || this.rows[2] !== null, this.buffers.styleBuffers !== undefined),
-    ));
+    const loop = new LineFieldLoop<GpuLineImage>(field, (pictures) => {
+      // This clears the canvas, so that it has to come with a picture.
+      if (this.canvas.width !== this.size.width) this.canvas.width = this.size.width;
+      if (this.canvas.height !== this.size.height) this.canvas.height = this.size.height;
+      return images.composite(
+        context.canvasContext.getCurrentTexture(), pictures,
+        createLineComposite(this.theme, this.setupMetrics.lineAlpha, this.lineOpacityScale,
+          this.brushActive || this.rows[2] !== null, this.buffers.styleBuffers !== undefined),
+      );
+    }, (isComplete) => this.size.width > 0 && (!this.keepsPicture || (isComplete && !this.isSelecting)));
     const pages = new ParallelGpuPages(device, this.buffers, async () => {
       await yieldToPage();
       while (field.hurries()) await new Promise((resolve) => setTimeout(resolve, 30));
@@ -471,10 +650,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     });
     this.rows.forEach((rows, layer) => field.setLayer(layer, rows));
     field.setAxes(this.buffers, this.viewports);
-    return { axes, context, field, images, inspection: new ParallelGpuInspection(device, format, axes), loop, pages };
+    return { axes, context, field, images, inspection: new ParallelGpuInspection(device, format, axes), lease, loop, pages };
   }
 
-  private releaseGpu(): void {
+  private releaseGpu(keepsContext = false): void {
     const { gpu } = this;
     if (gpu === null) return;
     this.gpu = null;
@@ -484,13 +663,19 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     gpu.pages.dispose();
     gpu.images.dispose();
     gpu.axes.destroy();
-    gpu.context.release();
+    if (!keepsContext) gpu.context.release();
   }
 
   private handleDeviceLost(info: GPUDeviceLostInfo): void {
     if (this.disposed) return;
     this.version++;
     this.releaseGpu();
+    if (this.isRetired) {
+      // The next renderer starts with a new device.
+      this.dispose();
+      return;
+    }
+    this.isLost = true;
     this.diagnostics = { ...this.diagnostics, initialized: false };
     void this.restart(info);
   }
@@ -505,7 +690,6 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       const before = gpu?.pages.uploadBytes ?? 0;
       const isSame = hasSameLines(this.buffers, next);
       const isSelected = selected === undefined || hasSameRows(this.marked[2], selected);
-      this.version++;
       this.buffers = next;
       gpu?.pages.update(next);
       if (!isSelected) this.marked[2] = selected;
@@ -665,13 +849,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     return width > 0 && height > 0;
   }
 
-  private syncCanvasSize(): void {
+  private measure(): { height: number; width: number } {
     const rect = this.canvas.getBoundingClientRect();
     const dpr = globalThis.devicePixelRatio || 1;
-    const width = Math.max(1, Math.floor(rect.width * dpr));
-    const height = Math.max(1, Math.floor(rect.height * dpr));
-    if (this.canvas.width !== width) this.canvas.width = width;
-    if (this.canvas.height !== height) this.canvas.height = height;
+    return { height: Math.max(1, Math.floor(rect.height * dpr)), width: Math.max(1, Math.floor(rect.width * dpr)) };
   }
 }
 

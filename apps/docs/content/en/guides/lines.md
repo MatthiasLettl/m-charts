@@ -37,6 +37,10 @@ const spec = {
 Rows can come in any order. Rows that are sorted by X, also within each series,
 start faster.
 
+**Live signals.** To keep adding rows or to show a
+[moving time window](/guides/streaming/#show-a-moving-time-window), use `createLineStreamingPlot` and
+move the view. Replacing all rows with `update` uploads all of them again each time.
+
 ## Several Y axes
 
 The blue line shows power in kW on the left. The dashed line shows wind speed in

@@ -175,6 +175,8 @@ export function createParallelEngine(
   };
   /** The rows of `hoverState`, listed or not. */
   let hoverRows: MarkedRows | undefined;
+  /** Whether the canvas still shows the rows before, which the hovered ones do not belong to. */
+  let keepsPicture = false;
   let brushIntervals: ParallelBrushIntervals = cloneBrushIntervals(
     optionsState.brushIntervals,
   );
@@ -677,7 +679,7 @@ export function createParallelEngine(
     if (committedBrushIntervals !== null) renderer.previewBrushes?.(brushIntervals);
     createHoverRenderer();
     // Hovering goes on after a lost context.
-    canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
+    canvas.style.opacity = hoverState.dimBackground && !keepsPicture ? '0.25' : '';
     if (hoverState.dimBackground && optionsState.rendererFactory) renderer.setHoverFocusActive(true);
 
     const rendererSetupMs = performance.now() - setupStartedAt;
@@ -711,6 +713,11 @@ export function createParallelEngine(
     void interactiveRenderer?.then(
       () => {
         if (!disposed && renderer === createdRenderer) {
+          if (keepsPicture) {
+            keepsPicture = false;
+            canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
+            showHoverRows();
+          }
           scheduleRender();
         }
       },
@@ -760,6 +767,10 @@ export function createParallelEngine(
       theme: optionsState.theme,
     }) ?? null;
     hoverRenderer?.updateAxisViewports?.(axisViewports);
+    if (!keepsPicture) showHoverRows();
+  }
+
+  function showHoverRows(): void {
     if (hoverRenderer !== null && (hoverState.sourceIndex !== null || hoverRows !== undefined)) setHoverRows(hoverRenderer);
   }
 
@@ -771,9 +782,10 @@ export function createParallelEngine(
       : target.setHoverSourceIndex(buffers, hoverState.sourceIndex);
   }
 
-  function destroyRenderers(): void {
+  function destroyRenderers(isReplaced = false): void {
     rendererGeneration += 1;
-    renderer?.dispose();
+    if (isReplaced && renderer?.retire) renderer.retire();
+    else renderer?.dispose();
     hoverRenderer?.dispose();
     renderer = null;
     hoverRenderer = null;
@@ -781,12 +793,15 @@ export function createParallelEngine(
 
   function recreateRenderers(): void {
     cancelScheduledRender();
-    destroyRenderers();
+    const previous = renderer;
+    destroyRenderers(true);
+    keepsPicture = previous?.retire !== undefined;
     try {
       createRenderers();
     } catch (error) {
       handleSetupError(error, 'Unknown parallel-fast renderer setup error.');
     }
+    if (renderer === null) previous?.dispose();
   }
 
   function drawNow(): {
@@ -897,11 +912,10 @@ export function createParallelEngine(
     const dpr = globalThis.devicePixelRatio || 1;
     const width = Math.max(1, Math.floor(Math.max(0, rect.width) * dpr));
     const height = Math.max(1, Math.floor(Math.max(0, rect.height) * dpr));
-    if (canvas.width !== width) {
-      canvas.width = width;
-    }
-    if (canvas.height !== height) {
-      canvas.height = height;
+    // A new size clears the canvas, so that a picture that has to stay needs another moment for it.
+    if (renderer?.retire === undefined) {
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
     }
     if (hoverCanvas.width !== width) {
       hoverCanvas.width = width;
@@ -996,8 +1010,8 @@ export function createParallelEngine(
     };
     const previousState = hoverState;
     const sourceChanged = previousState.sourceIndex !== sourceIndex || hoverRows !== rows;
-    if (renderer === null) {
-      // The next renderer starts with it.
+    if (renderer === null || keepsPicture) {
+      // The next renderer or its first picture starts with it.
       hoverState = resolvedState;
       hoverRows = rows;
       return null;
@@ -1438,7 +1452,12 @@ export function createParallelEngine(
       selected = nextSelected ?? selected;
       const previousBuffers = optionsState.buffers;
       const previousPreserveDrawingBuffer = optionsState.preserveDrawingBuffer;
-      optionsState = normalizeOptions(extendWithRows(optionsState, partialOptions));
+      // Preselected rows that came with the buffers go with them.
+      const isPreselectedByBuffers = optionsState.preselectedSourceIndices === previousBuffers.preselectedSourceIndices;
+      const { buffers: { preselectedSourceIndices } = previousBuffers } = partialOptions;
+      optionsState = normalizeOptions(extendWithRows(
+        isPreselectedByBuffers ? extendWithRows(optionsState, { preselectedSourceIndices }) : optionsState, partialOptions,
+      ));
       if (
         optionsState.buffers !== previousBuffers ||
         optionsState.preserveDrawingBuffer !== previousPreserveDrawingBuffer
@@ -1528,14 +1547,17 @@ export function createParallelEngine(
           emitter.emit('brushcommit', event as ParallelFastBrushEvent & { phase: 'commit' });
           emitter.emit('brushchange', event);
         }
-        if (activeBrushes.length === 0 && nextSelected !== undefined &&
-          previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined) {
-          // Other rows of a client view keep the selection, as `updateClientViewBuffers` does.
+        if (activeBrushes.length === 0 && nextSelected !== undefined && (optionsState.deferSelectionUntilRenderer ||
+          (previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined))) {
+          // These rows come with their selection. Other rows of a client view keep it, as `updateClientViewBuffers` does.
           selectionRequestSequence += 1;
+          brushed = null;
           recreateRenderers();
           emitProgrammaticSelectionChange('command');
         } else if (optionsState.deferSelectionUntilRenderer) {
           selectionRequestSequence += 1;
+          // The selected rows of the buffers before are other ones in these.
+          selected = MarkedRows.list(new Uint32Array(0));
           recreateRenderers();
           if (activeBrushes.length === 0) {
             computeAndCommitSelection(brushIntervals, 'set', 'command', {

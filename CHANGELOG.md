@@ -4,6 +4,21 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- With WebGPU, scatter plots, heatmaps and bubbles stood still while `update({ columns })`
+  brought rows faster than they could be drawn. Parallel coordinates were empty while
+  `update({ buffers })` did. The last picture now stays until the next one is ready. The chart
+  finishes each picture that it has begun and then goes on with the newest rows.
+- Parallel coordinates with WebGPU report the rows that `update({ buffers, selectedSourceIndices })`
+  selects. Before, they drew them, but reported none. Buffers without a selection no longer
+  show the selected rows of the buffers before.
+- With WebGPU and WebGL2, preselected rows that came with the buffers of parallel coordinates
+  change together with them.
+- The guides explain how to show a
+  [moving time window](https://m-charts.matthiaslettl.com/docs/guides/streaming/#show-a-moving-time-window)
+  without replacing all rows.
+
 ## 1.8.2
 
 - A small globe, such as on a phone, grew when it was dragged towards a pole, and

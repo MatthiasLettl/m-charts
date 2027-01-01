@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Zeichne Zeitreihen mit Millionen Zeilen, mehrere Linien pro Diagramm, Lücken, Strichmuster und gefüllte Flächen.
-source: 1654fbe5c974
+source: d03d6516d55f
 ---
 
 `createLinePlot` zeichnet Linien über einer gemeinsamen X-Achse. Spalten, Gesten, Befehle und
@@ -25,6 +25,10 @@ Zeile. Jede Zahl wird eine Linie, und `spec.series` benennt sie:
 
 Die Reihenfolge der Zeilen ist egal. Zeilen, die nach X sortiert sind, auch innerhalb jeder Reihe,
 starten schneller.
+
+**Live-Signale.** Kommen laufend Zeilen dazu oder zeigst du ein
+[wanderndes Zeitfenster](/guides/streaming/#ein-wanderndes-zeitfenster-zeigen), nimm `createLineStreamingPlot` und
+verschieb die Ansicht. Ersetzt du mit `update` alle Zeilen, werden jedes Mal alle neu hochgeladen.
 
 ## Mehrere Y-Achsen
 

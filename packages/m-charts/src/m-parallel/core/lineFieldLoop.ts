@@ -38,12 +38,30 @@ export class LineFieldLoop<I> {
   /** Whether the next step waits for work that is under way. */
   private waits = false;
 
-  constructor(private readonly field: LoopField<I>, private readonly show: (pictures: LinePicture<I>[]) => number) {
+  /** `canShow` decides about the first pictures, in case there is another one that they would replace. `isComplete` is for all pairs of axes with their latest rows. */
+  constructor(
+    private readonly field: LoopField<I>, private readonly show: (pictures: LinePicture<I>[]) => number,
+    private readonly canShow: (isComplete: boolean) => boolean = () => true,
+  ) {
     this.interactive = new Promise((resolve) => { this.resolveInteractive = resolve; });
   }
 
   /** Draws the current view. Returns the number of draw calls, or null before the first complete picture. */
   draw(): number | null {
+    return this.guard(() => this.drawNow());
+  }
+
+  /** Nobody waits for a picture that an error prevents. */
+  private guard<T>(draw: () => T): T {
+    try {
+      return draw();
+    } catch (error) {
+      this.skip();
+      throw error;
+    }
+  }
+
+  private drawNow(): number | null {
     const { field } = this;
     const started = performance.now();
     let result = field.hurries() ? field.update() : null;
@@ -89,10 +107,11 @@ export class LineFieldLoop<I> {
   }
 
   private present(result: ReturnType<LoopField<I>['update']>): number {
-    const { complete, pictures } = result;
-    const draws = this.show(pictures);
-    this.dirty = false;
-    if (complete && !this.complete) {
+    const { complete, current, pictures } = result;
+    const isShown = this.complete || this.canShow(complete && current);
+    const draws = isShown ? this.show(pictures) : 0;
+    this.dirty = !isShown;
+    if (complete && isShown && !this.complete) {
       this.complete = true;
       this.resolveInteractive();
     }
@@ -120,7 +139,9 @@ export class LineFieldLoop<I> {
     return finished;
   }
 
-  private readonly step = (): void => {
+  private readonly step = (): void => { this.guard(() => { this.goStep(); }); };
+
+  private goStep(): void {
     this.frame = 0;
     this.posted = false;
     if (this.disposed) return;
@@ -130,7 +151,7 @@ export class LineFieldLoop<I> {
     const result = this.field.update();
     if (result.changed || this.dirty) this.present(result);
     else this.goOn(result);
-  };
+  }
 
   private schedule(isNew = false): void {
     // Something new does not wait for work on what was there before.
