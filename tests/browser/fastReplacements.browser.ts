@@ -433,6 +433,32 @@ export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRen
   return made;
 }
 
+/** Hides a chart while a picture is in work, and goes on with the same arrays. */
+export async function refillHidden() {
+  slowDownWebgl();
+  const [first, rows] = [1, 3].map((level) => createColumns(200_000, level));
+  const levels = [5, 7, 9].map((level) => createColumns(200_000, level).y.b);
+  const plot = await createScatter(first!, 'bubble', 'webgl2');
+  await wait(700);
+  plot.update({ columns: rows });
+  await new Promise(requestAnimationFrame);
+  await nextTask();
+  host().style.display = 'none';
+  await wait(200);
+  const memoryOfRows = [rows!.x, rows!.y.b].map(({ buffer }) => buffer);
+  const count = watchCopies(({ buffer }) => memoryOfRows.includes(buffer as ArrayBuffer));
+  for (const level of levels) {
+    rows!.y.b.set(level);
+    plot.update({ columns: { ...rows!, y: { ...rows!.y } } });
+    await wait(20);
+  }
+  const copies = count();
+  host().style.display = '';
+  await wait(1_000);
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+  return copies;
+}
+
 /** Fills the rows again whose picture is in work, and gives them to the chart after others that wait. Getters can also bring other arrays each time. */
 export async function returnToRows(renderer: ResolvedPlotRenderer, hasGetters: boolean) {
   slowDownWebgl();

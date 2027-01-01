@@ -237,6 +237,12 @@ for (const renderer of renderers) {
   });
 }
 
+test('a hidden chart with WebGL2 copies no rows, and then shows the latest', async ({ page }) => {
+  await open(page);
+  expect(await page.evaluate(async (fixture) => (await import(fixture)).refillHidden(), fixture)).toBe(0);
+  expect(await readPicture(page)).toEqual([9]);
+});
+
 for (const renderer of renderers) for (const hasGetters of [false, true]) {
   test(`${renderer} bubble: rows that are filled again${hasGetters ? ' behind getters' : ''} and come back after others show their new values`, async ({ page }) => {
     await open(page);

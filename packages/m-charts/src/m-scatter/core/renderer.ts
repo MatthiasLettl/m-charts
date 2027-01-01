@@ -520,6 +520,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
 
+    if (!this.canShow) this.takeWaiting();
     const previous = this.options.columns;
     const nextColumns = options.columns ?? previous;
     let columnsChanged = nextColumns !== previous;
@@ -533,7 +534,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const replacesRows = (columnsChanged || specChanged) && !reuseCoordinates;
     // While points only show a sample of their rows, the one of newer rows can follow at once. Rows that had to wait can have
     // arrays of their own. With those of an application again, several updates in a frame would take turns with them.
-    if (this.waiting !== null || (replacesRows && (this.picture === 'due' ? this.hadToWait : this.picture === 'started' && !(this.sample !== null && this.showsPoints)))) {
+    // Without a size or a page that shows it, no picture comes that rows could wait for.
+    if (this.waiting !== null || (this.canShow && replacesRows && (this.picture === 'due' ? this.hadToWait : this.picture === 'started' && !(this.sample !== null && this.showsPoints)))) {
       this.wait(extendWithRows(this.latestOptions, options));
       return;
     }
@@ -691,6 +693,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
+  private get canShow(): boolean {
+    return !document.hidden && this.widthPx > 0 && this.heightPx > 0 && !this.gl.isContextLost();
+  }
+
   private get latestOptions(): FastScatterControllerOptions {
     return this.waiting ?? this.options;
   }
@@ -711,8 +717,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       }
     }
     this.waiting = options;
-    // A picture could mix the old values of arrays with the new ones, and without a size or a page that shows it none comes.
-    if (isRefilled || document.hidden || this.widthPx === 0 || this.heightPx === 0 || this.gl.isContextLost()) this.takeWaiting();
+    // A picture could mix the old values of arrays with the new ones.
+    if (isRefilled) this.takeWaiting();
     else if (this.picture !== 'started') this.scheduleDraw();
   }
 
