@@ -237,9 +237,9 @@ for (const renderer of renderers) {
   });
 }
 
-test('a hidden chart with WebGL2 copies no rows, and then shows the latest', async ({ page }) => {
+for (const waitingCount of [0, 2]) test(`a hidden chart with WebGL2 copies no rows, and then shows the latest, with ${waitingCount} updates before`, async ({ page }) => {
   await open(page);
-  expect(await page.evaluate(async (fixture) => (await import(fixture)).refillHidden(), fixture)).toBe(0);
+  expect(await page.evaluate(async ({ fixture, waitingCount }) => (await import(fixture)).refillHidden(waitingCount), { fixture, waitingCount })).toBe(0);
   expect(await readPicture(page)).toEqual([9]);
 });
 

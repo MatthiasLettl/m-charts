@@ -520,7 +520,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
 
-    if (!this.canShow) this.takeWaiting();
     const previous = this.options.columns;
     const nextColumns = options.columns ?? previous;
     let columnsChanged = nextColumns !== previous;
@@ -718,7 +717,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     this.waiting = options;
     // A picture could mix the old values of arrays with the new ones.
-    if (isRefilled) this.takeWaiting();
+    if (isRefilled || !this.canShow) this.takeWaiting();
     else if (this.picture !== 'started') this.scheduleDraw();
   }
 
@@ -728,7 +727,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.waiting = null;
     this.picture = 'due';
     this.hadToWait = false;
-    const columns = takeColumns(this.ownArrays, waiting);
+    // Without a picture, only the rows so far need a copy, so that they count as new.
+    const columns = this.canShow || waiting.columns === this.options.columns ? takeColumns(this.ownArrays, waiting) : waiting.columns;
     if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
     const options = extendWithRows(waiting, { columns });
     this.waitingCounts.move(waiting, options);

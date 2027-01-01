@@ -433,8 +433,8 @@ export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRen
   return made;
 }
 
-/** Hides a chart while a picture is in work, and goes on with the same arrays. */
-export async function refillHidden() {
+/** Hides a chart while a picture is in work and others may wait, and goes on with the same arrays. Returns how many copies that made. */
+export async function refillHidden(waitingCount: number) {
   slowDownWebgl();
   const [first, rows] = [1, 3].map((level) => createColumns(200_000, level));
   const levels = [5, 7, 9].map((level) => createColumns(200_000, level).y.b);
@@ -443,16 +443,25 @@ export async function refillHidden() {
   plot.update({ columns: rows });
   await new Promise(requestAnimationFrame);
   await nextTask();
-  host().style.display = 'none';
-  await wait(200);
   const memoryOfRows = [rows!.x, rows!.y.b].map(({ buffer }) => buffer);
   const count = watchCopies(({ buffer }) => memoryOfRows.includes(buffer as ArrayBuffer));
-  for (const level of levels) {
+  const refill = (level: Float32Array) => {
     rows!.y.b.set(level);
     plot.update({ columns: { ...rows!, y: { ...rows!.y } } });
+  };
+  for (let turn = 0; turn < waitingCount; turn += 1) refill(levels[turn]!);
+  const before = count();
+  // A frame would come before the size.
+  Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+  refill(levels[0]!);
+  host().style.display = 'none';
+  await wait(200);
+  for (const level of levels) {
+    refill(level);
     await wait(20);
   }
-  const copies = count();
+  const copies = count() - before;
+  Reflect.deleteProperty(document, 'hidden');
   host().style.display = '';
   await wait(1_000);
   dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
