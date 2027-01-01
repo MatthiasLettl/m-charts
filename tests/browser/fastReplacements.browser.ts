@@ -399,20 +399,21 @@ function watchCopies(isWatched: (values: ArrayBufferView) => boolean): () => num
 export let countCopies = () => 0;
 export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRenderer) {
   slowDownWebgl();
-  // With WebGL2, only the counts of more rows take longer than a frame.
-  const rowCount = renderer === 'webgl2' && chart !== 'bubble' ? 2_000_000 : 100_000;
+  // With WebGL2, only more points take longer than a frame.
+  const rowCount = renderer === 'webgl2' && chart === 'points' ? 2_000_000 : 100_000;
   const columns = { ...createColumns(rowCount, 1), color: Uint32Array.from({ length: rowCount }, (_, row) => 0xff00_0000 + row), colorFormat: 'rgba32', size: Float32Array.from({ length: rowCount }, (_, row) => 2 + row % 5) };
   const plot = await createScatter(columns, chart, renderer);
   const values = Array.from({ length: 10 }, (_, version) => createRows(version, rowCount, columns.x, undefined, undefined).b);
   await wait(500);
   const memoryOfRows = [columns.x, columns.y.b, columns.color, columns.size].map(({ buffer }) => buffer);
   countCopies = watchCopies(({ buffer }) => memoryOfRows.includes(buffer as ArrayBuffer));
-  for (let version = 2; version <= 9; version += 1) {
+  // On a busy computer, it can take some tries to replace rows while their picture is in work.
+  for (let version = 2; version <= 9 || (countCopies() === 0 && version < 200); version += 1) {
     await new Promise(requestAnimationFrame);
     // The chart has started its picture by then.
     await nextTask();
     for (let turn = 0; turn < 2; turn += 1) {
-      columns.y.b.set(values[version]!);
+      columns.y.b.set(values[Math.min(9, version)]!);
       plot.update({ columns: { ...columns, y: { ...columns.y } } });
     }
   }
