@@ -181,6 +181,31 @@ const ownOfUnplotted = ownUnplotted.take(unplotted, [['x'], ['y', 'a']]);
 assert.notEqual(ownOfUnplotted.y.b, sharedPlaceholder);
 assert.deepEqual(ownOfUnplotted.y.b, sharedPlaceholder);
 
+// The copy leads back to what was given, also after takes that did not need it.
+const ownOfUnplottedTwice = ownUnplotted.take(ownUnplotted.take(ownOfUnplotted, [['x'], ['y', 'a']]), [['x'], ['y', 'a'], ['y', 'b']]);
+const findUnplotted = ownUnplotted.giveBack()!;
+assert.notEqual(ownOfUnplottedTwice.y.b, sharedPlaceholder);
+assert.equal(findUnplotted(ownOfUnplottedTwice.y.b), sharedPlaceholder);
+assert.equal(findUnplotted(ownOfUnplottedTwice), unplotted);
+
+// A column with an inherited placeholder is not read either before a plot shows it, and comes from what was given when no plot showed any before.
+for (const firstPaths of [[['x'], ['y', 'a']], [['x']]]) {
+  let isInheritedLoaded = false;
+  const inheriting = { x: sharedValues, y: new Proxy(Object.assign(Object.create({ b: null }) as object, { a: sharedPlaceholder }), {
+    get: (target, key) => {
+      if (key !== 'b') return Reflect.get(target, key) as unknown;
+      assert.ok(isInheritedLoaded);
+      return undescribed;
+    },
+  }) as Record<string, Float32Array> };
+  const ownInheriting = new OwnArrays<typeof inheriting>();
+  ownInheriting.check({ x: sharedValues, y: { a: sharedPlaceholder } }, inheriting, true, firstPaths);
+  const ownOfInheriting = ownInheriting.take(inheriting, firstPaths);
+  isInheritedLoaded = true;
+  assert.notEqual(ownOfInheriting.x, sharedValues);
+  assert.equal(ownInheriting.take(ownOfInheriting, [['x'], ['y', 'b']]).y.b, undescribed);
+}
+
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);
 const ownTwice = ownGiven.take(ownGiven.take(given, paths), paths);
