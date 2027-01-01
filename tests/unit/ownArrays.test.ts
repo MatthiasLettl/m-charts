@@ -28,12 +28,20 @@ assert.equal(taken.ids, next.ids);
 
 // The next rows have nothing in common with the copy.
 assert.equal(own.check(taken, create(first.x, values()), true), false);
-const given = own.giveBack()!;
-assert.equal(given.columns, next);
-assert.equal(given.find(taken.x), next.x);
-assert.equal(given.find(taken.y.value), next.y.value);
+const find = own.giveBack()!;
+assert.equal(find(taken), next);
+assert.equal(find(taken.x), next.x);
+assert.equal(find(taken.y.value), next.y.value);
+// Other columns can have come without waiting, as after a lost device.
+assert.equal(find(first), first);
 assert.equal(own.giveBack(), null);
 assert.equal(own.take(next), next);
+
+// Two names of one array need one copy.
+own.check(first, create(first.x, first.x), true);
+const twice = own.take(create(first.x, first.x));
+assert.notEqual(twice.x, first.x);
+assert.equal(twice.y.value, twice.x);
 
 // Columns that are written once something reads them stay that way.
 let reads = 0;

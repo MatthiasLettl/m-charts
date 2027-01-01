@@ -92,3 +92,49 @@ test('the picture stays when rows are wrong, and goes on with right ones', async
   expect(result).toMatchObject({ ...right, errors: 1 });
   expect(pictures).toBeGreaterThan(3);
 });
+
+const open = (page: Page) => page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+const readPicture = async (page: Page): Promise<number[]> => {
+  const data = (await page.screenshot()).toString('base64');
+  return (await page.evaluate(async ({ data, fixture }) => (await import(fixture)).readFrames([data]), { data, fixture }))[0];
+};
+
+test('a heat map selects and finds whole cells also while rows wait for their picture', async ({ page }) => {
+  await open(page);
+  const { after, before, meanwhile } = await page.evaluate(async (fixture) => (await import(fixture)).askHeatmap(), fixture);
+  expect(before).toEqual({ hovered: expect.any(Number), narrow: 0, wide: expect.any(Number) });
+  expect(before.wide).toBeGreaterThan(0);
+  expect(meanwhile).toEqual(before);
+  expect(after).toEqual(before);
+});
+
+test('rows that come without a device replace copies and counts of the ones before', async ({ page }) => {
+  await open(page);
+  const { after, meanwhile } = await page.evaluate(async (fixture) => (await import(fixture)).countAfterLoss(), fixture);
+  expect(after).toBe(100);
+  expect([null, 100]).toContain(meanwhile);
+});
+
+test('a filter before the first picture of brushed rows does not stop the chart', async ({ page }) => {
+  for (const rowCount of [20_000, 1_200_000]) {
+    await open(page);
+    const result = await page.evaluate(async ({ fixture, rowCount }) => (await import(fixture)).filterWhileSelecting(rowCount), { fixture, rowCount });
+    expect(result).toEqual({ last: 'ready', selectedCount: rowCount / 2 });
+    expect(await readPicture(page)).toEqual([9]);
+  }
+});
+
+test('a lookup in rows that are replaced meanwhile finds nothing', async ({ page }) => {
+  await open(page);
+  expect(await page.evaluate(async (fixture) => (await import(fixture)).inspectReplacedRows(), fixture)).toEqual({ before: true, overtaken: null });
+});
+
+test('lines whose rows are replaced in a hidden chart show up with it', async ({ page }) => {
+  const problems: string[] = [];
+  page.on('console', (message) => { if (message.type() !== 'debug' && message.type() !== 'info') problems.push(message.text()); });
+  await open(page);
+  const { smallest } = await page.evaluate(async (fixture) => (await import(fixture)).startHidden(), fixture);
+  expect(smallest).toBeGreaterThan(0);
+  expect(await readPicture(page)).toEqual([2]);
+  expect(problems).toEqual([]);
+});

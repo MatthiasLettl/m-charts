@@ -32,6 +32,8 @@ export interface FastScatterRendererLike extends FastScatterController {
   appendData?(options: FastScatterRendererAppendOptions): Promise<void> | void;
   /** Finishes the counts of the current view and rows before it returns, if they are not ready. */
   completeAggregation?(): void;
+  /** @internal The same for rows that still wait for their picture, and nothing without such rows. */
+  completeWaitingAggregation?(): void;
   finishDataAppend?(): Promise<void> | void;
   getAggregation?(): FastScatterAggregationSet | null;
   isPointRendered?(pointIndex: number, plotId: string): boolean;

@@ -86,7 +86,10 @@ interface Plot {
   readonly commands: {
     getLayout(): { plotRects?: readonly { heightCssPx: number; yCssPx: number }[] };
     getStateSnapshot(): { selectedCount?: number; selection?: { selectedCount: number } };
+    getAggregation?(): { readonly pointCount: number } | null;
+    hoverAtPoint?(request: object): { readonly aggregate?: { readonly count: number } } | null;
     resolveInspectionAtPoint?(request: object): Promise<unknown>;
+    selectRectangle?(request: object): { selectedCount: number } | null;
     selectRectangleAsync?(request: object): Promise<{ selectedCount: number } | null>;
     setViewport?(viewport: object): void;
   };
@@ -108,7 +111,8 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
   const toOptions = ({ a, b, rowCount }: Rows): object => {
     const ids = rowCount === allIds.length ? allIds : allIds.slice(0, rowCount);
     return isParallel
-      ? { buffers: createParallelPlotBuffers({ axisOrder: ['a', 'b'], ids, valuesByAxis: { a: b, b } }, { preparedDomainsByAxis: { a: range, b: range } }) }
+      // The middle between the first two axes tells the version.
+      ? { buffers: createParallelPlotBuffers({ axisOrder: ['a', 'b', 'c'], ids, valuesByAxis: { a: b, b, c: a } }, { preparedDomainsByAxis: { a: range, b: range, c: range } }) }
       : { columns: { ids, x: a, y: { b } } };
   };
   const specOf = (label: string) => ({ plots: [{ id: 'b', label, yKey: 'b' }], xLabel: 'A' });
@@ -148,6 +152,9 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
         const { a, b } = createRows(version, 100, places, undefined, undefined);
         try { plot.update({ columns: { ids: [], x: a, y: { b: b.subarray(1) } } }); } catch { errors += 1; }
         await wait(100);
+        // Only other rows get another try.
+        plot.update({ hoverSourceIndex: 1 });
+        await wait(100);
       }
     }
     version += 1;
@@ -181,6 +188,111 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
   };
 }
 
+const host = () => document.querySelector<HTMLElement>('#host')!;
+const createColumns = (rowCount: number, level: number) => {
+  const { a, b } = createRows(level, rowCount, Float32Array.from({ length: rowCount }, (_, row) => row / rowCount * 10), undefined, undefined);
+  return { ids: Array.from({ length: rowCount }, (_, row) => String(row)), x: a, y: { b } };
+};
+const createHeatmap = (columns: object) => createScatterPlot(host(), {
+  axisMode: 'xy', columns, mode: 'pan', renderer: 'webgpu', spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' }, viewport: view, visualizationMode: 'heatmap',
+} as never) as unknown as Promise<Plot>;
+
+/** What a heat map answers before other rows come, while they wait for their picture, and after that. */
+export async function askHeatmap() {
+  const plot = await createHeatmap(createColumns(5_000, 3));
+  await wait(500);
+  const middle = 3.5 / BANDS * 10;
+  const { heightCssPx, yCssPx } = plot.commands.getLayout().plotRects![0]!;
+  const ask = () => {
+    const select = (size: number) => plot.commands.selectRectangle!({ bounds: { x: { max: 5 + size, min: 5 - size }, y: { max: middle + size, min: middle - size } }, plotId: 'b' })?.selectedCount;
+    return {
+      hovered: plot.commands.hoverAtPoint!({ pointerCssX: 400, pointerCssY: yCssPx + heightCssPx * (1 - middle / 10), source: 'shift-hover' })?.aggregate?.count,
+      // A few rows are inside of this one, but no middle of a cell.
+      narrow: select(0.01), wide: select(1),
+    };
+  };
+  const before = ask();
+  plot.update({ columns: createColumns(5_000, 3) });
+  const meanwhile = ask();
+  await wait(500);
+  const after = ask();
+  plot.dispose();
+  return { after, before, meanwhile };
+}
+
+/** How many rows a heat map has counted once a device is lost, right after newer rows came, and with the next device. */
+export async function countAfterLoss() {
+  const columns = createColumns(200_000, 1);
+  const plot = await createHeatmap(columns);
+  for (let turn = 0; turn < 20; turn += 1) {
+    // The same arrays again, so that the chart needs copies.
+    plot.update({ columns: { ...columns, y: { ...columns.y } } });
+    await nextTask();
+  }
+  plot.update({ columns: { ...columns, y: { ...columns.y } } });
+  loseDevice();
+  await nextTask();
+  plot.update({ columns: { ...createColumns(100, 2), x: columns.x.subarray(0, 100) } });
+  const meanwhile = plot.commands.getAggregation!()?.pointCount ?? null;
+  await wait(1_500);
+  plot.commands.setViewport!({ ...view, x: { max: 9, min: 1 } });
+  await wait(500);
+  const after = plot.commands.getAggregation!()?.pointCount ?? null;
+  plot.dispose();
+  return { after, meanwhile };
+}
+
+const createLines = (rowCount: number, version: number, activeMask?: Uint32Array) => {
+  const { b } = createRows(version, rowCount, new Float32Array(rowCount), undefined, undefined);
+  const buffers = createParallelPlotBuffers(
+    { axisOrder: ['a', 'b'], ids: Array.from({ length: rowCount }, (_, row) => String(row)), valuesByAxis: { a: b, b: b.slice() } },
+    { preparedDomainsByAxis: { a: range, b: range } });
+  return activeMask ? { ...buffers, activeMask } : buffers;
+};
+const createLinePlot = (buffers: object) => createParallelPlot(host(), { buffers, renderer: 'webgpu' } as never) as unknown as Promise<Plot>;
+
+/** Other rows with a brush, and a filter with every second row for them before they have a picture. Returns once the chart had the time to show them. */
+export async function filterWhileSelecting(rowCount: number) {
+  const plot = await createLinePlot(createLines(rowCount, 1));
+  const ready: string[] = [];
+  plot.on('renderstate', ({ state }) => { ready.push(state!); });
+  await wait(500);
+  const next = createLines(rowCount, 9, new Uint32Array(rowCount / 32).fill(0xffffffff));
+  const brushIntervals = { b: { max: 10, min: 5 } };
+  plot.update({ brushIntervals, buffers: next });
+  plot.update({ buffers: { ...next, activeMask: new Uint32Array(rowCount / 32).fill(0x55555555) } });
+  await wait(1_500);
+  const state = plot.commands.getStateSnapshot();
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+  return { last: ready.at(-1), selectedCount: state.selection?.selectedCount };
+}
+
+/** A lookup that other rows overtake. */
+export async function inspectReplacedRows() {
+  const plot = await createLinePlot(createLines(300_000, 1));
+  await wait(700);
+  const request = { axisPosition: 0.5, maxDistancePx: 6, normalizedValue: 1.5 / BANDS, plotHeightPx: 400, plotWidthPx: 800 };
+  const before = await plot.commands.resolveInspectionAtPoint!(request);
+  const overtaken = plot.commands.resolveInspectionAtPoint!(request);
+  plot.update({ buffers: createLines(300_000, 1) });
+  const result = { before: before !== null, overtaken: await overtaken };
+  plot.dispose();
+  return result;
+}
+
+/** A chart whose host has no size until its rows were replaced. */
+export async function startHidden() {
+  host().style.display = 'none';
+  const plot = await createLinePlot(createLines(1_000, 1));
+  plot.update({ buffers: createLines(1_000, 2) });
+  await wait(500);
+  const sizes = [...host().querySelectorAll('canvas')].map(({ height, width }) => Math.min(height, width));
+  host().style.display = '';
+  await wait(700);
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+  return { smallest: Math.min(...sizes) };
+}
+
 /** The bands with rows in each frame of the screen. */
 export async function readFrames(frames: readonly string[]): Promise<number[][]> {
   const width = 40;
@@ -188,8 +300,8 @@ export async function readFrames(frames: readonly string[]): Promise<number[][]>
   const found: number[][] = [];
   for (const frame of frames) {
     const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${frame}`)).blob());
-    // The middle of the chart has neither axes nor borders.
-    context.drawImage(bitmap, 200, 0, 200, 400, 0, 0, width, 400);
+    // This part of the chart has neither axes nor borders.
+    context.drawImage(bitmap, 150, 0, 200, 400, 0, 0, width, 400);
     const { data } = context.getImageData(0, 0, width, 400);
     found.push(Array.from({ length: BANDS }, (_, band) => band).filter((band) => {
       const middle = Math.round((plotArea.top + (1 - (band + 0.5) / BANDS) * (plotArea.bottom - plotArea.top)) * 400);

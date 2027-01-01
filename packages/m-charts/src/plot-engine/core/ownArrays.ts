@@ -34,8 +34,8 @@ function listMemory(source: object): readonly ArrayBufferLike[] {
  */
 export class OwnArrays<T extends object> {
   private reused = new WeakSet<ArrayBufferLike>();
-  private originals = new Map<unknown, NumberView>();
-  private given: T | null = null;
+  /** What was given, by what stands in for it: each array, and the columns. */
+  private originals = new Map<unknown, unknown>();
 
   /** Whether columns and the ones after them have memory in common. `isNeeded` has `take` copy it from now on. */
   check(columns: T, next: T, isNeeded: boolean): boolean {
@@ -51,22 +51,23 @@ export class OwnArrays<T extends object> {
 
   take(columns: T): T {
     this.originals = new Map();
+    const copies = new Map<NumberView, NumberView>();
     const own = replaceArrays(columns, (values) => {
       if (!this.reused.has(values.buffer)) return values;
-      const copy = values.slice();
+      const copy = copies.get(values) ?? values.slice();
+      copies.set(values, copy);
       this.originals.set(copy, values);
       return copy;
     });
-    this.given = own === columns ? null : columns;
+    if (own !== columns) this.originals.set(own, columns);
     return own;
   }
 
-  /** What `take` got last, unless it had nothing to copy. Call this once no newer columns wait. */
-  giveBack(): { readonly columns: T; readonly find: <V>(values: V) => V } | null {
-    const { given, originals } = this;
+  /** Finds what `take` got last by what it returned, also each array, and leaves everything else as it is. Null if it had nothing to copy. Call this once no newer columns wait. */
+  giveBack(): (<V>(values: V) => V) | null {
+    const { originals } = this;
     this.reused = new WeakSet();
     this.originals = new Map();
-    this.given = null;
-    return given && { columns: given, find: <V>(values: V) => (originals.get(values) as V | undefined) ?? values };
+    return originals.size === 0 ? null : <V>(values: V) => (originals.get(values) as V | undefined) ?? values;
   }
 }

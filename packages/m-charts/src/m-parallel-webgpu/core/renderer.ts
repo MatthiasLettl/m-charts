@@ -99,10 +99,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private clientUpdate: Promise<void> | null = null;
   private clientViewUploadBytes = 0;
   private disposed = false;
-  /** Resolves with the first picture on the screen, or once it is clear that there will be none. */
-  private readonly done: Promise<void>;
-  private finish!: () => void;
+  /** Whether the first picture is on the screen, or it is clear that there will be none. */
   private isDone = false;
+  /** Those who wait for that. */
+  private waiters: (() => void)[] = [];
   /** Whether the canvas still has the picture of other rows, which only a complete one replaces. */
   private keepsPicture = false;
   private isLost = false;
@@ -118,6 +118,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private resolveInteractive!: () => void;
   /** Whether the rows inside of the brushes are still unknown. */
   private isSelecting = false;
+  /** Zero as long as the chart was never visible. */
   private size = { height: 0, width: 0 };
   /** The visible rows when each layer was marked. */
   private readonly filters: (RowMask | undefined)[] = [];
@@ -192,17 +193,12 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       this.resolveInteractive = resolve;
       rejectInteractive = reject;
     });
-    this.done = new Promise((resolve) => {
-      this.finish = () => {
-        this.isDone = true;
-        resolve();
-      };
-    });
     const previous = this.previous = replaced?.passOn() ?? null;
     // Once rows have their picture, the next ones need no copies.
-    this.ownArrays = previous === null || previous.isDone ? new OwnArrays() : previous.ownArrays;
+    const isWaiting = previous !== null && (!previous.isDone || previous.isRefilled);
+    this.ownArrays = isWaiting ? previous.ownArrays : new OwnArrays();
     if (previous !== null && previous.buffers !== buffers && !boundParallelBuffers.has(buffers) &&
-      this.ownArrays.check(previous.buffers, buffers, !previous.isDone)) previous.stop();
+      this.ownArrays.check(previous.buffers, buffers, isWaiting)) previous.stop();
     this.ready = this.initialize();
     this.ready.catch((error: unknown) => {
       this.finish();
@@ -303,6 +299,21 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   /** @internal The next renderer gets this one as `previous`. */
   retire(): void {
     this.isRetired = true;
+    // Rows that are still looked up would be earlier ones.
+    this.version++;
+  }
+
+  private finish(): void {
+    this.isDone = true;
+    this.wake();
+  }
+
+  private wake(): void {
+    for (const resolve of this.waiters.splice(0)) resolve();
+  }
+
+  private waitUntilDone(): Promise<void> {
+    return this.isDone ? Promise.resolve() : new Promise((resolve) => { this.waiters.push(resolve); });
   }
 
   /** The renderer that the next one has to wait for. Rows that only waited themselves get no picture any more. */
@@ -312,6 +323,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (previous === null && !this.isLost) return this;
     this.previous = null;
     this.dispose();
+    // Nothing may keep these rows in memory as long as the picture of the ones before takes.
+    previous?.wake();
     return previous;
   }
 
@@ -464,10 +477,12 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     given: ParallelBuffers, brushIntervals: ParallelBrushIntervals, isLatest: () => boolean,
   ): Promise<ParallelBrushSelectionResult> {
     // Most of the rows that only wait never get a picture.
-    while (this.previous !== null) await this.previous.done;
+    while (this.previous !== null) await this.previous.waitUntilDone();
     if (this.disposed) return createCountedResult(given, brushIntervals, 0);
     const buffers = given === this.copied?.given ? this.copied.buffers : given;
-    await this.clientUpdate;
+    // Another view comes after the first picture, which waits for this selection if it replaces one.
+    const isFirst = this.keepsPicture && this.gpu?.loop.complete === false;
+    if (!isFirst) await this.clientUpdate;
     let result: ParallelBrushSelectionResult | undefined;
     const found = this.disposed ? null : this.findBrushedRows(buffers, brushIntervals);
     if (found !== null) {
@@ -530,7 +545,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     const { previous } = this;
     let taken: Lease | null = null;
     if (previous !== null) {
-      await previous.done;
+      await previous.waitUntilDone();
       // Newer rows can wait for it instead.
       if (this.disposed) return;
       this.previous = null;
@@ -549,7 +564,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     // The device before this one can be lost since before the chart had it.
     this.releaseGpu();
     const gpu = this.gpu = this.createGpu(lease);
-    void gpu.loop.interactive.then(() => waitForGpuWork(context.device.queue)).catch(() => undefined).then(this.finish);
+    void gpu.loop.interactive.then(() => waitForGpuWork(context.device.queue)).catch(() => undefined).then(() => { this.finish(); });
     void gpu.loop.interactive.then(this.resolveInteractive);
     if (this.isRefilled) {
       gpu.loop.dispose();
@@ -605,7 +620,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
         createLineComposite(this.theme, this.setupMetrics.lineAlpha, this.lineOpacityScale,
           this.brushActive || this.rows[2] !== null, this.buffers.styleBuffers !== undefined),
       );
-    }, (isComplete) => !this.keepsPicture || (isComplete && !this.isSelecting));
+    }, (isComplete) => this.size.width > 0 && (!this.keepsPicture || (isComplete && !this.isSelecting)));
     const pages = new ParallelGpuPages(device, this.buffers, async () => {
       await yieldToPage();
       while (field.hurries()) await new Promise((resolve) => setTimeout(resolve, 30));
