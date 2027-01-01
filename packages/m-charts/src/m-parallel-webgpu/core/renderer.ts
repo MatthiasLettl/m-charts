@@ -270,6 +270,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       return Promise.reject(new TypeError('Client views must retain the source row count and axes.'));
     }
     this.requested = { buffers, selected };
+    // Rows that are still looked up could be hidden ones now.
+    this.version++;
     this.interrupt?.();
     this.clientUpdate ??= this.applyClientViews().finally(() => {
       this.clientUpdate = null;
@@ -515,8 +517,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     // reaching across empty space.
     const near = { ...query, maxDistancePx: Math.min(3, Math.max(0, query.maxDistancePx)) };
     const isCurrent = () => this.version === version && !this.disposed;
-    const inspectOnProcessor = () => inspectParallelColumns(this.buffers, near, this.viewports, isCurrent);
-    const result = await (this.inspectsOnGpu(near)
+    // The graphics card gets a view that waits for its turn later.
+    const buffers = this.requested?.buffers ?? this.buffers;
+    const inspectOnProcessor = () => inspectParallelColumns(buffers, near, this.viewports, isCurrent);
+    const result = await (buffers === this.buffers && this.inspectsOnGpu(near)
       ? this.inspectOnGpu(this.gpu!, near, version).catch(inspectOnProcessor)
       : inspectOnProcessor());
     this.diagnostics = {

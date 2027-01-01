@@ -648,6 +648,12 @@ for (const { grows, isBehind } of [{ grows: false, isBehind: true }, { grows: tr
   await pause();
   assert.deepEqual([shown, loop.complete], [0, false]);
   isAllowed = true;
+  // One pair of axes still has the rows of an earlier selection.
+  Object.assign(state, { current: false });
+  loop.refresh();
+  await pause();
+  assert.deepEqual([shown, loop.complete], [0, false]);
+  Object.assign(state, { current: true });
   loop.refresh();
   await loop.interactive;
   assert.deepEqual([shown, loop.complete], [1, true]);
@@ -656,6 +662,17 @@ for (const { grows, isBehind } of [{ grows: false, isBehind: true }, { grows: tr
   loop.refresh();
   await pause();
   assert.equal(shown, 2);
+  loop.dispose();
+}
+
+// Nobody waits for ever for a picture that an error prevents.
+{
+  const loop = new LineFieldLoop({
+    hurries: () => false, rest() {}, update: () => { throw new Error('failed'); }, waiting: () => null, work: () => true,
+  }, () => 1);
+  assert.throws(() => loop.draw(), /failed/);
+  await loop.interactive;
+  assert.equal(loop.complete, false);
   loop.dispose();
 }
 

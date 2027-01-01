@@ -175,6 +175,8 @@ export function createParallelEngine(
   };
   /** The rows of `hoverState`, listed or not. */
   let hoverRows: MarkedRows | undefined;
+  /** Whether the canvas still shows the rows before, which the hovered ones do not belong to. */
+  let keepsPicture = false;
   let brushIntervals: ParallelBrushIntervals = cloneBrushIntervals(
     optionsState.brushIntervals,
   );
@@ -677,7 +679,7 @@ export function createParallelEngine(
     if (committedBrushIntervals !== null) renderer.previewBrushes?.(brushIntervals);
     createHoverRenderer();
     // Hovering goes on after a lost context.
-    canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
+    if (!keepsPicture) canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
     if (hoverState.dimBackground && optionsState.rendererFactory) renderer.setHoverFocusActive(true);
 
     const rendererSetupMs = performance.now() - setupStartedAt;
@@ -711,6 +713,11 @@ export function createParallelEngine(
     void interactiveRenderer?.then(
       () => {
         if (!disposed && renderer === createdRenderer) {
+          if (keepsPicture) {
+            keepsPicture = false;
+            canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
+            showHoverRows();
+          }
           scheduleRender();
         }
       },
@@ -760,6 +767,10 @@ export function createParallelEngine(
       theme: optionsState.theme,
     }) ?? null;
     hoverRenderer?.updateAxisViewports?.(axisViewports);
+    if (!keepsPicture) showHoverRows();
+  }
+
+  function showHoverRows(): void {
     if (hoverRenderer !== null && (hoverState.sourceIndex !== null || hoverRows !== undefined)) setHoverRows(hoverRenderer);
   }
 
@@ -784,6 +795,7 @@ export function createParallelEngine(
     cancelScheduledRender();
     const previous = renderer;
     destroyRenderers(true);
+    keepsPicture = previous?.retire !== undefined;
     try {
       createRenderers();
     } catch (error) {
@@ -998,8 +1010,8 @@ export function createParallelEngine(
     };
     const previousState = hoverState;
     const sourceChanged = previousState.sourceIndex !== sourceIndex || hoverRows !== rows;
-    if (renderer === null) {
-      // The next renderer starts with it.
+    if (renderer === null || keepsPicture) {
+      // The next renderer or its first picture starts with it.
       hoverState = resolvedState;
       hoverRows = rows;
       return null;

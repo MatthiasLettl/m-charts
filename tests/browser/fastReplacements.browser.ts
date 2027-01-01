@@ -91,10 +91,11 @@ interface Plot {
     resolveInspectionAtPoint?(request: object): Promise<unknown>;
     selectRectangle?(request: object): { selectedCount: number } | null;
     selectRectangleAsync?(request: object): Promise<{ selectedCount: number } | null>;
+    setHoverSourceIndex?(row: number): object | null;
     setViewport?(viewport: object): void;
   };
   dispose(): void;
-  on(event: string, listener: (event: { state?: string }) => void): void;
+  on(event: string, listener: (event: { aggregateCount?: number; phase?: string; state?: string }) => void): void;
   update(options: object): void;
 }
 
@@ -102,6 +103,10 @@ interface Plot {
 export let dispose = () => Promise.resolve(0);
 
 let plotArea = { bottom: 0.92, top: 0.04 };
+function findPlotArea(plot: Plot, { clientHeight }: HTMLElement): void {
+  const [rect] = plot.commands.getLayout().plotRects ?? [];
+  if (rect) plotArea = { bottom: (rect.yCssPx + rect.heightCssPx) / clientHeight, top: rect.yCssPx / clientHeight };
+}
 
 /** Replaces all rows again and again. The pictures are in the frames of the screen, see `readFrames`. The chart stays until `dispose`. */
 export async function replaceFast({ also, chart, durationMs, everyMs = 0, interruption, renderer, reuse, rowCount }: ReplacementOptions) {
@@ -125,8 +130,7 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
   });
   let errors = 0;
   plot.on('renderstate', ({ state }) => { errors += Number(state === 'error'); });
-  const [rect] = plot.commands.getLayout().plotRects ?? [];
-  if (rect) plotArea = { bottom: (rect.yCssPx + rect.heightCssPx) / host.clientHeight, top: rect.yCssPx / host.clientHeight };
+  findPlotArea(plot, host);
   await wait(700);
   const memoryBefore = memory.peak;
   const memoryAtRest = memory.now;
@@ -193,9 +197,14 @@ const createColumns = (rowCount: number, level: number) => {
   const { a, b } = createRows(level, rowCount, Float32Array.from({ length: rowCount }, (_, row) => row / rowCount * 10), undefined, undefined);
   return { ids: Array.from({ length: rowCount }, (_, row) => String(row)), x: a, y: { b } };
 };
-const createHeatmap = (columns: object) => createScatterPlot(host(), {
-  axisMode: 'xy', columns, mode: 'pan', renderer: 'webgpu', spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' }, viewport: view, visualizationMode: 'heatmap',
-} as never) as unknown as Promise<Plot>;
+const createScatter = async (columns: object, visualizationMode: string) => {
+  const plot = await createScatterPlot(host(), {
+    axisMode: 'xy', columns, mode: 'pan', renderer: 'webgpu', spec: { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' }, viewport: view, visualizationMode,
+  } as never) as unknown as Plot;
+  findPlotArea(plot, host());
+  return plot;
+};
+const createHeatmap = (columns: object) => createScatter(columns, 'heatmap');
 
 /** What a heat map answers before other rows come, while they wait for their picture, and after that. */
 export async function askHeatmap() {
@@ -213,7 +222,11 @@ export async function askHeatmap() {
   };
   const before = ask();
   plot.update({ columns: createColumns(5_000, 3) });
-  const meanwhile = ask();
+  const meanwhile = [ask()];
+  for (let turn = 0; turn < 8; turn += 1) {
+    await nextTask();
+    meanwhile.push(ask());
+  }
   await wait(500);
   const after = ask();
   plot.dispose();
@@ -240,6 +253,54 @@ export async function countAfterLoss() {
   const after = plot.commands.getAggregation!()?.pointCount ?? null;
   plot.dispose();
   return { after, meanwhile };
+}
+
+/** As many other rows after a lost device, which have to be in the next picture. */
+export async function replaceAfterLoss(chart: 'bubble' | 'heatmap') {
+  const plot = await createScatter(createColumns(20_000, 1), chart);
+  await wait(500);
+  loseDevice();
+  await nextTask();
+  plot.update({ columns: createColumns(20_000, 9) });
+  await wait(1_200);
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+}
+
+/** A listener that fails once, while rows are replaced. Returns whether it did. */
+export async function failInListener(chart: ReplacementOptions['chart']) {
+  const create = (version: number) => chart === 'parallel' ? { buffers: createLines(5_000, version) } : { columns: createColumns(5_000, version) };
+  const plot = await (chart === 'parallel' ? createLinePlot(createLines(5_000, 0)) : createScatter(createColumns(5_000, 0), chart));
+  await wait(500);
+  let hasFailed = false;
+  plot.on('metrics', ({ phase }) => {
+    if (hasFailed || chart !== 'parallel' && phase !== 'render') return;
+    hasFailed = true;
+    throw new Error('A listener failed.');
+  });
+  for (let version = 1; version <= 9; version += 1) {
+    try { plot.update(create(version)); } catch { /* The application hears of it. */ }
+    await (version < 6 ? wait(50) : nextTask());
+  }
+  await wait(700);
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+  return hasFailed;
+}
+
+/** How many pictures of bubbles without all counts come when many rows replace others. */
+export async function countBubblePreviews() {
+  const plot = await createScatter(createColumns(1_000_000, 1), 'bubble');
+  await wait(1_000);
+  let pictures = 0;
+  let previews = 0;
+  plot.on('metrics', ({ aggregateCount, phase }) => {
+    if (phase !== 'render') return;
+    pictures += 1;
+    previews += Number(aggregateCount === undefined);
+  });
+  plot.update({ columns: createColumns(1_000_000, 2) });
+  await wait(1_500);
+  plot.dispose();
+  return { pictures, previews };
 }
 
 const createLines = (rowCount: number, version: number, activeMask?: Uint32Array) => {
@@ -276,6 +337,23 @@ export async function inspectReplacedRows() {
   const overtaken = plot.commands.resolveInspectionAtPoint!(request);
   plot.update({ buffers: createLines(300_000, 1) });
   const result = { before: before !== null, overtaken: await overtaken };
+  plot.dispose();
+  return result;
+}
+
+/** Lookups and hovered rows before the first picture of other rows, which a filter hides then. */
+export async function askBeforePicture() {
+  const plot = await createLinePlot(createLines(50_000, 1));
+  await wait(700);
+  const next = createLines(50_016, 1, new Uint32Array(1_563).fill(0xffffffff));
+  const ask = () => plot.commands.resolveInspectionAtPoint!({ axisPosition: 0.5, maxDistancePx: 6, normalizedValue: 1.5 / BANDS, plotHeightPx: 400, plotWidthPx: 800 });
+  plot.update({ buffers: next });
+  const hovered = plot.commands.setHoverSourceIndex!(5);
+  const pending = ask();
+  plot.update({ buffers: { ...next, activeMask: new Uint32Array(1_563) } });
+  const found = [await pending, await ask()];
+  await wait(700);
+  const result = { found, hovered, hoveredLater: plot.commands.setHoverSourceIndex!(6) !== null };
   plot.dispose();
   return result;
 }

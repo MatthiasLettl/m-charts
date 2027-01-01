@@ -104,7 +104,7 @@ test('a heat map selects and finds whole cells also while rows wait for their pi
   const { after, before, meanwhile } = await page.evaluate(async (fixture) => (await import(fixture)).askHeatmap(), fixture);
   expect(before).toEqual({ hovered: expect.any(Number), narrow: 0, wide: expect.any(Number) });
   expect(before.wide).toBeGreaterThan(0);
-  expect(meanwhile).toEqual(before);
+  expect(meanwhile).toEqual(Array(9).fill(before));
   expect(after).toEqual(before);
 });
 
@@ -137,4 +137,32 @@ test('lines whose rows are replaced in a hidden chart show up with it', async ({
   expect(smallest).toBeGreaterThan(0);
   expect(await readPicture(page)).toEqual([2]);
   expect(problems).toEqual([]);
+});
+
+for (const chart of ['bubble', 'heatmap'] as const) {
+  test(`${chart}: counts of earlier rows do not outlive a lost device`, async ({ page }) => {
+    await open(page);
+    await page.evaluate(async ({ chart, fixture }) => (await import(fixture)).replaceAfterLoss(chart), { chart, fixture });
+    expect(await readPicture(page)).toEqual([9]);
+  });
+}
+
+for (const chart of ['points', 'heatmap', 'bubble', 'parallel'] as const) {
+  test(`${chart}: pictures go on after a listener has failed`, async ({ page }) => {
+    await open(page);
+    expect(await page.evaluate(async ({ chart, fixture }) => (await import(fixture)).failInListener(chart), { chart, fixture })).toBe(true);
+    expect(await readPicture(page)).toEqual([9]);
+  });
+}
+
+test('a sample of the next bubbles does not replace a complete picture', async ({ page }) => {
+  await open(page);
+  const { pictures, previews } = await page.evaluate(async (fixture) => (await import(fixture)).countBubblePreviews(), fixture);
+  expect(pictures).toBeGreaterThan(0);
+  expect(previews).toBe(0);
+});
+
+test('lookups before the first picture know the latest filter, and hovered lines wait for it', async ({ page }) => {
+  await open(page);
+  expect(await page.evaluate(async (fixture) => (await import(fixture)).askBeforePicture(), fixture)).toEqual({ found: [null, null], hovered: null, hoveredLater: true });
 });
