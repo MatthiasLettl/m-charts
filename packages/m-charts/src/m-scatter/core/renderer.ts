@@ -367,6 +367,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private options: FastScatterControllerOptions;
   /** Newer options that the picture in work holds up. Without that, rows that come faster than pictures would never get one. */
   private waiting: FastScatterControllerOptions | null = null;
+  /** What changed while options waited. The same objects can come back with other values. */
+  private changedWaiting = { selection: false, spec: false };
   private readonly waitingCounts = new WaitingCounts();
   private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(isStyleGetter);
   /** Whether the current rows have a picture with all of them or their counts. */
@@ -523,7 +525,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const previous = this.options.columns;
     const nextColumns = options.columns ?? previous;
     let columnsChanged = nextColumns !== previous;
-    const specChanged = options.spec !== undefined && options.spec !== this.options.spec;
+    const specChanged = options.spec !== undefined && (options.spec !== this.options.spec || this.changedWaiting.spec);
     // A view keeps its source identities. Edits to style or visibility can
     // reuse VAOs and coordinates. Ordinary data replacements still re-upload.
     const reuseCoordinates = !specChanged && boundScatterColumns.has(nextColumns) &&
@@ -544,7 +546,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const navigatorChanged =
       'navigatorCssPx' in options && options.navigatorCssPx !== this.options.navigatorCssPx;
     const nextRows = getRows(options, 'selectedSourceIndices');
-    const selectionChanged = nextRows !== undefined && nextRows !== this.selectedRows;
+    const selectionChanged = nextRows !== undefined && (nextRows !== this.selectedRows || this.changedWaiting.selection);
     const viewportChanged =
       options.viewport !== undefined && options.viewport !== this.options.viewport;
     const renderingModeChanged =
@@ -705,9 +707,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
     for (const { yKey } of spec.plots) checkYColumn(columns.y[yKey], yKey);
     let isRefilled = false;
     const { columns: shown, spec: shownSpec } = this.options;
-    // The same objects can come back later with other values.
-    if (columns !== this.latestOptions.columns || getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices')) this.waitingCounts.forget();
-    if (columns !== this.latestOptions.columns) {
+    const { columns: latestColumns, spec: latestSpec } = this.latestOptions;
+    const { changedWaiting } = this;
+    if (spec !== latestSpec) changedWaiting.spec = true;
+    const isOtherSelection = getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices');
+    if (isOtherSelection) changedWaiting.selection = true;
+    if (columns !== latestColumns || isOtherSelection) this.waitingCounts.forget();
+    if (columns !== latestColumns) {
       isRefilled = (boundScatterColumns.has(columns) ? hasRenewedValues(shown, columns) : columns === shown || !continues(columns, shown)) &&
         this.ownArrays.check(shown, columns, true, getColumnPaths(shownSpec), getColumnPaths(spec));
       if (columns === shown && !boundScatterColumns.has(columns)) {
@@ -738,6 +744,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.hadToWait = true;
     } finally {
       this.heldMetrics = null;
+      this.changedWaiting = { selection: false, spec: false };
     }
     // A listener that fails must not leave the rows half done.
     for (const event of metrics) this.options.onMetrics?.(event);

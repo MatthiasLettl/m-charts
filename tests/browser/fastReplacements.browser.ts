@@ -506,6 +506,36 @@ export async function refillSelection(taskCount: number) {
   return isUpper;
 }
 
+/** Selects other rows in the same array while a picture is in work, between two updates that change the plots and take that back. Returns whether the bubble of the new rows is selected, and whether it is another one. */
+export async function returnToSelection(renderer: ResolvedPlotRenderer) {
+  slowDownWebgl();
+  const [first, rows] = [1, 3].map((level) => createColumns(200_000, level));
+  const plot = await createScatter(first!, 'bubble', renderer);
+  await wait(700);
+  const specs = ['B', 'C'].map((label) => ({ plots: [{ id: 'b', label, yKey: 'b' }], xLabel: 'A' }));
+  const selected = Uint32Array.of(0);
+  const findSelected = () => {
+    const { centerX, selectedCounts } = plot.commands.getAggregation!()!.subplots[0]! as unknown as { centerX: Float64Array; selectedCounts: Uint32Array };
+    return centerX[selectedCounts.findIndex((count) => count > 0)];
+  };
+  plot.update({ columns: rows, selectedSourceIndices: selected, spec: specs[0] });
+  await new Promise(requestAnimationFrame);
+  await nextTask();
+  plot.update({ selectedSourceIndices: Uint32Array.of(5), spec: specs[1] });
+  selected[0] = 199_999;
+  plot.update({ selectedSourceIndices: selected, spec: specs[0] });
+  await wait(1_000);
+  const shown = findSelected();
+  plot.update({ selectedSourceIndices: Uint32Array.of(199_999) });
+  await wait(500);
+  const expected = findSelected();
+  plot.update({ selectedSourceIndices: Uint32Array.of(0) });
+  await wait(500);
+  const before = findSelected();
+  plot.dispose();
+  return { isOther: before !== expected, isRight: shown === expected };
+}
+
 /** Streams rows whose positions depend on the ones after them, so that every batch replaces all of them. */
 export async function streamDifferences(renderer: ResolvedPlotRenderer) {
   slowDownWebgl();

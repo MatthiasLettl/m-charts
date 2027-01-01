@@ -259,6 +259,13 @@ test('a selection that is filled again and comes back after another one counts a
   }
 });
 
+for (const renderer of renderers) {
+  test(`${renderer} bubble: a selection that is filled again counts when the plots before come back with it`, async ({ page }) => {
+    await open(page);
+    expect(await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).returnToSelection(renderer), { fixture, renderer })).toEqual({ isOther: true, isRight: true });
+  });
+}
+
 test('webgl2 bubble: a chart that a failing listener has removed wants no other frame', async ({ page }) => {
   await open(page);
   expect(await page.evaluate(async (fixture) => (await import(fixture)).disposeInListener('webgl2'), fixture)).toEqual({ frames: 0, isDisposed: true });
