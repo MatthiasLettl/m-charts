@@ -60,10 +60,10 @@ const cases: (Partial<ReplacementOptions> & Pick<ReplacementOptions, 'chart'>)[]
   { also: 'hover', chart: 'parallel' },
   // With WebGL2, only these take longer than a frame.
   ...(['other count', 'resize', 'select', 'spec', 'zoom'] as const).map((also) => ({ also, chart: 'bubble', renderer: 'webgl2' }) as const),
-  ...(['x', 'all', 'turns', 'twice', 'view'] as const).map((reuse) => ({ chart: 'bubble', renderer: 'webgl2', reuse }) as const),
+  ...(['x', 'all', 'computed', 'turns', 'twice', 'view'] as const).map((reuse) => ({ chart: 'bubble', renderer: 'webgl2', reuse }) as const),
   { chart: 'points', durationMs: 2_000, renderer: 'webgl2', rowCount: 5_000_000 },
   ...(['getter', 'twice', 'view'] as const).map((reuse) => ({ chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', reuse, rowCount: 2_000_000 }) as const),
-  { chart: 'heatmap', reuse: 'twice' },
+  { chart: 'heatmap', reuse: 'computed' }, { chart: 'heatmap', reuse: 'twice' },
   { also: 'query', chart: 'heatmap', durationMs: 2_000, renderer: 'webgl2', rowCount: 2_000_000 },
   { also: 'select', chart: 'parallel', renderer: 'webgl2' },
 ];
@@ -263,6 +263,13 @@ for (const renderer of renderers) {
   test(`${renderer} bubble: a selection that is filled again counts when the plots before come back with it`, async ({ page }) => {
     await open(page);
     expect(await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).returnToSelection(renderer), { fixture, renderer })).toEqual({ isOther: true, isRight: true });
+  });
+}
+
+for (const renderer of renderers) {
+  test(`${renderer} heatmap: plots that come back with another column count anew`, async ({ page }) => {
+    await open(page);
+    expect(await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).returnToPlots(renderer), { fixture, renderer })).toEqual(['b', 'c', 'c']);
   });
 }
 

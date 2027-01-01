@@ -81,16 +81,17 @@ function isRecord(value: object): boolean {
   return prototype === Object.prototype || prototype === null;
 }
 
-function listMemory(source: object, paths: readonly Path[]): readonly ArrayBufferLike[] {
+/** The memory of the arrays, and whether something that `paths` lead to is computed or looked up each time. */
+function listMemory(source: object, paths: readonly Path[]): { readonly found: readonly ArrayBufferLike[]; readonly isLive: boolean } {
   const found: ArrayBufferLike[] = [];
-  replaceArrays(source, {
+  const isLive = source !== replaceArrays(source, {
     find: (values) => values, getGiven: (given) => given, hasPaths: paths.length > 0, isFree: () => true, paths, remember: () => {},
     replace: (values) => {
       if (values.byteLength > 0) found.push(values.buffer);
       return values;
     },
   });
-  return found;
+  return { found, isLive };
 }
 
 /**
@@ -111,11 +112,13 @@ export class OwnArrays<T extends object> {
 
   constructor(private readonly isFree: (get: () => unknown) => boolean = () => false) {}
 
-  /** Whether columns and the ones after them have memory in common. `isNeeded` has `take` copy it from now on. `paths` and `nextPaths` lead to what pictures of them need, also behind getters. */
+  /** Whether columns have something in common with the ones after them, as memory or behind getters. `isNeeded` has `take` copy it from now on. `paths` and `nextPaths` lead to what pictures of them need, also behind getters. */
   check(columns: T, next: T, isNeeded: boolean, paths: readonly Path[] = [], nextPaths = paths): boolean {
-    const known = new Set(listMemory(columns, paths));
-    let [isShared, isSurprise] = [false, false];
-    for (const memory of listMemory(next, nextPaths)) {
+    const { found, isLive } = listMemory(columns, paths);
+    const known = new Set(found);
+    // The values of getters can follow data that an application has changed by now.
+    let [isShared, isSurprise] = [isLive, isLive && isNeeded && this.surprises === 0];
+    for (const memory of listMemory(next, nextPaths).found) {
       if (!known.has(memory)) continue;
       isShared = true;
       if (!isNeeded || this.reused.has(memory)) continue;

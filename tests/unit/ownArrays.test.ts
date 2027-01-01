@@ -362,6 +362,17 @@ assert.equal(ownOfFiltered.activeMask, undefined);
 assert.deepEqual([...ownOfFiltered.sourceIndex], [1, 0]);
 assert.equal(sourceReads, 1);
 
+// Rows behind getters can have changed with the next ones, without any memory in common. Once they are copied, they no longer do.
+const livePaths = [['x'], ['y', 'b']];
+const createLive = () => ({ x: values(), y: { get b() { return values(); } } });
+const ownLive = new OwnArrays<ReturnType<typeof createLive>>();
+const live = createLive();
+assert.equal(ownLive.check(live, createLive(), true, livePaths), true);
+const ownOfLive = ownLive.take(live, livePaths);
+assert.equal(ownOfLive.x, live.x);
+assert.equal(ownOfLive.y.b, ownOfLive.y.b);
+assert.equal(ownLive.check(ownOfLive, createLive(), true, livePaths), false);
+
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);
 const ownTwice = ownGiven.take(ownGiven.take(given, paths), paths);

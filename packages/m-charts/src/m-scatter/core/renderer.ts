@@ -779,7 +779,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
     // What is in work would bring the copies back. It gets another picture.
-    if (this.aggregationRun.busy || this.uploadRun.busy) return;
+    if (this.aggregationRun.busy || this.uploadRun.busy || this.styleRun.busy) return;
     const find = this.ownArrays.giveBack();
     if (find === null) return;
     if (this.originRun.busy) {

@@ -7,8 +7,8 @@ export interface ReplacementOptions {
   /** Time between two replacements. Without it, they come as fast as the page takes them. */
   readonly everyMs?: number;
   readonly renderer: ResolvedPlotRenderer;
-  /** Which arrays later rows have again: the ones of X, all of them with other values, also twice in a frame or in a client view, Y behind getters, or X and Y by turns. */
-  readonly reuse?: 'all' | 'getter' | 'turns' | 'twice' | 'view' | 'x';
+  /** Which arrays later rows have again: the ones of X, all of them with other values, also twice in a frame or in a client view, Y behind getters that may compute it each time, or X and Y by turns. */
+  readonly reuse?: 'all' | 'computed' | 'getter' | 'turns' | 'twice' | 'view' | 'x';
   readonly rowCount: number;
   /** Something else that happens with every replacement. */
   readonly also?: 'brush' | 'hover' | 'other count' | 'query' | 'resize' | 'select' | 'spec' | 'zoom';
@@ -80,17 +80,17 @@ interface Rows { readonly a: Float32Array; readonly b: Float32Array; readonly ro
 
 class ColumnsOfClass {
   readonly #b: Float32Array;
-  constructor(readonly ids: readonly string[], readonly x: Float32Array, b: Float32Array) { this.#b = b; }
+  constructor(readonly ids: readonly string[], readonly x: Float32Array, b: Float32Array, readonly isComputed: boolean) { this.#b = b; }
   get y() {
-    const b = this.#b;
-    return { get b() { return b; } };
+    const [b, isComputed] = [this.#b, this.isComputed];
+    return { get b() { return isComputed ? b.slice() : b; } };
   }
 }
 
 /** All rows of a version are in one band, so that a picture tells which version it shows, and whether it has rows of another one. */
 function createRows(version: number, rowCount: number, places: Float32Array, known: Rows | undefined, reuse: ReplacementOptions['reuse']): Rows {
-  const a = reuse !== undefined && reuse !== 'getter' && known ? known.a : places.slice(0, rowCount);
-  const b = (reuse === 'all' || reuse === 'getter' || reuse === 'twice' || reuse === 'view') && known ? known.b : new Float32Array(rowCount);
+  const a = reuse !== undefined && reuse !== 'computed' && reuse !== 'getter' && known ? known.a : places.slice(0, rowCount);
+  const b = (reuse === 'all' || reuse === 'computed' || reuse === 'getter' || reuse === 'twice' || reuse === 'view') && known ? known.b : new Float32Array(rowCount);
   const level = (version % BANDS + 0.5) / BANDS * 10;
   for (let row = 0; row < rowCount; row += 1) b[row] = level + (row % 7 - 3) / 40;
   return { a, b, rowCount };
@@ -132,7 +132,7 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
     return isParallel
       // The middle between the first two axes tells the version.
       ? { buffers: createParallelPlotBuffers({ axisOrder: ['a', 'b', 'c'], ids, valuesByAxis: { a: b, b, c: a } }, { preparedDomainsByAxis: { a: range, b: range, c: range } }) }
-      : { columns: reuse === 'getter' ? new ColumnsOfClass(ids, a, b) : { ids, x: a, y: { b } } };
+      : { columns: reuse === 'computed' || reuse === 'getter' ? new ColumnsOfClass(ids, a, b, reuse === 'computed') : { ids, x: a, y: { b } } };
   };
   const specOf = (label: string) => ({ plots: [{ id: 'b', label, yKey: 'b' }], xLabel: 'A' });
   const places = Float32Array.from({ length: rowCount }, (_, row) => (row * 7919 % rowCount) / rowCount * 10);
@@ -541,6 +541,33 @@ export async function returnToSelection(renderer: ResolvedPlotRenderer) {
   const before = findSelected();
   plot.dispose();
   return { isOther: before !== expected, isRight: shown === expected };
+}
+
+/** Hovers while other plots wait for their picture, and after these have come back with another column. Returns the column of the counts both times. */
+export async function returnToPlots(renderer: ResolvedPlotRenderer) {
+  slowDownWebgl();
+  const [first, rows] = [1, 3].map((level) => createColumns(1_500_000, level));
+  const plot = await createScatter(first!, 'heatmap', renderer);
+  await wait(700);
+  const columns = { ...rows!, y: { ...rows!.y, c: first!.y.b } };
+  plot.update({ columns });
+  await new Promise(requestAnimationFrame);
+  await nextTask();
+  const spec = { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' };
+  const ask = () => {
+    plot.commands.hoverAtPoint!({ pointerCssX: 400, pointerCssY: 200, source: 'shift-hover' });
+    return (plot.commands.getAggregation!()!.subplots[0]! as unknown as { yKey: string }).yKey;
+  };
+  plot.update({ spec });
+  const before = ask();
+  plot.update({ spec: { ...spec, plots: [...spec.plots] } });
+  spec.plots[0]!.yKey = 'c';
+  plot.update({ spec });
+  const after = ask();
+  await wait(1_000);
+  const shown = ask();
+  plot.dispose();
+  return [before, after, shown];
 }
 
 /** Streams rows whose positions depend on the ones after them, so that every batch replaces all of them. */
