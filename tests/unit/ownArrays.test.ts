@@ -143,21 +143,22 @@ assert.equal(ownOfProxy.y.missing, undefined);
 assert.equal(new OwnArrays<typeof proxy>().check({ x: values(), y: { a: undescribed } }, proxy, true, proxyPaths), true);
 
 // It also has columns that no plot showed yet, and the values that it gives count, not the ones that it describes. So do copies of copies.
-const described = { a: sharedValues, b: undefined as Float32Array | undefined };
-const lazyColumns = { x: values(), y: new Proxy(described, { get: (target, key) => key === 'b' || key === 'c' ? undescribed : target[key as 'a'] }) as Record<string, Float32Array> };
-const ownLazy = new OwnArrays<typeof lazyColumns>();
-ownLazy.check({ x: values(), y: { a: sharedValues } }, lazyColumns, true, proxyPaths);
-const ownOfLazy = ownLazy.take(lazyColumns, proxyPaths);
-const nextOfLazy = ownLazy.take(ownOfLazy, [['x'], ['y', 'a'], ['y', 'c']]);
-for (const { y } of [ownOfLazy, nextOfLazy]) {
-  assert.deepEqual(y.a, sharedValues);
-  assert.notEqual(y.a, sharedValues);
-  assert.equal(y.b, undescribed);
-  assert.equal(y.c, undescribed);
+for (const placeholder of [undefined, null, values()]) {
+  const described = { a: sharedValues, b: placeholder, d: placeholder };
+  const lazyColumns = { x: values(), y: new Proxy(described, { get: (target, key) => key === 'a' ? target.a : undescribed }) as unknown as Record<string, Float32Array> };
+  const ownLazy = new OwnArrays<typeof lazyColumns>();
+  ownLazy.check({ x: values(), y: { a: sharedValues } }, lazyColumns, true, proxyPaths);
+  const ownOfLazy = ownLazy.take(lazyColumns, [['x'], ['y', 'a'], ['y', 'b']]);
+  const nextOfLazy = ownLazy.take(ownOfLazy, [['x'], ['y', 'a'], ['y', 'c'], ['y', 'd']]);
+  for (const { y } of [ownOfLazy, nextOfLazy]) {
+    assert.deepEqual(y.a, sharedValues);
+    assert.notEqual(y.a, sharedValues);
+    for (const key of ['b', 'c', 'd']) assert.equal(y[key], undescribed);
+  }
+  const findLazy = ownLazy.giveBack()!;
+  assert.equal(findLazy(nextOfLazy), lazyColumns);
+  assert.equal(findLazy(nextOfLazy.y.a), sharedValues);
 }
-const findLazy = ownLazy.giveBack()!;
-assert.equal(findLazy(nextOfLazy), lazyColumns);
-assert.equal(findLazy(nextOfLazy.y.a), sharedValues);
 
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);

@@ -23,8 +23,9 @@ function replaceArrays<T extends object>(source: T, { getGiven, outer = [], path
     if (value !== undefined) inherited[key!] = { configurable: true, enumerable: true, value, writable: true };
   }
   let isChanged = false;
+  const isColumns = outer.length > 0 && paths.length > 0;
   for (const properties of [own, inherited]) {
-    for (const [key, { enumerable = true, value: known }] of Object.entries(properties)) {
+    for (const [key, { enumerable = true, get, value: known }] of Object.entries(properties)) {
       const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
       const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
       const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
@@ -32,6 +33,8 @@ function replaceArrays<T extends object>(source: T, { getGiven, outer = [], path
           : inner.length > 0 || isRecord(value) ? replaceArrays(value, { getGiven, outer: [...outer, source], paths: inner, remember, replace }) : value;
       if (next !== value) isChanged = true;
       if (next !== known) properties[key] = { configurable: true, enumerable, value: next, writable: true };
+      // A proxy can give another column than it describes, once a plot needs it.
+      else if (get === undefined && isColumns && source === given && inner.length === 0) properties[key] = { configurable: true, enumerable, get: () => given[key as keyof T] };
     }
   }
   if (!isChanged) {
@@ -39,7 +42,7 @@ function replaceArrays<T extends object>(source: T, { getGiven, outer = [], path
     return source;
   }
   // Styles only count when they belong to the columns themselves, so that the rest stays inherited. What nothing describes comes from what was given.
-  const parent = paths.length > 0 ? given : Object.getPrototypeOf(source) as object | null;
+  const parent = paths.length > 0 ? given : Object.getPrototypeOf(given) as object | null;
   const copy = Object.create(Reflect.ownKeys(inherited).length > 0 ? Object.create(parent, inherited) as object : parent, own) as T;
   remember(copy, source);
   return copy;
