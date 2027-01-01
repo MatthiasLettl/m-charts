@@ -32,9 +32,10 @@ function replaceArrays<T extends object>(source: T, { getGiven, outer = [], path
         : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
           : inner.length > 0 || isRecord(value) ? replaceArrays(value, { getGiven, outer: [...outer, source], paths: inner, remember, replace }) : value;
       if (next !== value) isChanged = true;
-      if (next !== known) properties[key] = { configurable: true, enumerable, value: next, writable: true };
-      // A proxy can give another column than it describes, once a plot needs it.
-      else if (get === undefined && isColumns && source === given && inner.length === 0) properties[key] = { configurable: true, enumerable, get: () => given[key as keyof T] };
+      // A proxy can give another column than it describes, once a plot needs it. It is only asked before a copy would hide that.
+      const isForwarded = isColumns && source === given && get === undefined && inner.length === 0 && (next === known || source[key as keyof T] !== known);
+      if (isForwarded) properties[key] = { configurable: true, enumerable, get: () => given[key as keyof T] };
+      else if (next !== known) properties[key] = { configurable: true, enumerable, value: next, writable: true };
     }
   }
   if (!isChanged) {
