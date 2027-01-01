@@ -28,8 +28,10 @@ function getStyleKeys({ columns, visualizationMode }: FastScatterControllerOptio
 /** Columns that stay as they are while an application fills its arrays again. */
 export function takeColumns(ownArrays: OwnArrays<FastScatterPointColumns>, options: FastScatterControllerOptions): FastScatterPointColumns {
   const columns = ownArrays.take(options.columns, getColumnPaths(options.spec), getStyleKeys(options));
+  if (columns === options.columns) return columns;
+  const { sourceIndex } = columns;
   // The array comes back later, with other numbers than the ones that were looked at.
-  if (columns !== options.columns && options.columns.sourceIndex !== undefined) forgetRowNumbers(options.columns.sourceIndex);
+  if (sourceIndex !== undefined) forgetRowNumbers(ownArrays.getGiven(sourceIndex));
   return columns;
 }
 

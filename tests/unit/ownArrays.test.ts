@@ -313,14 +313,31 @@ assert.equal(ownSizedAgain.size, ownSized.size);
 
 // Whether the source index only has the numbers of the rows is looked at again once the array comes back.
 const numbers = Uint32Array.of(0, 1);
-const numbered = { sourceIndex: numbers, x: values(), y: { score: values() } };
+let numberReads = 0;
+const numbered = { get sourceIndex() { numberReads += 1; return numbers; }, x: values(), y: { score: values() } };
 assert.equal(hasOwnSource(numbered), true);
 numbers.reverse();
 const ownNumbered = new OwnArrays<FastScatterPointColumns>();
 ownNumbered.check(numbered, numbered, true, scorePaths);
+numberReads = 0;
 const ownOfNumbered = takeColumns(ownNumbered, { columns: numbered, spec: scoreSpec, viewport: { x: { max: 1, min: 0, span: 1 }, yByPlot: {} } });
+assert.equal(numberReads, 1);
 assert.equal(hasOwnSource(ownOfNumbered), false);
 assert.equal(hasOwnSource(ownNumbered.giveBack()!(ownOfNumbered)), false);
+
+// Columns that came back are copied without any array that came again, and those that are left alone have nothing to give back.
+const back = create(values(), values());
+const ownBack = new OwnArrays<Columns>();
+const ownOfBack = ownBack.take(back);
+assert.equal(ownOfBack, back);
+ownBack.copyAll();
+const copyOfBack = ownBack.take(back);
+assert.notEqual(copyOfBack.y.value, back.y.value);
+assert.equal(ownBack.giveBack()!(copyOfBack), back);
+const untouched = { x: values(), y: { score: values() }, get size() { return values(); } };
+ownStyled.check(styled, styled, true, [['x']]);
+assert.equal((ownStyled as unknown as OwnArrays<object>).take(untouched, [['x']]), untouched);
+assert.equal(ownStyled.giveBack(), null);
 
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);

@@ -433,17 +433,18 @@ export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRen
   return made;
 }
 
-/** Fills the rows again whose picture is in work, and gives them to the chart after others that wait. */
-export async function returnToRows(renderer: ResolvedPlotRenderer) {
+/** Fills the rows again whose picture is in work, and gives them to the chart after others that wait. Getters can also bring other arrays each time. */
+export async function returnToRows(renderer: ResolvedPlotRenderer, hasGetters: boolean) {
   slowDownWebgl();
-  const [first, rows, others, refill] = [1, 3, 5, 9].map((level) => createColumns(200_000, level));
+  const [first, filled, others, refill] = [1, 3, 5, 9].map((level) => createColumns(200_000, level));
+  const rows = hasGetters ? { get x() { return filled!.x.slice(); }, y: { get b() { return filled!.y.b.slice(); } } } : filled!;
   const plot = await createScatter(first!, 'bubble', renderer);
   await wait(700);
   plot.update({ columns: rows });
   await new Promise(requestAnimationFrame);
   await nextTask();
   plot.update({ columns: others });
-  rows!.y.b.set(refill!.y.b);
+  filled!.y.b.set(refill!.y.b);
   plot.update({ columns: rows });
   await wait(1_000);
   dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };

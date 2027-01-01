@@ -237,10 +237,10 @@ for (const renderer of renderers) {
   });
 }
 
-for (const renderer of renderers) {
-  test(`${renderer} bubble: rows that are filled again and come back after others show their new values`, async ({ page }) => {
+for (const renderer of renderers) for (const hasGetters of [false, true]) {
+  test(`${renderer} bubble: rows that are filled again${hasGetters ? ' behind getters' : ''} and come back after others show their new values`, async ({ page }) => {
     await open(page);
-    await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).returnToRows(renderer), { fixture, renderer });
+    await page.evaluate(async ({ fixture, hasGetters, renderer }) => (await import(fixture)).returnToRows(renderer, hasGetters), { fixture, hasGetters, renderer });
     expect(await readPicture(page)).toEqual([9]);
   });
 }

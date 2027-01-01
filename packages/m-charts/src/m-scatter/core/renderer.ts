@@ -705,6 +705,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (columns !== this.latestOptions.columns) {
       isRefilled = (boundScatterColumns.has(columns) ? hasRenewedValues(shown, columns) : columns === shown || !continues(columns, shown)) &&
         this.ownArrays.check(shown, columns, true, getColumnPaths(shownSpec), getColumnPaths(spec));
+      if (columns === shown && !boundScatterColumns.has(columns)) {
+        isRefilled = true;
+        this.ownArrays.copyAll();
+      }
     }
     this.waiting = options;
     // A picture could mix the old values of arrays with the new ones, and without a size or a page that shows it none comes.

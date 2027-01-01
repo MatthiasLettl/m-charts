@@ -124,17 +124,25 @@ export class OwnArrays<T extends object> {
     return isShared;
   }
 
+  /** The same columns came back after others, so that nothing tells what is new in them. Has `take` copy all arrays. */
+  copyAll(): void {
+    this.surprises = 2;
+  }
+
+  /** What something that `take` returned stands for, or itself. */
+  getGiven<V extends object>(source: V): V {
+    return (this.originals.get(source) as V | undefined) ?? source;
+  }
+
   /** `styles` are columns that are compared by their getters. The picture also needs them as they are now. Each comes with what stands in for it when it gives nothing. */
   take(columns: T, paths: readonly Path[] = [], styles: readonly (readonly string[])[] = []): T {
     if (this.surprises === 0) return columns;
     // The same rows can come twice, as with another subplot, and have copies already.
     const { originals } = this;
-    const getGiven = <V extends object>(source: V) => (originals.get(source) as V | undefined) ?? source;
+    const getGiven = <V extends object>(source: V) => this.getGiven(source);
     const copies = new Map<NumberView, NumberView>();
     const remember = (own: object, source: object) => {
-      if (own === source) return;
-      originals.set(own, getGiven(source));
-      this.hasCopies = true;
+      if (own !== source) originals.set(own, getGiven(source));
     };
     const copy = (values: NumberView) => {
       const own = copies.get(values) ?? values.slice();
@@ -149,6 +157,7 @@ export class OwnArrays<T extends object> {
     });
     // Nothing is copied from what was given, or it has copies already.
     if (getGiven(taken) === taken) return taken;
+    this.hasCopies = true;
     const given = getGiven(columns);
     for (const keys of styles) {
       for (const key of keys) {
