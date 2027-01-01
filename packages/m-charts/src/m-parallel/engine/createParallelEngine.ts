@@ -771,9 +771,10 @@ export function createParallelEngine(
       : target.setHoverSourceIndex(buffers, hoverState.sourceIndex);
   }
 
-  function destroyRenderers(): void {
+  function destroyRenderers(isReplaced = false): void {
     rendererGeneration += 1;
-    renderer?.dispose();
+    if (isReplaced && renderer?.retire) renderer.retire();
+    else renderer?.dispose();
     hoverRenderer?.dispose();
     renderer = null;
     hoverRenderer = null;
@@ -781,12 +782,14 @@ export function createParallelEngine(
 
   function recreateRenderers(): void {
     cancelScheduledRender();
-    destroyRenderers();
+    const previous = renderer;
+    destroyRenderers(true);
     try {
       createRenderers();
     } catch (error) {
       handleSetupError(error, 'Unknown parallel-fast renderer setup error.');
     }
+    if (renderer === null) previous?.dispose();
   }
 
   function drawNow(): {
@@ -897,11 +900,10 @@ export function createParallelEngine(
     const dpr = globalThis.devicePixelRatio || 1;
     const width = Math.max(1, Math.floor(Math.max(0, rect.width) * dpr));
     const height = Math.max(1, Math.floor(Math.max(0, rect.height) * dpr));
-    if (canvas.width !== width) {
-      canvas.width = width;
-    }
-    if (canvas.height !== height) {
-      canvas.height = height;
+    // A new size clears the canvas, so that a picture that has to stay needs another moment for it.
+    if (renderer?.retire === undefined) {
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
     }
     if (hoverCanvas.width !== width) {
       hoverCanvas.width = width;

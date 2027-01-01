@@ -634,6 +634,31 @@ for (const { grows, isBehind } of [{ grows: false, isBehind: true }, { grows: tr
   loop.dispose();
 }
 
+// The picture of other rows stays until there is a complete one that may replace it. After that, all of them show.
+{
+  const state = { changed: true, complete: false, current: true, exact: false, pictures: [] };
+  let isAllowed = false;
+  let shown = 0;
+  const loop = new LineFieldLoop(
+    { hurries: () => false, rest() {}, update: () => state, waiting: () => null, work: () => true }, () => ++shown, (isComplete) => isComplete && isAllowed,
+  );
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(loop.draw(), null);
+  Object.assign(state, { complete: true, exact: true });
+  await pause();
+  assert.deepEqual([shown, loop.complete], [0, false]);
+  isAllowed = true;
+  loop.refresh();
+  await loop.interactive;
+  assert.deepEqual([shown, loop.complete], [1, true]);
+  Object.assign(state, { complete: false });
+  isAllowed = false;
+  loop.refresh();
+  await pause();
+  assert.equal(shown, 2);
+  loop.dispose();
+}
+
 // All unit files share one process.
 performance.now = now;
 

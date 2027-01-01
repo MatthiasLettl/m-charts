@@ -45,6 +45,8 @@ export interface ParallelFastRendererLike {
   readonly ready?: Promise<void>;
   readonly setupMetrics: ParallelWebgl2RendererSetupMetrics;
   dispose(): void;
+  /** @internal Called instead of `dispose` when other rows come. The picture stays until the renderer for them replaces it, which also gives the canvas its size. */
+  retire?(): void;
   draw(): ParallelWebgl2RendererDrawMetrics | null;
   setHoverFocusActive(active: boolean): boolean;
   updateLineOpacityScale(lineOpacityScale: number): void;

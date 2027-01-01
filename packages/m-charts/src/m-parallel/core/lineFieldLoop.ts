@@ -38,7 +38,11 @@ export class LineFieldLoop<I> {
   /** Whether the next step waits for work that is under way. */
   private waits = false;
 
-  constructor(private readonly field: LoopField<I>, private readonly show: (pictures: LinePicture<I>[]) => number) {
+  /** `canShow` decides about the first pictures, in case there is another one that they would replace. */
+  constructor(
+    private readonly field: LoopField<I>, private readonly show: (pictures: LinePicture<I>[]) => number,
+    private readonly canShow: (isComplete: boolean) => boolean = () => true,
+  ) {
     this.interactive = new Promise((resolve) => { this.resolveInteractive = resolve; });
   }
 
@@ -90,9 +94,10 @@ export class LineFieldLoop<I> {
 
   private present(result: ReturnType<LoopField<I>['update']>): number {
     const { complete, pictures } = result;
-    const draws = this.show(pictures);
-    this.dirty = false;
-    if (complete && !this.complete) {
+    const isShown = this.complete || this.canShow(complete);
+    const draws = isShown ? this.show(pictures) : 0;
+    this.dirty = !isShown;
+    if (complete && isShown && !this.complete) {
       this.complete = true;
       this.resolveInteractive();
     }

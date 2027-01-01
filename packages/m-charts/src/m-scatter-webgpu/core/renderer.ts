@@ -53,6 +53,7 @@ import {
 } from './packing.js';
 import { getCompactBytes, getCompactEncoding, isCompact, type CompactColumn } from './compactColumn.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
+import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
 import {
   scatterGpuSelections,
@@ -413,8 +414,16 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private pointCapacity: number;
   private sampleReady = false;
   private rebuildVersion = 0;
-  /** The rebuild that `gpu` comes from. */
+  /** The last rebuild that has ended. */
   private builtVersion = 0;
+  /** What to show after the rows of `options`, which still get their picture. Newer options replace the ones that wait. */
+  private waiting: { readonly clientView: FastScatterClientViewEvaluation | null; readonly options: FastScatterControllerOptions } | null = null;
+  /** Whether the last rebuild has no complete picture yet. */
+  private awaitsPicture = false;
+  /** Whether the arrays of `options` can have other values by now, as an application may fill them again. */
+  private isRefilled = false;
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
+  private settling: (() => void)[] = [];
   private coalescedFrameCount = 0;
   private submittedFrameCount = 0;
   private settledFrameCount = 0;
@@ -464,7 +473,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     });
     scatterGpuSelections.set(this, (request) => this.#selectRows(request));
     heatmapRowFinders.set(this, (yKey, { columns: { x: { length: rowCount }, x: xValues }, end, grid, start, yValues }, isMarked) => {
-      const known = this.#getCountColumns(yKey, xValues, yValues);
+      const known = this.waiting === null ? this.#getCountColumns(yKey, xValues, yValues) : null;
       return known && findCellRowsWithGpu(known.device, grid, isMarked, { end, rowCount, start, x: known.x, y: known.y }, known.isCurrent)
         .catch(() => null);
     });
@@ -491,12 +500,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   update(options: Partial<FastScatterControllerOptions>): void {
     if (this.disposed) return;
-    const previous = this.options;
-    const clientViewColumnUpdate = this.clientViewEvaluation !== null &&
-      options.columns !== undefined && options.columns !== previous.columns;
+    const previous = this.latestOptions;
     const rebuild =
-      (!clientViewColumnUpdate && options.columns !== undefined && options.columns !== previous.columns) ||
+      (this.clientViewEvaluation === null && options.columns !== undefined && options.columns !== previous.columns) ||
       (options.spec !== undefined && options.spec !== previous.spec);
+    // What the graphics card has belongs to the options so far, so that others take their place together with the rows.
+    if (this.context !== null && (rebuild || this.waiting !== null)) {
+      this.wait({ options: extendWithRows(previous, options) });
+      return;
+    }
     const nextRows = getRows(options, 'selectedSourceIndices');
     const selectionChanged = nextRows !== undefined && nextRows !== getRows(previous, 'selectedSourceIndices');
     const viewportChanged = options.viewport !== undefined &&
@@ -540,8 +552,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         ) === 'heatmap');
     this.options = extendWithRows(previous, options);
     if (this.clientViewEvaluation === null) this.sourceColumns = this.options.columns;
-    this.rendererOptions.canvas.dataset.renderer =
-      `webgpu-${normalizeFastScatterVisualizationMode(this.options.visualizationMode)}`;
+    this.nameMode();
 
     if (selectionChanged) this.aggregationProvider.forgetSelection();
     if (aggregateDataChanged) this.aggregateDirty = true;
@@ -553,11 +564,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (!this.showsPoints) this.originRun.cancel();
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
 
-    if (rebuild && this.context !== null) {
-      this.pointCapacity = normalizePointCapacity(this.rendererOptions.pointCapacity, this.options.columns.x.length);
-      void this.replaceRows();
-      return;
-    }
     // Points cannot wait for a selection that is still looked up.
     const needsSelection = this.selectionRun.busy && options.visualizationMode !== undefined &&
       options.visualizationMode !== previous.visualizationMode;
@@ -574,6 +580,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   async applyClientView(evaluation: FastScatterClientViewEvaluation): Promise<void> {
     if (this.disposed) return;
+    if (this.waiting !== null) {
+      this.wait({ clientView: evaluation, options: extendWithRows(this.waiting.options, { columns: evaluation.interactionColumns }) });
+      return;
+    }
     this.clientViewEvaluation = evaluation;
     this.options = extendWithRows(this.options, { columns: evaluation.interactionColumns });
     if (this.context === null || this.gpu === null) return;
@@ -590,9 +600,90 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
   }
 
-  /** @internal The change of a client view or a new device has to be ready before other rows come. */
+  /** @internal Other rows, the change of a client view or a new device have to be ready before more rows come. */
   settle(): Promise<void> | null {
-    return this.restoreTask ?? this.clientViewResourceTask?.catch(() => undefined) ?? null;
+    if (this.restoreTask !== null) return this.restoreTask;
+    if (this.isRebuilding || this.awaitsRebuild) return new Promise((resolve) => { this.settling.push(resolve); });
+    return this.clientViewResourceTask?.catch(() => undefined) ?? null;
+  }
+
+  private settleRebuilds(): void {
+    for (const resolve of this.settling.splice(0)) resolve();
+  }
+
+  private get latestOptions(): FastScatterControllerOptions {
+    return this.waiting?.options ?? this.options;
+  }
+
+  private nameMode(): void {
+    this.rendererOptions.canvas.dataset.renderer = `webgpu-${normalizeFastScatterVisualizationMode(this.latestOptions.visualizationMode)}`;
+  }
+
+  private get isRebuilding(): boolean {
+    return this.builtVersion !== this.rebuildVersion;
+  }
+
+  /** Whether the rows that wait have to wait for a picture, and not for an application that corrects them. */
+  private get awaitsRebuild(): boolean {
+    return this.waiting !== null && this.awaitsPicture;
+  }
+
+  /** Keeps the newest options until the rows before them have their picture. Without that, rows that come faster than pictures would never get one. */
+  private wait({ clientView = this.waiting?.clientView ?? null, options }: {
+    readonly clientView?: FastScatterClientViewEvaluation | null; readonly options: FastScatterControllerOptions;
+  }): void {
+    const { columns } = this.latestOptions;
+    this.waiting = { clientView, options };
+    this.nameMode();
+    if (this.clientViewEvaluation === null && options.columns !== columns) {
+      if (this.ownArrays.check(this.options.columns, options.columns, this.isRebuilding || this.awaitsPicture) && !this.isRefilled) {
+        // A picture could mix their old values with the new ones.
+        this.isRefilled = true;
+        this.cancelExactFrame();
+        for (const run of [this.aggregationRun, this.originRun, this.previewRun, this.selectionRun]) run.cancel();
+      }
+    }
+    this.rebuildWaiting();
+  }
+
+  private rebuildWaiting(): void {
+    if (this.waiting === null || this.context === null || this.isRebuilding) return;
+    const canDraw = !document.hidden && this.canvasSize.width > 0 && this.canvasSize.height > 0;
+    if (this.awaitsPicture && canDraw && !this.isRefilled) return;
+    void this.replaceRows();
+  }
+
+  /** Call this only without resources for the options so far. */
+  private takeWaiting(): void {
+    this.isRefilled = false;
+    const { waiting } = this;
+    if (waiting === null) return;
+    this.waiting = null;
+    this.clientViewEvaluation = waiting.clientView ?? this.clientViewEvaluation;
+    this.options = waiting.options;
+    if (this.clientViewEvaluation === null) {
+      this.options = extendWithRows(this.options, { columns: this.ownArrays.take(this.options.columns) });
+      this.sourceColumns = this.options.columns;
+    }
+    this.pointCapacity = normalizePointCapacity(this.rendererOptions.pointCapacity, this.options.columns.x.length);
+    this.forgetCounts();
+    this.aggregationProvider.forgetSelection();
+  }
+
+  /** The rows of the last rebuild are on the screen, with all counts and their selection. */
+  private finishPicture(): void {
+    if (!this.awaitsPicture || this.showsPreview || this.selectionRun.busy) return;
+    this.awaitsPicture = false;
+    if (this.waiting !== null) {
+      this.rebuildWaiting();
+      return;
+    }
+    const { gpu } = this;
+    const given = this.ownArrays.giveBack();
+    if (given === null || gpu === null) return;
+    for (const column of [gpu.x, gpu.sourceX, ...gpu.plots.flatMap(({ sourceY, y }) => [sourceY, y])]) column.values = given.find(column.values);
+    this.options = extendWithRows(this.options, { columns: given.columns });
+    this.sourceColumns = given.columns;
   }
 
   async appendData({
@@ -605,13 +696,18 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     startPoint,
   }: FastScatterRendererAppendOptions): Promise<void> {
     if (this.disposed) return;
-    const previousCount = this.options.columns.x.length;
+    const previousCount = this.latestOptions.columns.x.length;
     if (startPoint !== previousCount || columns.x.length < startPoint) {
       throw new Error(
         `Streamed scatter append starts at ${startPoint}; expected ${previousCount}.`,
       );
     }
     validatePointColumns(columns, this.options.spec);
+    if (this.waiting !== null) {
+      this.sourceColumns = sourceColumns;
+      this.wait({ clientView, options: extendWithRows(this.waiting.options, { columns }) });
+      return;
+    }
     const nextPointCapacity = normalizePointCapacity(capacity, columns.x.length);
     const context = this.context;
     const gpu = this.gpu;
@@ -793,6 +889,13 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     context: FastScatterRendererViewportUpdateContext,
   ): void {
     if (this.disposed) return;
+    if (this.waiting !== null) {
+      const { options: latest } = this.waiting;
+      // Rows with a view of their own may be elsewhere.
+      const isFollowing = latest.spec === this.options.spec && areViewportsEqual(latest.viewport, this.options.viewport);
+      this.waiting = { ...this.waiting, options: extendWithRows(latest, { viewport }) };
+      if (!isFollowing) return;
+    }
     const changed = !areViewportsEqual(viewport, this.options.viewport);
     this.options = extendWithRows(this.options, { viewport });
     const mode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
@@ -888,7 +991,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const { context, gpu } = this;
     if (
       this.disposed || context === null || gpu === null || this.aggregatedMode !== 'bubble' || this.streamingAppendPending ||
-      this.aggregationRun.busy || this.exactFrame !== null || this.inFlightExactFrameCount > 0 ||
+      this.isRefilled || this.aggregationRun.busy || this.exactFrame !== null || this.inFlightExactFrameCount > 0 ||
       this.countedViewport === null || areViewportsEqual(this.countedViewport, this.options.viewport)
     ) return;
     const { doneAt, startedAt } = this.lastBubbles;
@@ -922,6 +1025,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.aggregateDirty = true;
     this.exactRequested = true;
     this.scheduleDraw();
+    // Without a size, there is no picture to wait for.
+    if (this.awaitsPicture) this.rebuildWaiting();
   }
 
   private sizeCanvas(): void {
@@ -936,13 +1041,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   getAggregation(): FastScatterAggregationSet | null {
-    return this.aggregation;
+    // The counts belong to the rows before.
+    return this.waiting === null ? this.aggregation : null;
   }
 
   /** @internal Counts right away what would otherwise wait for the next frames. */
   completeAggregation(): void {
     const { context, gpu } = this;
-    if (this.disposed || context === null || gpu === null) return;
+    if (this.disposed || context === null || gpu === null || this.waiting !== null) return;
     if (this.showsPoints) return;
     // A hidden chart keeps the cells it showed last.
     if (this.canvasSize.width === 0 || this.canvasSize.height === 0) return;
@@ -964,14 +1070,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   /** All plots show the same rows. */
   isPointRendered(pointIndex: number, plotId?: string): boolean;
   isPointRendered(pointIndex: number): boolean {
-    if (
-      !Number.isInteger(pointIndex) || pointIndex < 0 ||
-      pointIndex >= this.options.columns.x.length
-    ) return false;
-    if (!this.showsPoints) {
-      return false;
-    }
-    if (!clientRowIsActive(this.options.columns.activeMask, pointIndex)) return false;
+    const { columns, visualizationMode } = this.latestOptions;
+    if (!Number.isInteger(pointIndex) || pointIndex < 0 || pointIndex >= columns.x.length) return false;
+    if (normalizeFastScatterVisualizationMode(visualizationMode) !== 'points') return false;
+    if (!clientRowIsActive(columns.activeMask, pointIndex)) return false;
     if (this.clientViewEvaluation !== null || !this.sampleReady) return true;
     const { end, start } = this.lastVisibleRange;
     return pointIndex >= start && pointIndex < end;
@@ -985,7 +1087,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const { x, xIndexedMode } = gpu;
     // The buffers can lag behind the plot while a new view or new rows upload.
     // Refilled arrays keep their identity, but need new buffers.
-    const isCurrent = () => !this.disposed && this.builtVersion === this.rebuildVersion &&
+    const isCurrent = () => !this.disposed && !this.isRebuilding && this.waiting === null &&
       this.gpu === gpu && gpu.x === x &&
       (xIndexedMode === 0 ? x.values : this.options.columns.x) === request.x && y.values === request.y &&
       gpu.plots.some((plot) => plot.y === y);
@@ -1005,7 +1107,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   #getCountColumns(yKey: string, xValues: ArrayLike<number>, yValues: ArrayLike<number>) {
     const { context, gpu } = this;
     const plot = gpu?.plots.find((candidate) => candidate.yKey === yKey);
-    if (context === null || gpu === null || plot === undefined || this.builtVersion !== this.rebuildVersion) return null;
+    if (context === null || gpu === null || plot === undefined || this.isRebuilding) return null;
     const { x, xIndexedMode } = gpu;
     const { y } = plot;
     if (xIndexedMode === 2 || (xIndexedMode === 0 && x.values !== xValues) || y.values !== yValues) return null;
@@ -1094,9 +1196,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       aggregationBackendPreference: this.aggregationBackendPreference,
       aggregationWasm: undefined,
       backend: 'webgpu',
-      pointCount: this.options.columns.x.length,
+      pointCount: this.latestOptions.columns.x.length,
       pointCapacity: this.pointCapacity,
-      ready: this.context !== null && this.gpu !== null,
+      ready: this.context !== null && this.gpu !== null && this.waiting === null,
       selectedPointCount: this.gpu?.selectedCount ?? 0,
       selectedStorageBytes: (this.gpu?.selectedCapacity ?? 1) * Uint32Array.BYTES_PER_ELEMENT,
       selectedStorageMode: this.gpu?.selectedDense === true ? 'bitset' : 'indices',
@@ -1184,6 +1286,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.resolveInteractiveFrame();
     }
     this.rebuildVersion += 1;
+    this.waiting = null;
+    this.settleRebuilds();
     if (this.animationFrame !== 0) {
       globalThis.cancelAnimationFrame(this.animationFrame);
       this.animationFrame = 0;
@@ -1270,22 +1374,41 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.rendererOptions.lifecycle?.onRecovered?.();
   }
 
+  /** Brings the newest rows to the graphics card. The ones that come meanwhile wait for the picture of these. */
   private async rebuildResources(): Promise<void> {
     const context = this.context;
     if (context === null || this.disposed) return;
     const version = ++this.rebuildVersion;
-    const startedAt = performance.now();
-    const columns = this.clientViewEvaluation === null ? this.options.columns : this.sourceColumns;
-    const spec = this.options.spec;
-    validatePointColumns(columns, spec);
-    assertPackedStylesCanRebuild(this.rendererOptions.packedStyles, columns.x.length);
-
-    if (this.gpu !== null) {
-      await waitForGpuWork(context.device.queue);
-      if (this.disposed || version !== this.rebuildVersion) return;
-      this.destroyResources();
+    this.awaitsPicture = false;
+    let isAccepted = false;
+    try {
+      if (this.gpu !== null) {
+        await waitForGpuWork(context.device.queue);
+        if (this.disposed || version !== this.rebuildVersion) return;
+      }
+      const { columns, spec } = this.latestOptions;
+      validatePointColumns(this.clientViewEvaluation === null ? columns : this.sourceColumns, spec);
+      assertPackedStylesCanRebuild(this.rendererOptions.packedStyles, columns.x.length);
+      if (this.gpu !== null) this.destroyResources();
+      this.takeWaiting();
+      isAccepted = true;
+      await this.createResources(context, version);
+    } finally {
+      if (version === this.rebuildVersion) {
+        this.builtVersion = version;
+        this.awaitsPicture = isAccepted && this.gpu !== null;
+        // Options that are not valid wait for an application that corrects them.
+        if (isAccepted) this.rebuildWaiting();
+        if (!this.isRebuilding && !this.awaitsRebuild) this.settleRebuilds();
+      }
     }
+  }
 
+  private async createResources(context: LeasedWebgpuContext, version: number): Promise<void> {
+    const startedAt = performance.now();
+    const isStale = () => this.disposed || version !== this.rebuildVersion || this.isRefilled;
+    const columns = this.clientViewEvaluation === null ? this.options.columns : this.sourceColumns;
+    const { spec } = this.options;
     if (!this.hasPicture) void this.showSample(context, version).catch(() => undefined);
     const next = await createGpuResources(
       context,
@@ -1301,7 +1424,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.rendererOptions.pointCapacity === undefined,
       this.showsPoints,
     );
-    if (this.disposed || version !== this.rebuildVersion) {
+    if (isStale()) {
       destroyGpuResources(next);
       return;
     }
@@ -1309,10 +1432,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.sourceBufferBuildCount += 1;
     this.originRun.cancel();
     this.gpu = next;
-    this.builtVersion = version;
     if (this.isViewOutdated) {
       await this.applyClientViewResources();
-      if (this.disposed || version !== this.rebuildVersion) return;
+      if (isStale()) return;
     }
     this.deleteAggregateResources();
     this.aggregateDirty = true;
@@ -1715,7 +1837,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private drawExactFrame(sliceMs = EXACT_SLICE_MS): void {
     const context = this.context;
     const gpu = this.gpu;
-    if (this.isViewOutdated) return;
+    if (this.isViewOutdated || this.isRefilled) return;
     const canvas = this.canvasSize;
     if (
       this.disposed || context === null || gpu === null ||
@@ -2402,6 +2524,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.exactRequested = true;
       this.scheduleDraw();
     }
+    this.finishPicture();
   }
 
   /**
@@ -2920,6 +3043,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.originRun.cancel();
     this.context = null;
     this.gpu = null;
+    // A rebuild for the lost device goes nowhere, and the next device starts with the newest rows.
+    this.builtVersion = ++this.rebuildVersion;
+    this.awaitsPicture = false;
+    this.takeWaiting();
+    this.settleRebuilds();
     this.publishWaiting?.();
     const task = this.restart(info).finally(() => { if (this.restoreTask === task) this.restoreTask = null; });
     this.restoreTask = task;

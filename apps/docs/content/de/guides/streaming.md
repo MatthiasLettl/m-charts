@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: 644e9626b6e9
+source: b77c52387213
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -55,6 +55,20 @@ sie trotzdem, mit `'preserve'` erst nach `setViewportFollowing(true)`. Mit
 
 Speicherst du den sichtbaren Bereich, überspring die automatischen Änderungen. `viewportchange`
 kennzeichnet sie mit `reason: 'stream'`.
+
+### Ein wanderndes Zeitfenster zeigen
+
+Für die letzte Minute eines Signals fügst du laufend Zeilen hinzu und verschiebst die Ansicht. Beginne mit
+`viewportPolicy: 'preserve'`, damit nur dein Code sie bewegt:
+
+::code{name="window"}
+
+So lädt das Diagramm nur die neuen Zeilen hoch. `plot.update({ columns })` mit den Zeilen jedes Fensters lädt jedes
+Mal alle hoch. Kommen solche Updates schneller, als das Diagramm zeichnen kann, stellt es das begonnene Bild fertig
+und macht mit den neuesten Zeilen weiter. Die dazwischen erscheinen nie.
+
+Ältere Zeilen bleiben im Speicher, auch auf der Grafikkarte, bis du das Diagramm entfernst. Läuft eine Seite tagelang,
+erstell das Diagramm ab und zu neu mit den Zeilen, die du noch brauchst.
 
 ## Beenden und anhalten
 

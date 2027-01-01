@@ -2,7 +2,7 @@
 
 # m-charts: the complete documentation
 
-m-charts 1.8.2, last changed 2026-12-31
+m-charts 1.8.2, last changed 2027-01-01
 
 All pages of the documentation in one file, for agents and for reading offline. Import everything from
 `@matthiaslettl/m-charts`. The examples with HTML are complete. Shorter blocks leave out imports and
@@ -735,6 +735,10 @@ const spec = {
 
 Rows can come in any order. Rows that are sorted by X, also within each series,
 start faster.
+
+**Live signals.** To keep adding rows or to show a
+[moving time window](https://m-charts.matthiaslettl.com/docs/guides/streaming.md#show-a-moving-time-window), use `createLineStreamingPlot` and
+move the view. Replacing all rows with `update` uploads all of them again each time.
 
 ### Several Y axes
 
@@ -3216,6 +3220,25 @@ lets it follow anyway. With `'preserve'` it only follows after `setViewportFollo
 
 When you store the visible range, skip the automatic changes. `viewportchange` marks them
 with `reason: 'stream'`.
+
+#### Show a moving time window
+
+For the last minute of a signal, keep adding rows and move the view. Start with
+`viewportPolicy: 'preserve'`, so that only your code moves it:
+
+```ts
+plot.streaming.on('boundschange', ({ bounds }) => {
+  const { viewport } = plot.commands.getStateSnapshot();
+  plot.commands.setViewport({ ...viewport, x: { min: bounds.x.max - 60_000, max: bounds.x.max } });
+});
+```
+
+That only uploads the new rows. `plot.update({ columns })` with the rows of each window uploads
+all of them every time. When such updates come faster than the chart can draw them, it finishes the picture
+that it has begun and goes on with the newest rows. The ones in between never appear.
+
+Older rows stay in memory, on the graphics card too, until you remove the chart. If a page runs for days, create the chart
+again from time to time with the rows that you still need.
 
 ### End and stop
 
