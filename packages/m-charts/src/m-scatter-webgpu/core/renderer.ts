@@ -90,7 +90,7 @@ import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
 import { addWork, NO_WORK, usualSpeed, WorkSpeed, type Work } from './workSpeed.js';
 import { hasOwnColors, hasOwnForms } from '../../m-scatter/core/pointStyles.js';
-import { getStylePainting, hasSameStyles } from '../../xy-plot/core/styleColumns.js';
+import { getStylePainting, hasSameStyles, isStyleGetter } from '../../xy-plot/core/styleColumns.js';
 import type {
   FastScatterWebgpuAggregationBackend,
   FastScatterWebgpuDiagnostics,
@@ -424,7 +424,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private awaitsPicture = false;
   /** Whether the arrays of `options` can have other values by now, as an application may fill them again. */
   private isRefilled = false;
-  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(isStyleGetter);
   /** Whether the rows that wait are not valid. Only others get another try. */
   private isRejected = false;
   /** Counts for a query about rows that are not on the graphics card yet. */

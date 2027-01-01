@@ -36,6 +36,11 @@ export function defineStyleColumn<T extends StyleValues>(
   for (const key of keys) Object.defineProperty(columns, key, { configurable: true, enumerable: true, get });
 }
 
+/** Whether a getter writes a column that a view has computed. */
+export function isStyleGetter(get: () => unknown): boolean {
+  return writtenValues.has(get);
+}
+
 /** Longer arrays are columns. */
 const MAX_LIST_LENGTH = 2 ** 16;
 

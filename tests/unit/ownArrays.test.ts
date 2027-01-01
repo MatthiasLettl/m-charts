@@ -216,6 +216,19 @@ const ownOfKeyed = ownKeyed.take(keyed, [['x'], ['y', 'a']]);
 assert.notEqual(ownOfKeyed.y.a, sharedPlaceholder);
 assert.equal(ownKeyed.take(ownOfKeyed, [['x'], ['y', 'b']]).y.b, undescribed);
 
+// The same holds for styles, which are compared by their getters. Those that a view has written need no object and stay.
+const getWritten = () => undescribed;
+const styled = Object.defineProperty({ x: sharedPlaceholder, y: {}, get size() { return privateColumns.get(this)!; } }, 'color', { configurable: true, enumerable: true, get: getWritten });
+privateColumns.set(styled, undescribed);
+const ownStyled = new OwnArrays<typeof styled>((get) => get === getWritten);
+ownStyled.check(styled, styled, true, [['x']]);
+const ownOfStyled = ownStyled.take(ownStyled.take(styled, [['x']]), [['x']]);
+const getSizes = (columns: object) => Object.getOwnPropertyDescriptor(columns, 'size')!.get;
+assert.notEqual(ownOfStyled.x, sharedPlaceholder);
+assert.equal(ownOfStyled.size, undescribed);
+assert.equal(Object.getOwnPropertyDescriptor(ownOfStyled, 'color')!.get, getWritten);
+assert.equal(ownStyled.giveBack()!(getSizes(ownOfStyled)), getSizes(styled));
+
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);
 const ownTwice = ownGiven.take(ownGiven.take(given, paths), paths);

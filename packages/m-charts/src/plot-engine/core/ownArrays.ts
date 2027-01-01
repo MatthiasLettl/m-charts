@@ -7,10 +7,10 @@ type Path = readonly string[];
  * Replaces arrays of numbers in an object and in the objects that it has. Values that something still has to compute
  * stay that way, unless `paths` lead to them. An object inside of itself, one of `outer`, stays as it is.
  * `getGiven` tells what an object is a copy of, or itself, and `remember` hears what stands in for it. `hasPaths` also
- * counts for objects that no path leads into.
+ * counts for objects that no path leads into. `isFree` tells which getters need no object and stay the same functions.
  */
-function replaceArrays<T extends object>(source: T, { getGiven, hasPaths, outer = [], paths, remember, replace }: {
-  readonly getGiven: <V extends object>(source: V) => V; readonly hasPaths: boolean; readonly outer?: readonly object[]; readonly paths: readonly Path[];
+function replaceArrays<T extends object>(source: T, { getGiven, hasPaths, isFree, outer = [], paths, remember, replace }: {
+  readonly getGiven: <V extends object>(source: V) => V; readonly hasPaths: boolean; readonly isFree: (get: () => unknown) => boolean; readonly outer?: readonly object[]; readonly paths: readonly Path[];
   readonly remember: (copy: object, source: object) => void; readonly replace: (values: NumberView) => NumberView;
 }): T {
   if (outer.includes(source)) return source;
@@ -25,19 +25,22 @@ function replaceArrays<T extends object>(source: T, { getGiven, hasPaths, outer 
   }
   let isChanged = false;
   for (const properties of [own, inherited]) {
-    for (const [key, { enumerable = true, value: known }] of Object.entries(properties)) {
+    for (const [key, { enumerable = true, get, value: known }] of Object.entries(properties)) {
       const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
       const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
       const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
         : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
-          : inner.length > 0 || isRecord(value) ? replaceArrays(value, { getGiven, hasPaths, outer: [...outer, source], paths: inner, remember, replace }) : value;
+          : inner.length > 0 || isRecord(value) ? replaceArrays(value, { getGiven, hasPaths, isFree, outer: [...outer, source], paths: inner, remember, replace }) : value;
       if (next !== value) isChanged = true;
-      if (hasPaths && outer.length > 0 && source === given && inner.length === 0) {
+      if (hasPaths && source === given && inner.length === 0 && (outer.length > 0 || (get !== undefined && !isFree(get)))) {
         // Getters may need the object that was given, and a proxy can give another column than it describes. Both are only asked once a plot needs it.
-        properties[key] = { configurable: true, enumerable, get: () => {
+        const getLater = () => {
           const asked: unknown = given[key as keyof T];
           return asked === known ? next : asked;
-        } };
+        };
+        properties[key] = { configurable: true, enumerable, get: getLater };
+        // Styles are compared by their getters.
+        if (get !== undefined) remember(getLater, get);
       } else if (next !== known) properties[key] = { configurable: true, enumerable, value: next, writable: true };
     }
   }
@@ -75,7 +78,7 @@ function isRecord(value: object): boolean {
 function listMemory(source: object, paths: readonly Path[]): readonly ArrayBufferLike[] {
   const found: ArrayBufferLike[] = [];
   replaceArrays(source, {
-    getGiven: (given) => given, hasPaths: paths.length > 0, paths, remember: () => {},
+    getGiven: (given) => given, hasPaths: paths.length > 0, isFree: () => true, paths, remember: () => {},
     replace: (values) => {
       if (values.byteLength > 0) found.push(values.buffer);
       return values;
@@ -97,6 +100,8 @@ export class OwnArrays<T extends object> {
   /** What was given, by what stands in for it: each array, and the columns. */
   private originals = new WeakMap<object, object>();
   private hasCopies = false;
+
+  constructor(private readonly isFree: (get: () => unknown) => boolean = () => false) {}
 
   /** Whether columns and the ones after them have memory in common. `isNeeded` has `take` copy it from now on. `paths` and `nextPaths` lead to what pictures of them need, also behind getters. */
   check(columns: T, next: T, isNeeded: boolean, paths: readonly Path[] = [], nextPaths = paths): boolean {
@@ -124,7 +129,7 @@ export class OwnArrays<T extends object> {
       this.hasCopies = true;
     };
     return replaceArrays(columns, {
-      getGiven, hasPaths: paths.length > 0, paths, remember,
+      getGiven, hasPaths: paths.length > 0, isFree: this.isFree, paths, remember,
       replace: (values) => {
         const own = this.surprises < 2 && !this.reused.has(values.buffer) ? values : copies.get(values) ?? values.slice();
         copies.set(values, own);

@@ -25,7 +25,7 @@ import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
-import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
+import { hasSameStyles, isStyleGetter } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
 import { replaceAggregationArrays } from './aggregation.js';
 import { getColumnPaths, MAX_WAITING_ROWS, WaitingCounts } from './waitingCounts.js';
@@ -368,7 +368,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** Newer options that the picture in work holds up. Without that, rows that come faster than pictures would never get one. */
   private waiting: FastScatterControllerOptions | null = null;
   private readonly waitingCounts = new WaitingCounts();
-  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(isStyleGetter);
   /** Whether the current rows have a picture with all of them or their counts. */
   private picture: 'due' | 'started' | 'shown' = 'due';
   /** The current rows had to wait, so that others probably follow. */
