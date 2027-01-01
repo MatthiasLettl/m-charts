@@ -28,7 +28,7 @@ import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
 import { replaceAggregationArrays } from './aggregation.js';
-import { getCoordinatePaths, MAX_WAITING_ROWS, WaitingCounts } from './waitingCounts.js';
+import { getColumnPaths, MAX_WAITING_ROWS, WaitingCounts } from './waitingCounts.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from './bubbleLayer.js';
@@ -620,6 +620,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (selectionChanged) {
       this.selectedRows = nextRows;
       this.aggregationProvider.forgetSelection();
+      if (this.heldMetrics === null) this.waitingCounts.forget();
       this.selectionDirty = true;
       this.aggregateBuffersDirty = true;
     }
@@ -703,7 +704,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (columns !== this.latestOptions.columns || getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices')) this.waitingCounts.forget();
     if (columns !== this.latestOptions.columns) {
       isRefilled = (boundScatterColumns.has(columns) ? hasRenewedValues(shown, columns) : columns === shown || !continues(columns, shown)) &&
-        this.ownArrays.check(shown, columns, true, getCoordinatePaths(shownSpec, spec));
+        this.ownArrays.check(shown, columns, true, getColumnPaths(shownSpec), getColumnPaths(spec));
     }
     this.waiting = options;
     // A picture could mix the old values of arrays with the new ones, and without a size or a page that shows it none comes.
@@ -717,7 +718,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.waiting = null;
     this.picture = 'due';
     this.hadToWait = false;
-    const columns = this.ownArrays.take(waiting.columns, getCoordinatePaths(waiting.spec));
+    const columns = this.ownArrays.take(waiting.columns, getColumnPaths(waiting.spec));
     if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
     const options = extendWithRows(waiting, { columns });
     this.waitingCounts.move(waiting, options);

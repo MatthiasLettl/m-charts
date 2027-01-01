@@ -245,9 +245,12 @@ for (const renderer of renderers) {
   });
 }
 
-test('a selection that is filled again and comes back after another one counts anew in waiting rows', async ({ page }) => {
+test('a selection that is filled again and comes back after another one counts anew', async ({ page }) => {
   await open(page);
-  expect(await page.evaluate(async (fixture) => (await import(fixture)).refillSelection(), fixture)).toEqual([false, true]);
+  // The rows wait, or are on their way to the graphics card.
+  for (const taskCount of [0, 1, 2, 4]) {
+    expect(await page.evaluate(async ({ fixture, taskCount }) => (await import(fixture)).refillSelection(taskCount), { fixture, taskCount })).toEqual([false, true]);
+  }
 });
 
 test('webgl2 bubble: a chart that a failing listener has removed wants no other frame', async ({ page }) => {

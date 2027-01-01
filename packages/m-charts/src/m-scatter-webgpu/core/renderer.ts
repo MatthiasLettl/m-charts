@@ -63,7 +63,7 @@ import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../
 import { getStreamPreviewMs, ScatterAggregationProvider, type ScatterAggregationHelp } from '../../m-scatter/core/aggregationProvider.js';
 import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
-import { createAggregationRequest, getCoordinatePaths, MAX_WAITING_ROWS, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
+import { createAggregationRequest, getColumnPaths, MAX_WAITING_ROWS, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
 import { extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { findOwnSource, findRowNumbers } from '../../plot-engine/core/rowNumbers.js';
@@ -560,7 +560,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (this.clientViewEvaluation === null) this.sourceColumns = this.options.columns;
     this.nameMode();
 
-    if (selectionChanged) this.aggregationProvider.forgetSelection();
+    if (selectionChanged) {
+      this.aggregationProvider.forgetSelection();
+      this.waitingCounts.forget();
+    }
     if (aggregateDataChanged) this.aggregateDirty = true;
     if (countsObsolete) {
       this.aggregationRun.cancel();
@@ -652,7 +655,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.waiting = { clientView, options };
     this.nameMode();
     if (this.clientViewEvaluation === null && options.columns !== columns) {
-      if (this.ownArrays.check(this.options.columns, options.columns, this.isRebuilding || this.awaitsPicture, getCoordinatePaths(this.options.spec, options.spec)) && !this.isRefilled) {
+      if (this.ownArrays.check(this.options.columns, options.columns, this.isRebuilding || this.awaitsPicture, getColumnPaths(this.options.spec), getColumnPaths(options.spec)) && !this.isRefilled) {
         // A picture could mix their old values with the new ones.
         this.isRefilled = true;
         this.cancelExactFrame();
@@ -679,7 +682,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.clientViewEvaluation = waiting.clientView ?? this.clientViewEvaluation;
     this.options = waiting.options;
     if (this.clientViewEvaluation === null) {
-      this.options = extendWithRows(this.options, { columns: this.ownArrays.take(this.options.columns, getCoordinatePaths(this.options.spec)) });
+      this.options = extendWithRows(this.options, { columns: this.ownArrays.take(this.options.columns, getColumnPaths(this.options.spec)) });
       this.sourceColumns = this.options.columns;
     }
     this.waitingCounts.move(waiting.options, this.options);

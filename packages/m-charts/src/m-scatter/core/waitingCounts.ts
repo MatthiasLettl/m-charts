@@ -8,8 +8,8 @@ import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScat
 export const MAX_WAITING_ROWS = 2_000_000;
 
 /** Where the columns have what a picture needs, see `OwnArrays`. */
-export const getCoordinatePaths = (...specs: readonly FastScatterPlotSpec[]): readonly (readonly string[])[] =>
-  [['x'], ...specs.flatMap(({ plots }) => plots.map(({ yKey }) => ['y', yKey]))];
+export const getColumnPaths = ({ plots }: FastScatterPlotSpec): readonly (readonly string[])[] =>
+  [['activeMask'], ['sourceIndex'], ['x'], ...plots.map(({ yKey }) => ['y', yKey])];
 
 /** Counts of rows that an application asks for before their picture is there. */
 export class WaitingCounts {

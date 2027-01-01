@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.ts';
 import { replaceHeatmapArrays } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
+import { getColumnPaths } from '../../packages/m-charts/src/m-scatter/core/waitingCounts.ts';
 import { OwnArrays } from '../../packages/m-charts/src/plot-engine/core/ownArrays.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
@@ -73,7 +74,7 @@ class Given {
   get size() { return this.#values; }
   get y() { const b = this.#values; return { get b() { return b; }, get other() { reads += 1; return b; } }; }
 }
-const paths = [['x'], ['y', 'b']];
+const paths = getColumnPaths({ plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'X' });
 const ownGiven = new OwnArrays<Given>();
 const given = new Given(values());
 assert.equal(ownGiven.check(given, given, true), true);
@@ -86,6 +87,34 @@ assert.notEqual(ownOfGiven.y.b, given.y.b);
 assert.deepEqual(ownOfGiven.y.b, given.y.b);
 assert.equal(ownOfGiven.size, given.size);
 assert.equal(reads, 0);
+
+// Each of both has the columns of its own plots.
+const otherPaths = getColumnPaths({ plots: [{ id: 'other', label: 'Other', yKey: 'other' }], xLabel: 'X' });
+const shared = values();
+const failing = { get b(): Float32Array { throw new Error('Not needed.'); }, other: shared };
+assert.equal(new OwnArrays<Partial<Given>>().check({ y: failing }, { y: { get b() { return shared; }, get other(): never { throw new Error('Not needed.'); } } }, true, otherPaths, paths), true);
+
+// So does the source index behind a getter.
+const sourceIndex = Uint32Array.of(1, 0);
+const createIndexed = () => ({ x: values(), get sourceIndex() { return sourceIndex; } });
+const ownIndexed = new OwnArrays<ReturnType<typeof createIndexed>>();
+assert.equal(ownIndexed.check(createIndexed(), createIndexed(), true, paths), true);
+assert.notEqual(ownIndexed.take(createIndexed(), paths).sourceIndex, sourceIndex);
+
+// Values of a base object stay.
+const derived = Object.assign(Object.create({ sourceIndex }) as { sourceIndex: Uint32Array }, { x: values() });
+const ownDerived = new OwnArrays<typeof derived>();
+ownDerived.check(derived, derived, true);
+const ownOfDerived = ownDerived.take(derived);
+assert.notEqual(ownOfDerived.x, derived.x);
+assert.deepEqual(ownOfDerived.sourceIndex, sourceIndex);
+assert.notEqual(ownOfDerived.sourceIndex, sourceIndex);
+
+// Copies that come again lead to what was given first.
+const again = ownDerived.take(ownOfDerived);
+const findFirst = ownDerived.giveBack()!;
+assert.equal(findFirst(again), derived);
+assert.equal(findFirst(again.x), derived.x);
 
 // A heat map that has counted copies lists its rows from what was given once it is back.
 own.check(first, first, true);
