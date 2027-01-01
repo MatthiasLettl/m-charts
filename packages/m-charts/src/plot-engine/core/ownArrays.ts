@@ -25,15 +25,15 @@ function replaceArrays<T extends object>(source: T, { getGiven, hasPaths, outer 
   }
   let isChanged = false;
   for (const properties of [own, inherited]) {
-    for (const [key, { enumerable = true, get, value: known }] of Object.entries(properties)) {
+    for (const [key, { enumerable = true, value: known }] of Object.entries(properties)) {
       const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
       const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
       const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
         : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
           : inner.length > 0 || isRecord(value) ? replaceArrays(value, { getGiven, hasPaths, outer: [...outer, source], paths: inner, remember, replace }) : value;
       if (next !== value) isChanged = true;
-      if (hasPaths && outer.length > 0 && source === given && get === undefined && inner.length === 0) {
-        // A proxy can give another column than it describes, and may only be asked once a plot needs it.
+      if (hasPaths && outer.length > 0 && source === given && inner.length === 0) {
+        // Getters may need the object that was given, and a proxy can give another column than it describes. Both are only asked once a plot needs it.
         properties[key] = { configurable: true, enumerable, get: () => {
           const asked: unknown = given[key as keyof T];
           return asked === known ? next : asked;

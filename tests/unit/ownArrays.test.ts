@@ -206,6 +206,16 @@ for (const firstPaths of [[['x'], ['y', 'a']], [['x']]]) {
   assert.equal(ownInheriting.take(ownOfInheriting, [['x'], ['y', 'b']]).y.b, undescribed);
 }
 
+// Getters that no plot needed yet are also called on the very object that was given.
+const privateColumns = new WeakMap<object, Float32Array>();
+const keyed = { x: values(), y: { a: sharedPlaceholder, get b() { return privateColumns.get(this)!; } } };
+privateColumns.set(keyed.y, undescribed);
+const ownKeyed = new OwnArrays<typeof keyed>();
+ownKeyed.check({ x: values(), y: { a: sharedPlaceholder, b: values() } }, keyed, true, [['x'], ['y', 'a']]);
+const ownOfKeyed = ownKeyed.take(keyed, [['x'], ['y', 'a']]);
+assert.notEqual(ownOfKeyed.y.a, sharedPlaceholder);
+assert.equal(ownKeyed.take(ownOfKeyed, [['x'], ['y', 'b']]).y.b, undescribed);
+
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);
 const ownTwice = ownGiven.take(ownGiven.take(given, paths), paths);
