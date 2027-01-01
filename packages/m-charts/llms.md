@@ -3235,7 +3235,8 @@ plot.streaming.on('boundschange', ({ bounds }) => {
 
 That only uploads the new rows. `plot.update({ columns })` with the rows of each window uploads
 all of them every time. When such updates come faster than the chart can draw them, it finishes the picture
-that it has begun and goes on with the newest rows. The ones in between never appear.
+that it has begun and goes on with the newest rows. The ones in between never appear. With WebGL2, a
+scatter plot can stand still until the updates pause.
 
 Older rows stay in memory, on the graphics card too, until you remove the chart. If a page runs for days, create the chart
 again from time to time with the rows that you still need.
