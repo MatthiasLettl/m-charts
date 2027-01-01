@@ -9,30 +9,37 @@ type Path = readonly string[];
  */
 function replaceArrays<T extends object>(source: T, replace: (values: NumberView) => NumberView, paths: readonly Path[], outer: readonly object[] = []): T {
   if (outer.includes(source)) return source;
-  let changes: PropertyDescriptorMap | null = null;
-  const properties = listProperties(source);
-  for (const [key, { enumerable = true, value: known }] of Object.entries(properties)) {
-    const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
-    const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
-    const next = ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
-      : inner.length > 0 || isRecord(value) ? replaceArrays(value, replace, inner, [...outer, source]) : value;
-    if (next !== value) (changes ??= createDescriptors())[key] = { configurable: true, enumerable, value: next, writable: true };
+  // Columns can have the names that every object has.
+  const own = Object.assign(Object.create(null) as PropertyDescriptorMap, Object.getOwnPropertyDescriptors(source));
+  const inherited = listInherited(source, own);
+  let isChanged = false;
+  for (const properties of [own, inherited]) {
+    for (const [key, { enumerable = true, value: known }] of Object.entries(properties)) {
+      const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
+      const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) continue;
+      const next = ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
+        : inner.length > 0 || isRecord(value) ? replaceArrays(value, replace, inner, [...outer, source]) : value;
+      if (next === value) continue;
+      properties[key] = { configurable: true, enumerable, value: next, writable: true };
+      isChanged = true;
+    }
   }
-  return changes === null ? source : Object.defineProperties({} as T, { ...properties, ...changes });
+  if (!isChanged) return source;
+  // Styles only count when they belong to the columns themselves, so that the rest stays inherited.
+  const parent = Reflect.ownKeys(inherited).length > 0 ? Object.create(Object.prototype, inherited) as object : Object.getPrototypeOf(source) as object | null;
+  return Object.create(parent, own) as T;
 }
 
-/** Without the names that every object has, as columns can have them as well. */
-const createDescriptors = () => Object.create(null) as PropertyDescriptorMap;
-
-/** The properties of an object, also the ones that it inherits. Getters of a class can still read what only the object itself has. */
-function listProperties(source: object): PropertyDescriptorMap {
-  const found = createDescriptors();
-  for (let from: object | null = source; from !== null && from !== Object.prototype; from = Object.getPrototypeOf(from) as object | null) {
-    for (const key of Reflect.ownKeys(from)) {
-      const property = Object.getOwnPropertyDescriptor(from, key)!;
-      found[key] ??= from === source || property.get === undefined ? property
-        : { configurable: true, enumerable: property.enumerable, get: () => source[key as never] as unknown };
+/** What an object inherits besides its own properties. Getters of a class can still read what only the object itself has. */
+function listInherited(source: object, own: PropertyDescriptorMap): PropertyDescriptorMap {
+  const found = Object.create(null) as PropertyDescriptorMap;
+  for (let from = Object.getPrototypeOf(source) as object | null; from !== null && from !== Object.prototype; from = Object.getPrototypeOf(from) as object | null) {
+    const properties = Object.getOwnPropertyDescriptors(from) as PropertyDescriptorMap;
+    for (const key of Reflect.ownKeys(properties)) {
+      const property = properties[key]!;
+      if (key in own || key in found) continue;
+      found[key] = property.get === undefined ? property : { configurable: true, enumerable: property.enumerable, get: () => source[key as never] as unknown };
     }
   }
   return found;

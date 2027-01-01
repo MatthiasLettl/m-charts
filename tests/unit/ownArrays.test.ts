@@ -86,6 +86,8 @@ assert.notEqual(ownOfGiven.x, given.x);
 assert.notEqual(ownOfGiven.y.b, given.y.b);
 assert.deepEqual(ownOfGiven.y.b, given.y.b);
 assert.equal(ownOfGiven.size, given.size);
+// Renderers only draw styles that belong to the columns themselves, which a copy must not change.
+assert.equal(Object.hasOwn(ownOfGiven, 'size'), false);
 assert.equal(reads, 0);
 
 // Each of both has the columns of its own plots.
@@ -126,6 +128,10 @@ for (const own of [ownOfNamed.y.constructor, ownOfNamed.y.toString]) {
   assert.notEqual(own, sharedValues);
 }
 assert.equal(ownOfNamed.size, sharedValues);
+
+// A proxy can name columns without describing them.
+const proxy = new Proxy({ x: sharedValues }, { ownKeys: () => ['x', 'late'] });
+assert.equal(new OwnArrays<typeof proxy>().check(proxy, proxy, true), true);
 
 // Copies that come again lead to what was given first.
 const again = ownDerived.take(ownOfDerived);
