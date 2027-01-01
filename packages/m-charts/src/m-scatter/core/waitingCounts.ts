@@ -1,9 +1,9 @@
 import { defineRows, getRows } from '../../client-data-view/core/rowList.js';
 import type { OwnArrays } from '../../plot-engine/core/ownArrays.js';
-import { forgetRowNumbers } from '../../plot-engine/core/rowNumbers.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
 import { hasOwnColors, hasOwnForms } from './pointStyles.js';
+import { invalidateScatterRows } from './sourceSelection.js';
 import type { FastScatterPlotRect } from './transforms.js';
 import type {
   FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterControllerOptions, FastScatterPlotSpec, FastScatterPointColumns,
@@ -31,7 +31,7 @@ export function takeColumns(ownArrays: OwnArrays<FastScatterPointColumns>, optio
   if (columns === options.columns) return columns;
   const { sourceIndex } = columns;
   // The array comes back later, with other numbers than the ones that were looked at.
-  if (sourceIndex !== undefined) forgetRowNumbers(ownArrays.getGiven(sourceIndex));
+  if (sourceIndex !== undefined) invalidateScatterRows(ownArrays.getGiven(sourceIndex));
   return columns;
 }
 

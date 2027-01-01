@@ -20,17 +20,19 @@ function replaceArrays<T extends object>(source: T, { find, getGiven, hasPaths, 
   const given = getGiven(source);
   const inherited = listInherited(source, given, own);
   let isChanged = false;
+  const undescribed = new Set<string>();
   for (const [key] of paths) {
-    // Proxies can have columns without describing them.
-    const value: unknown = key === undefined || key in own || key in inherited ? undefined : source[key as keyof T];
-    if (value === undefined) continue;
-    inherited[key!] = { configurable: true, enumerable: true, value, writable: true };
-    isChanged = true;
+    if (key === undefined || key in own || key in inherited) continue;
+    // Proxies can have columns without describing them. A copy also keeps that there is none.
+    const value: unknown = source[key as keyof T];
+    inherited[key] = { configurable: true, enumerable: true, value, writable: true };
+    undescribed.add(key);
+    if (value !== undefined) isChanged = true;
   }
   for (const properties of [own, inherited]) {
     for (const [key, { enumerable = true, get, value: known }] of Object.entries(properties)) {
       const inner = paths.filter(([first]) => first === key).map(([, ...rest]) => rest);
-      const value: unknown = inner.length > 0 ? source[key as keyof T] : known;
+      const value: unknown = inner.length > 0 && !undescribed.has(key) ? source[key as keyof T] : known;
       const next = typeof value !== 'object' || value === null || Array.isArray(value) ? value
         : ArrayBuffer.isView(value) ? 'slice' in value ? replace(value as NumberView) : value
           : inner.length > 0 || isRecord(value) ? replaceArrays(value, { find, getGiven, hasPaths, isFree, outer: [...outer, source], paths: inner, remember, replace }) : value;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.ts';
 import { replaceHeatmapArrays } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
+import { findScatterRow } from '../../packages/m-charts/src/m-scatter/core/sourceSelection.ts';
 import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
 import { getColumnPaths, takeColumns } from '../../packages/m-charts/src/m-scatter/core/waitingCounts.ts';
 import { OwnArrays } from '../../packages/m-charts/src/plot-engine/core/ownArrays.ts';
@@ -324,6 +325,13 @@ const ownOfNumbered = takeColumns(ownNumbered, { columns: numbered, spec: scoreS
 assert.equal(numberReads, 1);
 assert.equal(hasOwnSource(ownOfNumbered), false);
 assert.equal(hasOwnSource(ownNumbered.giveBack()!(ownOfNumbered)), false);
+// So are the rows that were found by their numbers.
+numbers.set([100, 200]);
+assert.equal(findScatterRow(numbers, 200), 1);
+numbers.reverse();
+ownNumbered.copyAll();
+takeColumns(ownNumbered, { columns: numbered, spec: scoreSpec, viewport: { x: { max: 1, min: 0, span: 1 }, yByPlot: {} } });
+assert.equal(findScatterRow(numbers, 200), 0);
 
 // Columns that came back are copied without any array that came again, and those that are left alone have nothing to give back.
 const back = create(values(), values());
@@ -338,6 +346,21 @@ const untouched = { x: values(), y: { score: values() }, get size() { return val
 ownStyled.check(styled, styled, true, [['x']]);
 assert.equal((ownStyled as unknown as OwnArrays<object>).take(untouched, [['x']]), untouched);
 assert.equal(ownStyled.giveBack(), null);
+
+// What a proxy does not describe is read once, and a mask that comes later belongs to later rows.
+const later: { mask?: Uint8Array } = {};
+let sourceReads = 0;
+const filtered = new Proxy({ x: sharedPlaceholder, y: {} }, { get: (target, key) => {
+  if (key === 'sourceIndex') sourceReads += 1;
+  return key === 'activeMask' ? later.mask : key === 'sourceIndex' ? Uint32Array.of(1, 0) : Reflect.get(target, key) as unknown;
+} }) as unknown as { activeMask?: Uint8Array; sourceIndex: Uint32Array; x: Float32Array };
+const ownFiltered = new OwnArrays<typeof filtered>();
+ownFiltered.copyAll();
+const ownOfFiltered = ownFiltered.take(filtered, [['activeMask'], ['sourceIndex'], ['x']]);
+later.mask = Uint8Array.of(1, 0);
+assert.equal(ownOfFiltered.activeMask, undefined);
+assert.deepEqual([...ownOfFiltered.sourceIndex], [1, 0]);
+assert.equal(sourceReads, 1);
 
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);
