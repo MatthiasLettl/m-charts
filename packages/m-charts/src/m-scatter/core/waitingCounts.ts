@@ -13,8 +13,8 @@ export const getColumnPaths = ({ plots }: FastScatterPlotSpec): readonly (readon
   [['activeMask'], ['sourceIndex'], ['x'], ...plots.map(({ yKey }) => ['y', yKey])];
 
 /** The styles that a picture needs. Cells and bubbles have their colors from their counts. */
-export function getStyleKeys({ visualizationMode }: FastScatterControllerOptions): readonly string[] {
-  return visualizationMode === 'bubble' || visualizationMode === 'heatmap' ? [] : ['colorFormat', ...COLOR_COLUMNS, ...FORM_COLUMNS];
+export function getStyleKeys({ visualizationMode }: FastScatterControllerOptions): readonly (readonly string[])[] {
+  return visualizationMode === 'bubble' || visualizationMode === 'heatmap' ? [] : [['colorFormat', ...COLOR_COLUMNS], FORM_COLUMNS];
 }
 
 /** Counts of rows that an application asks for before their picture is there. */

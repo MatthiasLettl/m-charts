@@ -237,7 +237,7 @@ for (const isNeeded of [true, false]) {
   const ownScored = new OwnArrays<typeof scored>();
   const scoredPaths = [['x'], ['activeMask'], ['y', 'score']];
   ownScored.check(scored, scored, true, scoredPaths);
-  const ownOfScored = ownScored.take(scored, scoredPaths, isNeeded ? ['size', 'opacity', 'shape'] : []);
+  const ownOfScored = ownScored.take(scored, scoredPaths, isNeeded ? [['opacity'], ['shape', 'size']] : []);
   const before = [...score];
   score.fill(9);
   assert.deepEqual([...ownOfScored.size], before);
@@ -267,10 +267,26 @@ const defaults = values();
 const overridden = new Proxy({ color: defaults, size: defaults, x: sharedPlaceholder, y: {} }, { get: (target, key) => key === 'size' ? undescribed : Reflect.get(target, key) as unknown }) as Record<'color' | 'size' | 'x', Float32Array>;
 const ownOverridden = new OwnArrays<typeof overridden>();
 ownOverridden.check({ ...overridden, color: values(), size: values() }, overridden, true, [['x']]);
-const ownOfOverridden = ownOverridden.take(overridden, [['x']], ['color', 'size']);
+const ownOfOverridden = ownOverridden.take(overridden, [['x']], [['color', 'size']]);
 assert.deepEqual(ownOfOverridden.size, undescribed);
 assert.equal(Object.getOwnPropertyDescriptor(ownOfOverridden, 'color')!.value, defaults);
 assert.equal(ownOverridden.giveBack()!(getSizes(ownOfOverridden)), defaults);
+
+// Styles that a class computes only count next to one of the columns themselves, and then stay with the others.
+class Scored {
+  constructor(readonly x: Float32Array, readonly y: { readonly score: Float32Array }, readonly shape: Float32Array) {}
+  get size() { return this.y.score.map((value) => value * 2); }
+  get opacity(): Float32Array { throw new Error('Not needed.'); }
+}
+const classScore = values();
+const classScored = new Scored(values(), { score: classScore }, values());
+const ownClassScored = new OwnArrays<Scored>();
+ownClassScored.check(classScored, classScored, true, [['x'], ['y', 'score']]);
+const ownOfClassScored = ownClassScored.take(classScored, [['x'], ['y', 'score']], [['color', 'opacity'], ['shape', 'size']]);
+classScore.fill(9);
+assert.deepEqual([...ownOfClassScored.size], [...ownOfClassScored.y.score].map((value) => value * 2));
+assert.equal(Object.hasOwn(ownOfClassScored, 'size'), false);
+assert.equal(ownClassScored.giveBack()!(ownOfClassScored), classScored);
 
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);

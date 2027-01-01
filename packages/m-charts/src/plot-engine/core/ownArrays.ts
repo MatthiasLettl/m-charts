@@ -54,7 +54,7 @@ function replaceArrays<T extends object>(source: T, { find, getGiven, hasPaths, 
   }
   // Styles only count when they belong to the columns themselves, so that the rest stays inherited. What nothing describes comes from what was given.
   const parent = hasPaths ? given : Object.getPrototypeOf(given) as object | null;
-  const copy = Object.create(Reflect.ownKeys(inherited).length > 0 ? Object.create(parent, inherited) as object : parent, own) as T;
+  const copy = Object.create(hasPaths || Reflect.ownKeys(inherited).length > 0 ? Object.create(parent, inherited) as object : parent, own) as T;
   remember(copy, source);
   return copy;
 }
@@ -122,8 +122,8 @@ export class OwnArrays<T extends object> {
     return isShared;
   }
 
-  /** `styles` are columns that are compared by their getters. The picture also needs them as they are now. */
-  take(columns: T, paths: readonly Path[] = [], styles: readonly string[] = []): T {
+  /** `styles` are groups of columns that are compared by their getters. The picture also needs them as they are now, the inherited ones only with one of the columns themselves. */
+  take(columns: T, paths: readonly Path[] = [], styles: readonly (readonly string[])[] = []): T {
     if (this.surprises === 0) return columns;
     // The same rows can come twice, as with another subplot, and have copies already.
     const { originals } = this;
@@ -147,18 +147,21 @@ export class OwnArrays<T extends object> {
     });
     // Nothing is copied from what was given, or it has copies already.
     if (getGiven(taken) === taken) return taken;
-    for (const key of styles) {
-      const property = Object.getOwnPropertyDescriptor(taken, key);
+    const given = getGiven(columns);
+    for (const key of styles.filter((group) => group.some((key) => Object.hasOwn(taken, key))).flat()) {
+      // What the columns inherit is one step further.
+      const holder = (Object.hasOwn(taken, key) ? taken : Object.getPrototypeOf(taken)) as object;
+      const property = Object.getOwnPropertyDescriptor(holder, key);
       const get = property?.get as (() => unknown) | undefined;
-      if (property === undefined || (get !== undefined && this.isFree(get))) continue;
-      const known: unknown = get ?? Object.getOwnPropertyDescriptor(getGiven(columns), key)?.value;
-      const asked = get === undefined ? getGiven(columns)[key as keyof T] : get();
+      if (get !== undefined && this.isFree(get)) continue;
+      const known: unknown = get ?? (taken === holder ? Object.getOwnPropertyDescriptor(given, key)?.value : originals.get(property?.value as object) ?? property?.value);
+      const asked = get === undefined ? given[key as keyof T] : get();
       // Only a proxy gives another column than it describes.
       if (asked === known) continue;
       const value = ArrayBuffer.isView(asked) && 'slice' in asked ? copy(asked as NumberView) : asked;
       const getKept = () => value;
       if (typeof known === 'object' || typeof known === 'function') remember(getKept, known!);
-      Object.defineProperty(taken, key, { configurable: true, enumerable: true, get: getKept });
+      Object.defineProperty(holder, key, { configurable: true, enumerable: property?.enumerable ?? true, get: getKept });
     }
     return taken;
   }
