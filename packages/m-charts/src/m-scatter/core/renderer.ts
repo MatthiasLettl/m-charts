@@ -712,7 +712,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (spec !== latestSpec) changedWaiting.spec = true;
     const isOtherSelection = getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices');
     if (isOtherSelection) changedWaiting.selection = true;
-    if (columns !== latestColumns || isOtherSelection) this.waitingCounts.forget();
+    if (columns !== latestColumns || spec !== latestSpec || isOtherSelection) this.waitingCounts.forget();
     if (columns !== latestColumns) {
       isRefilled = (boundScatterColumns.has(columns) ? hasRenewedValues(shown, columns) : columns === shown || !continues(columns, shown)) &&
         this.ownArrays.check(shown, columns, true, getColumnPaths(shownSpec), getColumnPaths(spec));

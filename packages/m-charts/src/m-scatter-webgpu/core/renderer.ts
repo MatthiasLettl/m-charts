@@ -651,7 +651,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const { columns, spec } = this.latestOptions;
     if (options.columns !== columns || options.spec !== spec) this.isRejected = false;
     // The same objects can come back later with other values.
-    if (options.columns !== columns || getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices')) this.waitingCounts.forget();
+    if (options.columns !== columns || options.spec !== spec || getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices')) this.waitingCounts.forget();
     this.waiting = { clientView, options };
     this.nameMode();
     if (this.clientViewEvaluation === null && options.columns !== columns) {

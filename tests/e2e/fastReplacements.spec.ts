@@ -251,11 +251,11 @@ for (const renderer of renderers) for (const hasGetters of [false, true]) {
   });
 }
 
-test('a selection that is filled again and comes back after another one counts anew', async ({ page }) => {
+for (const changes of ['selection', 'spec']) test(`a ${changes} that is changed in place and comes back after another one counts anew`, async ({ page }) => {
   await open(page);
   // The rows wait, or are on their way to the graphics card.
   for (const taskCount of [0, 1, 2, 4]) {
-    expect(await page.evaluate(async ({ fixture, taskCount }) => (await import(fixture)).refillSelection(taskCount), { fixture, taskCount })).toEqual([false, true]);
+    expect(await page.evaluate(async ({ changes, fixture, taskCount }) => (await import(fixture)).refillSelection(taskCount, changes), { changes, fixture, taskCount })).toEqual([false, true]);
   }
 });
 

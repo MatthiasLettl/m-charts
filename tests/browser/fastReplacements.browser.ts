@@ -486,7 +486,7 @@ export async function returnToRows(renderer: ResolvedPlotRenderer, hasGetters: b
 }
 
 /** Which of two cells has the selected row `taskCount` tasks after the rows came, before and after the array of the selection is filled again. */
-export async function refillSelection(taskCount: number) {
+export async function refillSelection(taskCount: number, changes: 'selection' | 'spec') {
   const plot = await createHeatmap(createColumns(5_000, 1));
   await wait(500);
   const selected = Uint32Array.of(0);
@@ -495,12 +495,19 @@ export async function refillSelection(taskCount: number) {
     const { selectedCounts } = plot.commands.getAggregation!()!.subplots[0]!;
     return selectedCounts.findIndex((count) => count > 0) > selectedCounts.length / 2;
   };
-  plot.update({ columns: { ids: ['a', 'b'], x: Float32Array.of(2, 8), y: { b: Float32Array.of(2, 8) } }, selectedSourceIndices: selected });
+  const spec = { plots: [{ id: 'b', label: 'B', yKey: 'b' }], xLabel: 'A' };
+  plot.update({ columns: { ids: ['a', 'b'], x: Float32Array.of(2, 8), y: { b: Float32Array.of(2, 8), c: Float32Array.of(8, 2) } }, selectedSourceIndices: selected, spec });
   for (let task = 0; task < taskCount; task += 1) await nextTask();
   const isUpper = [ask()];
-  plot.update({ selectedSourceIndices: Uint32Array.of(0, 1) });
-  selected[0] = 1;
-  plot.update({ selectedSourceIndices: selected });
+  if (changes === 'spec') {
+    plot.update({ spec: { ...spec, plots: [...spec.plots] } });
+    spec.plots[0]!.yKey = 'c';
+    plot.update({ spec });
+  } else {
+    plot.update({ selectedSourceIndices: Uint32Array.of(0, 1) });
+    selected[0] = 1;
+    plot.update({ selectedSourceIndices: selected });
+  }
   isUpper.push(ask());
   plot.dispose();
   return isUpper;
