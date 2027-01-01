@@ -104,6 +104,8 @@ export class OwnArrays<T extends object> {
   /** What was given, by what stands in for it: each array, and the columns. */
   private originals = new WeakMap<object, object>();
   private hasCopies = false;
+  /** Getters of styles that stay as they are. */
+  private readonly kept = new WeakSet<() => unknown>();
 
   constructor(private readonly isFree: (get: () => unknown) => boolean = () => false) {}
 
@@ -122,7 +124,7 @@ export class OwnArrays<T extends object> {
     return isShared;
   }
 
-  /** `styles` are groups of columns that are compared by their getters. The picture also needs them as they are now, the inherited ones only with one of the columns themselves. */
+  /** `styles` are columns that are compared by their getters. The picture also needs them as they are now. Each comes with what stands in for it when it gives nothing. */
   take(columns: T, paths: readonly Path[] = [], styles: readonly (readonly string[])[] = []): T {
     if (this.surprises === 0) return columns;
     // The same rows can come twice, as with another subplot, and have copies already.
@@ -148,20 +150,25 @@ export class OwnArrays<T extends object> {
     // Nothing is copied from what was given, or it has copies already.
     if (getGiven(taken) === taken) return taken;
     const given = getGiven(columns);
-    for (const key of styles.filter((group) => group.some((key) => Object.hasOwn(taken, key))).flat()) {
-      // What the columns inherit is one step further.
-      const holder = (Object.hasOwn(taken, key) ? taken : Object.getPrototypeOf(taken)) as object;
-      const property = Object.getOwnPropertyDescriptor(holder, key);
-      const get = property?.get as (() => unknown) | undefined;
-      if (get !== undefined && this.isFree(get)) continue;
-      const known: unknown = get ?? (taken === holder ? Object.getOwnPropertyDescriptor(given, key)?.value : originals.get(property?.value as object) ?? property?.value);
-      const asked = get === undefined ? given[key as keyof T] : get();
-      // Only a proxy gives another column than it describes.
-      if (asked === known) continue;
-      const value = ArrayBuffer.isView(asked) && 'slice' in asked ? copy(asked as NumberView) : asked;
-      const getKept = () => value;
-      if (typeof known === 'object' || typeof known === 'function') remember(getKept, known!);
-      Object.defineProperty(holder, key, { configurable: true, enumerable: property?.enumerable ?? true, get: getKept });
+    for (const keys of styles) {
+      for (const key of keys) {
+        // What the columns inherit is one step further.
+        const holder = (Object.hasOwn(taken, key) ? taken : Object.getPrototypeOf(taken)) as object;
+        const property = Object.getOwnPropertyDescriptor(holder, key);
+        const get = property?.get as (() => unknown) | undefined;
+        if (get !== undefined && this.isFree(get)) break;
+        const known: unknown = get ?? (taken === holder ? Object.getOwnPropertyDescriptor(given, key)?.value : originals.get(property?.value as object) ?? property?.value);
+        const asked = get === undefined ? given[key as keyof T] : get();
+        // Without a getter, only a proxy gives another column than it describes.
+        if (asked !== known && (get === undefined || !this.kept.has(get))) {
+          const value = ArrayBuffer.isView(asked) && 'slice' in asked ? copy(asked as NumberView) : asked;
+          const getKept = () => value;
+          this.kept.add(getKept);
+          if (typeof known === 'object' || typeof known === 'function') remember(getKept, known!);
+          Object.defineProperty(holder, key, { configurable: true, enumerable: property?.enumerable ?? true, get: getKept });
+        }
+        if (asked !== undefined && asked !== null) break;
+      }
     }
     return taken;
   }

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.ts';
 import { replaceHeatmapArrays } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
-import { getColumnPaths } from '../../packages/m-charts/src/m-scatter/core/waitingCounts.ts';
+import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.ts';
+import { getColumnPaths, takeColumns } from '../../packages/m-charts/src/m-scatter/core/waitingCounts.ts';
 import { OwnArrays } from '../../packages/m-charts/src/plot-engine/core/ownArrays.ts';
+import { hasOwnSource } from '../../packages/m-charts/src/plot-engine/core/rowNumbers.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
 interface Columns { readonly ids: readonly string[]; readonly x: Float32Array; readonly y: Record<string, Float32Array> }
@@ -237,7 +239,7 @@ for (const isNeeded of [true, false]) {
   const ownScored = new OwnArrays<typeof scored>();
   const scoredPaths = [['x'], ['activeMask'], ['y', 'score']];
   ownScored.check(scored, scored, true, scoredPaths);
-  const ownOfScored = ownScored.take(scored, scoredPaths, isNeeded ? [['opacity'], ['shape', 'size']] : []);
+  const ownOfScored = ownScored.take(scored, scoredPaths, isNeeded ? [['opacity'], ['shape'], ['size']] : []);
   const before = [...score];
   score.fill(9);
   assert.deepEqual([...ownOfScored.size], before);
@@ -267,7 +269,7 @@ const defaults = values();
 const overridden = new Proxy({ color: defaults, size: defaults, x: sharedPlaceholder, y: {} }, { get: (target, key) => key === 'size' ? undescribed : Reflect.get(target, key) as unknown }) as Record<'color' | 'size' | 'x', Float32Array>;
 const ownOverridden = new OwnArrays<typeof overridden>();
 ownOverridden.check({ ...overridden, color: values(), size: values() }, overridden, true, [['x']]);
-const ownOfOverridden = ownOverridden.take(overridden, [['x']], [['color', 'size']]);
+const ownOfOverridden = ownOverridden.take(overridden, [['x']], [['color'], ['size']]);
 assert.deepEqual(ownOfOverridden.size, undescribed);
 assert.equal(Object.getOwnPropertyDescriptor(ownOfOverridden, 'color')!.value, defaults);
 assert.equal(ownOverridden.giveBack()!(getSizes(ownOfOverridden)), defaults);
@@ -282,11 +284,43 @@ const classScore = values();
 const classScored = new Scored(values(), { score: classScore }, values());
 const ownClassScored = new OwnArrays<Scored>();
 ownClassScored.check(classScored, classScored, true, [['x'], ['y', 'score']]);
-const ownOfClassScored = ownClassScored.take(classScored, [['x'], ['y', 'score']], [['color', 'opacity'], ['shape', 'size']]);
+const ownOfClassScored = ownClassScored.take(classScored, [['x'], ['y', 'score']], [['shape'], ['size']]);
 classScore.fill(9);
 assert.deepEqual([...ownOfClassScored.size], [...ownOfClassScored.y.score].map((value) => value * 2));
 assert.equal(Object.hasOwn(ownOfClassScored, 'size'), false);
 assert.equal(ownClassScored.giveBack()!(ownOfClassScored), classScored);
+
+// Only the styles that points read are asked for, and once.
+const notNeeded = { configurable: true, get(): never { throw new Error('Not needed.'); } };
+const takeStyled = (inheritedStyles: PropertyDescriptorMap, styles: object, visualizationMode?: 'bubble' | 'heatmap') => {
+  const columns = Object.assign(Object.create(Object.create(Object.prototype, inheritedStyles) as object) as object, { x: sharedPlaceholder, y: { score: values() } }, styles) as FastScatterPointColumns;
+  const ownArrays = new OwnArrays<FastScatterPointColumns>();
+  ownArrays.check(columns, columns, true, scorePaths);
+  const options = { columns, spec: scoreSpec, viewport: { x: { max: 1, min: 0, span: 1 }, yByPlot: {} }, visualizationMode };
+  const own = takeColumns(ownArrays, options);
+  assert.notEqual(own.x, sharedPlaceholder);
+  return [own, takeColumns(ownArrays, { ...options, columns: own })] as const;
+};
+const scoreSpec = { plots: [{ id: 'score', label: 'Score', yKey: 'score' }], xLabel: 'X' };
+const scorePaths = getColumnPaths(scoreSpec);
+takeStyled({ size: notNeeded }, { shape: undefined });
+takeStyled({ color: notNeeded, opacity: notNeeded }, { colorFormat: 'rgba8' });
+takeStyled({ rotationRadians: notNeeded }, { rotation: values() });
+for (const mode of ['bubble', 'heatmap'] as const) takeStyled({ size: notNeeded }, { shape: values() }, mode);
+const [ownSized, ownSizedAgain] = takeStyled({ size: { configurable: true, get: () => values() } }, { shape: values() });
+assert.deepEqual(ownSized.size, values());
+assert.equal(ownSizedAgain.size, ownSized.size);
+
+// Whether the source index only has the numbers of the rows is looked at again once the array comes back.
+const numbers = Uint32Array.of(0, 1);
+const numbered = { sourceIndex: numbers, x: values(), y: { score: values() } };
+assert.equal(hasOwnSource(numbered), true);
+numbers.reverse();
+const ownNumbered = new OwnArrays<FastScatterPointColumns>();
+ownNumbered.check(numbered, numbered, true, scorePaths);
+const ownOfNumbered = takeColumns(ownNumbered, { columns: numbered, spec: scoreSpec, viewport: { x: { max: 1, min: 0, span: 1 }, yByPlot: {} } });
+assert.equal(hasOwnSource(ownOfNumbered), false);
+assert.equal(hasOwnSource(ownNumbered.giveBack()!(ownOfNumbered)), false);
 
 // A copy of a copy can still read what only the object of the class has.
 ownGiven.check(given, given, true, paths);

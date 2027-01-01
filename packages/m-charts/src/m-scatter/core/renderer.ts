@@ -28,7 +28,7 @@ import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { hasSameStyles, isStyleGetter } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
 import { replaceAggregationArrays } from './aggregation.js';
-import { getColumnPaths, getStyleKeys, MAX_WAITING_ROWS, WaitingCounts } from './waitingCounts.js';
+import { getColumnPaths, MAX_WAITING_ROWS, takeColumns, WaitingCounts } from './waitingCounts.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from './bubbleLayer.js';
@@ -718,7 +718,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.waiting = null;
     this.picture = 'due';
     this.hadToWait = false;
-    const columns = this.ownArrays.take(waiting.columns, getColumnPaths(waiting.spec), getStyleKeys(waiting));
+    const columns = takeColumns(this.ownArrays, waiting);
     if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
     const options = extendWithRows(waiting, { columns });
     this.waitingCounts.move(waiting, options);

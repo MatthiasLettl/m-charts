@@ -1,9 +1,13 @@
 import { defineRows, getRows } from '../../client-data-view/core/rowList.js';
+import type { OwnArrays } from '../../plot-engine/core/ownArrays.js';
+import { forgetRowNumbers } from '../../plot-engine/core/rowNumbers.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
-import { COLOR_COLUMNS, FORM_COLUMNS } from './pointStyles.js';
+import { hasOwnColors, hasOwnForms } from './pointStyles.js';
 import type { FastScatterPlotRect } from './transforms.js';
-import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterControllerOptions, FastScatterPlotSpec } from './types.js';
+import type {
+  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterControllerOptions, FastScatterPlotSpec, FastScatterPointColumns,
+} from './types.js';
 
 /** The pointer finds nothing in more rows that wait for their picture, as the page would stand still for their counts. */
 export const MAX_WAITING_ROWS = 2_000_000;
@@ -12,9 +16,21 @@ export const MAX_WAITING_ROWS = 2_000_000;
 export const getColumnPaths = ({ plots }: FastScatterPlotSpec): readonly (readonly string[])[] =>
   [['activeMask'], ['sourceIndex'], ['x'], ...plots.map(({ yKey }) => ['y', yKey])];
 
-/** The styles that a picture needs. Cells and bubbles have their colors from their counts. */
-export function getStyleKeys({ visualizationMode }: FastScatterControllerOptions): readonly (readonly string[])[] {
-  return visualizationMode === 'bubble' || visualizationMode === 'heatmap' ? [] : [['colorFormat', ...COLOR_COLUMNS], FORM_COLUMNS];
+/** The styles that a picture reads. Cells and bubbles have their colors from their counts, and inherited styles only count next to those of the columns themselves. */
+function getStyleKeys({ columns, visualizationMode }: FastScatterControllerOptions): readonly (readonly string[])[] {
+  if (visualizationMode === 'bubble' || visualizationMode === 'heatmap') return [];
+  return [
+    ...(hasOwnColors(columns) ? [['color'], ['colorFormat'], ['opacity']] : []),
+    ...(hasOwnForms(columns) ? [['rotation', 'rotationRadians'], ['shape'], ['size']] : []),
+  ];
+}
+
+/** Columns that stay as they are while an application fills its arrays again. */
+export function takeColumns(ownArrays: OwnArrays<FastScatterPointColumns>, options: FastScatterControllerOptions): FastScatterPointColumns {
+  const columns = ownArrays.take(options.columns, getColumnPaths(options.spec), getStyleKeys(options));
+  // The array comes back later, with other numbers than the ones that were looked at.
+  if (columns !== options.columns && options.columns.sourceIndex !== undefined) forgetRowNumbers(options.columns.sourceIndex);
+  return columns;
 }
 
 /** Counts of rows that an application asks for before their picture is there. */

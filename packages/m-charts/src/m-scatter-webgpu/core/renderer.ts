@@ -63,7 +63,7 @@ import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../
 import { getStreamPreviewMs, ScatterAggregationProvider, type ScatterAggregationHelp } from '../../m-scatter/core/aggregationProvider.js';
 import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
-import { createAggregationRequest, getColumnPaths, getStyleKeys, MAX_WAITING_ROWS, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
+import { createAggregationRequest, getColumnPaths, MAX_WAITING_ROWS, takeColumns, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
 import { extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { findOwnSource, findRowNumbers } from '../../plot-engine/core/rowNumbers.js';
@@ -682,7 +682,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.clientViewEvaluation = waiting.clientView ?? this.clientViewEvaluation;
     this.options = waiting.options;
     if (this.clientViewEvaluation === null) {
-      this.options = extendWithRows(this.options, { columns: this.ownArrays.take(this.options.columns, getColumnPaths(this.options.spec), getStyleKeys(this.options)) });
+      this.options = extendWithRows(this.options, { columns: takeColumns(this.ownArrays, this.options) });
       this.sourceColumns = this.options.columns;
     }
     this.waitingCounts.move(waiting.options, this.options);
