@@ -2,10 +2,14 @@ import { defineRows, getRows } from '../../client-data-view/core/rowList.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
 import type { FastScatterPlotRect } from './transforms.js';
-import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterControllerOptions } from './types.js';
+import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterControllerOptions, FastScatterPlotSpec } from './types.js';
 
 /** The pointer finds nothing in more rows that wait for their picture, as the page would stand still for their counts. */
 export const MAX_WAITING_ROWS = 2_000_000;
+
+/** Where the columns have what a picture needs, see `OwnArrays`. */
+export const getCoordinatePaths = (...specs: readonly FastScatterPlotSpec[]): readonly (readonly string[])[] =>
+  [['x'], ...specs.flatMap(({ plots }) => plots.map(({ yKey }) => ['y', yKey]))];
 
 /** Counts of rows that an application asks for before their picture is there. */
 export class WaitingCounts {

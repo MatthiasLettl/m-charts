@@ -13,8 +13,8 @@ should remain unchanged.
 - Parallel coordinates with WebGL2 draw and report the rows that
   `update({ buffers, selectedSourceIndices })` selects. Before, the selection was lost.
 - Scatter plots, heatmaps and bubbles no longer mix old and new values when `columns` returns
-  refilled arrays of X or Y from a getter while a picture is in work, and give copied colors and
-  sizes back once the last picture is there.
+  refilled arrays of X or Y from a getter while a picture is in work. Copies of refilled arrays
+  leave the memory once the last picture is there.
 
 ## 1.8.3
 

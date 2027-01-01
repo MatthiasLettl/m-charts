@@ -7,7 +7,7 @@ export interface ReplacementOptions {
   /** Time between two replacements. Without it, they come as fast as the page takes them. */
   readonly everyMs?: number;
   readonly renderer: ResolvedPlotRenderer;
-  /** Which arrays later rows have again: the ones of X, all of them with other values, also twice in a frame or in a client view, Y behind a getter, or X and Y by turns. */
+  /** Which arrays later rows have again: the ones of X, all of them with other values, also twice in a frame or in a client view, Y behind getters, or X and Y by turns. */
   readonly reuse?: 'all' | 'getter' | 'turns' | 'twice' | 'view' | 'x';
   readonly rowCount: number;
   /** Something else that happens with every replacement. */
@@ -78,6 +78,15 @@ const nextTask = () => new Promise<void>((done) => {
 
 interface Rows { readonly a: Float32Array; readonly b: Float32Array; readonly rowCount: number }
 
+class ColumnsOfClass {
+  readonly #b: Float32Array;
+  constructor(readonly ids: readonly string[], readonly x: Float32Array, b: Float32Array) { this.#b = b; }
+  get y() {
+    const b = this.#b;
+    return { get b() { return b; } };
+  }
+}
+
 /** All rows of a version are in one band, so that a picture tells which version it shows, and whether it has rows of another one. */
 function createRows(version: number, rowCount: number, places: Float32Array, known: Rows | undefined, reuse: ReplacementOptions['reuse']): Rows {
   const a = reuse !== undefined && reuse !== 'getter' && known ? known.a : places.slice(0, rowCount);
@@ -91,7 +100,7 @@ interface Plot {
   readonly commands: {
     getLayout(): { plotRects?: readonly { heightCssPx: number; yCssPx: number }[] };
     getStateSnapshot(): { selectedCount?: number; selection?: { selectedCount: number } };
-    getAggregation?(): { readonly pointCount: number } | null;
+    getAggregation?(): { readonly pointCount: number; readonly subplots: readonly { readonly selectedCounts: Uint32Array }[] } | null;
     hoverAtPoint?(request: object): { readonly aggregate?: { readonly count: number } } | null;
     resolveInspectionAtPoint?(request: object): Promise<unknown>;
     selectRectangle?(request: object): { selectedCount: number } | null;
@@ -123,7 +132,7 @@ export async function replaceFast({ also, chart, durationMs, everyMs = 0, interr
     return isParallel
       // The middle between the first two axes tells the version.
       ? { buffers: createParallelPlotBuffers({ axisOrder: ['a', 'b', 'c'], ids, valuesByAxis: { a: b, b, c: a } }, { preparedDomainsByAxis: { a: range, b: range, c: range } }) }
-      : { columns: { ids, x: a, y: reuse === 'getter' ? { get b() { return b; } } : { b } } };
+      : { columns: reuse === 'getter' ? new ColumnsOfClass(ids, a, b) : { ids, x: a, y: { b } } };
   };
   const specOf = (label: string) => ({ plots: [{ id: 'b', label, yKey: 'b' }], xLabel: 'A' });
   const places = Float32Array.from({ length: rowCount }, (_, row) => (row * 7919 % rowCount) / rowCount * 10);
@@ -401,11 +410,12 @@ export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRen
   slowDownWebgl();
   // With WebGL2, only more points take longer than a frame.
   const rowCount = renderer === 'webgl2' && chart === 'points' ? 2_000_000 : 100_000;
-  const columns = { ...createColumns(rowCount, 1), color: Uint32Array.from({ length: rowCount }, (_, row) => 0xff00_0000 + row), colorFormat: 'rgba32', size: Float32Array.from({ length: rowCount }, (_, row) => 2 + row % 5) };
+  const columns = { ...createColumns(rowCount, 1), color: Uint32Array.from({ length: rowCount }, (_, row) => 0xff00_0000 + row), colorFormat: 'rgba32', size: Float32Array.from({ length: rowCount }, (_, row) => 2 + row % 5), sourceIndex: Uint32Array.from({ length: rowCount }, (_, row) => rowCount - 1 - row) };
   const plot = await createScatter(columns, chart, renderer);
+  plot.update({ selectedSourceIndices: Uint32Array.of(5, 7) });
   const values = Array.from({ length: 10 }, (_, version) => createRows(version, rowCount, columns.x, undefined, undefined).b);
   await wait(500);
-  const memoryOfRows = [columns.x, columns.y.b, columns.color, columns.size].map(({ buffer }) => buffer);
+  const memoryOfRows = [columns.x, columns.y.b, columns.color, columns.size, columns.sourceIndex].map(({ buffer }) => buffer);
   countCopies = watchCopies(({ buffer }) => memoryOfRows.includes(buffer as ArrayBuffer));
   // On a busy computer, it can take some tries to replace rows while their picture is in work.
   for (let version = 2; version <= 9 || (countCopies() === 0 && version < 200); version += 1) {
@@ -421,6 +431,42 @@ export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRen
   await wait(1_500);
   dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
   return made;
+}
+
+/** Fills the rows again whose picture is in work, and gives them to the chart after others that wait. */
+export async function returnToRows(renderer: ResolvedPlotRenderer) {
+  slowDownWebgl();
+  const [first, rows, others, refill] = [1, 3, 5, 9].map((level) => createColumns(200_000, level));
+  const plot = await createScatter(first!, 'bubble', renderer);
+  await wait(700);
+  plot.update({ columns: rows });
+  await new Promise(requestAnimationFrame);
+  await nextTask();
+  plot.update({ columns: others });
+  rows!.y.b.set(refill!.y.b);
+  plot.update({ columns: rows });
+  await wait(1_000);
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+}
+
+/** Which of two cells has the selected row while rows wait, before and after the array of the selection is filled again. */
+export async function refillSelection() {
+  const plot = await createHeatmap(createColumns(5_000, 1));
+  await wait(500);
+  const selected = Uint32Array.of(0);
+  const ask = () => {
+    plot.commands.hoverAtPoint!({ pointerCssX: 400, pointerCssY: 200, source: 'shift-hover' });
+    const { selectedCounts } = plot.commands.getAggregation!()!.subplots[0]!;
+    return selectedCounts.findIndex((count) => count > 0) > selectedCounts.length / 2;
+  };
+  plot.update({ columns: { ids: ['a', 'b'], x: Float32Array.of(2, 8), y: { b: Float32Array.of(2, 8) } }, selectedSourceIndices: selected });
+  const isUpper = [ask()];
+  plot.update({ selectedSourceIndices: Uint32Array.of(0, 1) });
+  selected[0] = 1;
+  plot.update({ selectedSourceIndices: selected });
+  isUpper.push(ask());
+  plot.dispose();
+  return isUpper;
 }
 
 /** Streams rows whose positions depend on the ones after them, so that every batch replaces all of them. */

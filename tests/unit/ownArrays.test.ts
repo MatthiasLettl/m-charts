@@ -65,6 +65,28 @@ const copied = own.take(lazy);
 assert.equal(reads, 0);
 assert.equal(typeof Object.getOwnPropertyDescriptor(copied, 'color')!.get, 'function');
 
+// Getters count on the way to what a picture needs, also the ones of a class, and no others.
+class Given {
+  readonly #values = values();
+  readonly ids = ['a', 'b'];
+  constructor(readonly x: Float32Array) {}
+  get size() { return this.#values; }
+  get y() { const b = this.#values; return { get b() { return b; }, get other() { reads += 1; return b; } }; }
+}
+const paths = [['x'], ['y', 'b']];
+const ownGiven = new OwnArrays<Given>();
+const given = new Given(values());
+assert.equal(ownGiven.check(given, given, true), true);
+assert.equal(new OwnArrays<Given>().check({ ...given, get y() { return given.y; } } as Given, { x: values(), get y() { return given.y; } } as Given, true), false);
+assert.equal(ownGiven.check(new Given(given.x), given, true, paths), true);
+assert.equal(ownGiven.check({ x: values(), get y() { return given.y; } } as Given, given, true, paths), true);
+const ownOfGiven = ownGiven.take(given, paths);
+assert.notEqual(ownOfGiven.x, given.x);
+assert.notEqual(ownOfGiven.y.b, given.y.b);
+assert.deepEqual(ownOfGiven.y.b, given.y.b);
+assert.equal(ownOfGiven.size, given.size);
+assert.equal(reads, 0);
+
 // A heat map that has counted copies lists its rows from what was given once it is back.
 own.check(first, first, true);
 const counted = own.take(first);

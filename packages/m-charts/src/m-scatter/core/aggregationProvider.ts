@@ -46,6 +46,11 @@ export class ScatterAggregationProvider {
     this.bubbles = new BubbleCache(true, this.selectedRows, this.places);
   }
 
+  /** Names the same values in other arrays. */
+  renameValues(find: <V>(values: V) => V): void {
+    this.selectedRows.renameValues(find);
+  }
+
   /** Call this when the selection changes, as its array may be an earlier one with other IDs. */
   forgetSelection(): void {
     this.selectedRows.forget();

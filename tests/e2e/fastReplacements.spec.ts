@@ -237,6 +237,19 @@ for (const renderer of renderers) {
   });
 }
 
+for (const renderer of renderers) {
+  test(`${renderer} bubble: rows that are filled again and come back after others show their new values`, async ({ page }) => {
+    await open(page);
+    await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).returnToRows(renderer), { fixture, renderer });
+    expect(await readPicture(page)).toEqual([9]);
+  });
+}
+
+test('a selection that is filled again and comes back after another one counts anew in waiting rows', async ({ page }) => {
+  await open(page);
+  expect(await page.evaluate(async (fixture) => (await import(fixture)).refillSelection(), fixture)).toEqual([false, true]);
+});
+
 test('webgl2 bubble: a chart that a failing listener has removed wants no other frame', async ({ page }) => {
   await open(page);
   expect(await page.evaluate(async (fixture) => (await import(fixture)).disposeInListener('webgl2'), fixture)).toEqual({ frames: 0, isDisposed: true });

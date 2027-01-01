@@ -63,7 +63,7 @@ import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../
 import { getStreamPreviewMs, ScatterAggregationProvider, type ScatterAggregationHelp } from '../../m-scatter/core/aggregationProvider.js';
 import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
-import { createAggregationRequest, MAX_WAITING_ROWS, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
+import { createAggregationRequest, getCoordinatePaths, MAX_WAITING_ROWS, WaitingCounts } from '../../m-scatter/core/waitingCounts.js';
 import { extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { findOwnSource, findRowNumbers } from '../../plot-engine/core/rowNumbers.js';
@@ -424,7 +424,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private awaitsPicture = false;
   /** Whether the arrays of `options` can have other values by now, as an application may fill them again. */
   private isRefilled = false;
-  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(['x', 'y']);
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
   /** Whether the rows that wait are not valid. Only others get another try. */
   private isRejected = false;
   /** Counts for a query about rows that are not on the graphics card yet. */
@@ -647,12 +647,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }): void {
     const { columns, spec } = this.latestOptions;
     if (options.columns !== columns || options.spec !== spec) this.isRejected = false;
-    // The same object can come back later with other values.
-    if (options.columns !== columns) this.waitingCounts.forget();
+    // The same objects can come back later with other values.
+    if (options.columns !== columns || getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices')) this.waitingCounts.forget();
     this.waiting = { clientView, options };
     this.nameMode();
     if (this.clientViewEvaluation === null && options.columns !== columns) {
-      if (this.ownArrays.check(this.options.columns, options.columns, this.isRebuilding || this.awaitsPicture) && !this.isRefilled) {
+      if (this.ownArrays.check(this.options.columns, options.columns, this.isRebuilding || this.awaitsPicture, getCoordinatePaths(this.options.spec, options.spec)) && !this.isRefilled) {
         // A picture could mix their old values with the new ones.
         this.isRefilled = true;
         this.cancelExactFrame();
@@ -679,7 +679,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.clientViewEvaluation = waiting.clientView ?? this.clientViewEvaluation;
     this.options = waiting.options;
     if (this.clientViewEvaluation === null) {
-      this.options = extendWithRows(this.options, { columns: this.ownArrays.take(this.options.columns) });
+      this.options = extendWithRows(this.options, { columns: this.ownArrays.take(this.options.columns, getCoordinatePaths(this.options.spec)) });
       this.sourceColumns = this.options.columns;
     }
     this.waitingCounts.move(waiting.options, this.options);
@@ -707,13 +707,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   /** The rows of the last rebuild are on the screen, with all counts and their selection. */
   private finishPicture(): void {
-    if (!this.awaitsPicture || this.showsPreview || this.selectionRun.busy) return;
-    this.awaitsPicture = false;
-    if (this.waiting !== null) {
-      this.rebuildWaiting();
-      return;
+    if (this.isRebuilding || this.showsPreview || this.selectionRun.busy) return;
+    if (this.awaitsPicture) {
+      this.awaitsPicture = false;
+      if (this.waiting === null) this.waitingCounts.forget();
+      else this.rebuildWaiting();
     }
-    this.waitingCounts.forget();
+    // A count in work would bring the copies back. It gets another picture.
+    if (this.waiting !== null || this.isRebuilding || this.aggregationRun.busy) return;
     const { gpu } = this;
     const find = this.ownArrays.giveBack();
     if (find === null || gpu === null) return;
@@ -725,6 +726,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
     for (const column of [gpu.x, gpu.sourceX, ...gpu.plots.flatMap(({ sourceY, y }) => [sourceY, y])]) column.values = find(column.values);
     for (const styles of new Set([gpu.sourceStyles, gpu.styles])) styles.renameValues(find);
+    this.aggregationProvider.renameValues(find);
     this.options = extendWithRows(this.options, { columns: find(this.options.columns) });
     this.sourceColumns = find(this.sourceColumns);
     replaceAggregationArrays(this.aggregation, find);

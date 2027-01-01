@@ -28,7 +28,7 @@ import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
 import { replaceAggregationArrays } from './aggregation.js';
-import { MAX_WAITING_ROWS, WaitingCounts } from './waitingCounts.js';
+import { getCoordinatePaths, MAX_WAITING_ROWS, WaitingCounts } from './waitingCounts.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from './bubbleLayer.js';
@@ -368,7 +368,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** Newer options that the picture in work holds up. Without that, rows that come faster than pictures would never get one. */
   private waiting: FastScatterControllerOptions | null = null;
   private readonly waitingCounts = new WaitingCounts();
-  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>(['x', 'y']);
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
   /** Whether the current rows have a picture with all of them or their counts. */
   private picture: 'due' | 'started' | 'shown' = 'due';
   /** The current rows had to wait, so that others probably follow. */
@@ -698,11 +698,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const { columns, spec } = options;
     for (const { yKey } of spec.plots) checkYColumn(columns.y[yKey], yKey);
     let isRefilled = false;
+    const { columns: shown, spec: shownSpec } = this.options;
+    // The same objects can come back later with other values.
+    if (columns !== this.latestOptions.columns || getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices')) this.waitingCounts.forget();
     if (columns !== this.latestOptions.columns) {
-      // The same object can come back later with other values.
-      this.waitingCounts.forget();
-      isRefilled = !continues(columns, this.options.columns) &&
-        (!boundScatterColumns.has(columns) || hasRenewedValues(this.options.columns, columns)) && this.ownArrays.check(this.options.columns, columns, true);
+      isRefilled = (boundScatterColumns.has(columns) ? hasRenewedValues(shown, columns) : columns === shown || !continues(columns, shown)) &&
+        this.ownArrays.check(shown, columns, true, getCoordinatePaths(shownSpec, spec));
     }
     this.waiting = options;
     // A picture could mix the old values of arrays with the new ones, and without a size or a page that shows it none comes.
@@ -716,7 +717,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.waiting = null;
     this.picture = 'due';
     this.hadToWait = false;
-    const columns = this.ownArrays.take(waiting.columns);
+    const columns = this.ownArrays.take(waiting.columns, getCoordinatePaths(waiting.spec));
     if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
     const options = extendWithRows(waiting, { columns });
     this.waitingCounts.move(waiting, options);
@@ -750,13 +751,17 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   private finishPicture(): void {
     // A preview of bubbles comes before their counts.
-    if (this.picture !== 'started' || (this.aggregationRun.busy && this.lastAggregation === null)) return;
-    this.picture = 'shown';
+    if (this.picture === 'due' || (this.aggregationRun.busy && this.lastAggregation === null)) return;
+    if (this.picture === 'started') {
+      this.picture = 'shown';
+      if (this.waiting === null) this.waitingCounts.forget();
+    }
     if (this.waiting !== null) {
       this.scheduleDraw();
       return;
     }
-    this.waitingCounts.forget();
+    // What is in work would bring the copies back. It gets another picture.
+    if (this.aggregationRun.busy || this.uploadRun.busy) return;
     const find = this.ownArrays.giveBack();
     if (find === null) return;
     if (this.originRun.busy) {
@@ -765,6 +770,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.scheduleDraw();
     }
     this.points.renameValues(find);
+    this.aggregationProvider.renameValues(find);
     this.densityLayer?.renameValues(find);
     this.options = extendWithRows(this.options, { columns: find(this.options.columns) });
     replaceAggregationArrays(this.lastAggregation, find);
@@ -981,7 +987,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
 
     this.takeWaiting();
-    this.draw(true);
+    if (!this.disposed) this.draw(true);
   }
 
   /** GPU behind this renderer, as the browser reports it. */
