@@ -162,7 +162,7 @@ plot.streaming.on('boundschange', () => {
 ```
 
 Take the end of the window from the last row and not from `bounds`. The room at the edges of `bounds` is a share of the whole
-range, so that after a while it would be longer than your window. The code is for rows in the order of their time, all with a time, without a
+range, so that after a while it would be longer than your window. The code is for rows in the order of their time, all with a time in milliseconds, without a
 [client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles) that calculates X. Otherwise keep the latest time yourself.
 
 That only uploads the new rows. `plot.update({ columns })` with the rows of each window uploads
