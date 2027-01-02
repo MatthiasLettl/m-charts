@@ -4,7 +4,7 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.8.5
 
 - Streamed lines in a moving window could lack the newest rows at their end, with WebGPU and
   WebGL2. On slow computers, most of the window could stay empty while the stream ran. The
