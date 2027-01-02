@@ -9,9 +9,9 @@ should remain unchanged.
 - With WebGL2, scatter plots, heatmaps and bubbles could also stand still while
   `update({ columns })` brought rows faster than they could be drawn. As with WebGPU since
   1.8.3, the chart now finishes each picture that it has begun and then goes on with the newest
-  rows. This is for plain objects with arrays. Columns from getters, classes or proxies still
-  replace the rows at once, as before. The pointer finds the cells of a heatmap also before the
-  picture of new rows.
+  rows. This is for plain objects with arrays. Columns from getters or classes, and client
+  data views with colors, shapes or sizes by rule, still replace the rows at once, as before.
+  The pointer finds the cells of a heatmap also before the picture of new rows.
 - Parallel coordinates with WebGL2 draw and report the rows that
   `update({ buffers, selectedSourceIndices })` selects. Before, the selection was lost.
 - Scatter plots, heatmaps and bubbles that copied refilled arrays for a picture free the copies

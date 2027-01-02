@@ -1,7 +1,6 @@
 import { defineRows, getRows } from '../../client-data-view/core/rowList.js';
 import type { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
-import { isStyleGetter } from '../../xy-plot/core/styleColumns.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
 import { invalidateScatterRows } from './sourceSelection.js';
 import type { FastScatterPlotRect } from './transforms.js';
@@ -14,20 +13,17 @@ export const MAX_WAITING_ROWS = 2_000_000;
 
 const COLUMNS = ['activeMask', 'color', 'colorFormat', 'opacity', 'rotation', 'rotationRadians', 'shape', 'size', 'sourceIndex', 'x', 'xOrder', 'y'] as const;
 
-/** Whether rows are arrays in plain objects, so that they can have copies while an application fills its arrays again. What getters, classes or proxies give can change at any time. */
+/** Whether rows are arrays in plain objects, so that they can have copies while an application fills its arrays again. What getters, classes or proxies give can change at any time, also the styles of a client view. */
 export function hasPlainColumns({ columns, spec }: FastScatterControllerOptions): boolean {
   return isPlain(columns, COLUMNS) && isPlain(columns.y, spec.plots.map(({ yKey }) => yKey));
 }
 
 function isPlain<T extends object>(source: T, keys: readonly (keyof T & string)[]): boolean {
   const prototype: unknown = Object.getPrototypeOf(source);
-  const properties = Object.getOwnPropertyDescriptors(source) as Record<string, PropertyDescriptor>;
-  // Styles of a client view are written once something reads them, and then stay the same.
-  return (prototype === Object.prototype || prototype === null) && Object.values(properties).every(({ get }) => get === undefined || isStyleGetter(get as () => unknown)) &&
-    keys.every((key) => {
-      const property = Object.hasOwn(properties, key) ? properties[key] : undefined;
-      return property?.get !== undefined || property?.value === source[key];
-    });
+  return (prototype === Object.prototype || prototype === null) && keys.every((key) => {
+    const property = Object.getOwnPropertyDescriptor(source, key);
+    return property?.get === undefined && property?.value === source[key];
+  });
 }
 
 /** Columns that stay as they are while an application fills its arrays again. */

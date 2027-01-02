@@ -738,7 +738,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.picture = 'due';
     this.hadToWait = false;
     // Without a picture, only the rows so far need a copy, so that they count as new.
-    const columns = this.canShow || waiting.columns === this.options.columns ? takeColumns(this.ownArrays, waiting.columns) : waiting.columns;
+    const columns = hasPlainColumns(waiting) && (this.canShow || waiting.columns === this.options.columns) ? takeColumns(this.ownArrays, waiting.columns) : waiting.columns;
     if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
     const options = extendWithRows(waiting, { columns });
     this.waitingCounts.move(waiting, options);

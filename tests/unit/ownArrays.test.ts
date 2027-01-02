@@ -5,7 +5,6 @@ import type { FastScatterControllerOptions } from '../../packages/m-charts/src/m
 import { hasPlainColumns } from '../../packages/m-charts/src/m-scatter/core/waitingCounts.ts';
 import { OwnArrays } from '../../packages/m-charts/src/plot-engine/core/ownArrays.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
-import { defineStyleColumn } from '../../packages/m-charts/src/xy-plot/core/styleColumns.ts';
 
 interface Columns { readonly ids: readonly string[]; readonly x: Float32Array; readonly y: Record<string, Float32Array> }
 const create = (x: Float32Array, y: Float32Array): Columns => ({ ids: ['a', 'b'], x, y: { value: y } });
@@ -113,12 +112,10 @@ assert.notEqual(takenInside.x, inside.x);
 // Only arrays in plain objects can wait.
 const isPlain = (columns: object, yKey = 'value') => hasPlainColumns({ columns, spec: { plots: [{ id: 'a', label: 'A', yKey }], xLabel: 'X' } } as unknown as FastScatterControllerOptions);
 const plain = create(values(), values());
-const bound = { ...plain };
-defineStyleColumn(bound as never, ['color'], () => { throw new Error('Nothing needs the color.'); });
 assert.equal(isPlain(plain), true);
 assert.equal(isPlain(Object.assign(Object.create(null) as object, plain)), true);
 assert.equal(isPlain({ ...plain, color: undefined, other: { x: 1 } }), true);
-assert.equal(isPlain(bound), true);
+assert.equal(isPlain({ ...plain, get ids() { return plain.ids; }, y: { ...plain.y, get hidden() { return plain.x; } } }), true);
 for (const columns of [
   { ...plain, get x() { return plain.x; } }, { ...plain, get color() { return plain.x; } }, { ...plain, y: { get value() { return plain.x; } } },
   { ...plain, y: Object.create(plain.y) as object }, Object.create(plain) as object, new (class { ids = plain.ids; x = plain.x; y = plain.y; })(),

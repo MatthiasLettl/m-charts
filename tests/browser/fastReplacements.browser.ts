@@ -485,6 +485,24 @@ export async function returnToRows(renderer: ResolvedPlotRenderer, hasGetters: b
   dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
 }
 
+/** Brings columns from a class, with an array that was filled again, while others wait for the picture of the rows before. */
+export async function replaceWithClass() {
+  slowDownWebgl();
+  const [first, filled, others, latest] = [1, 3, 5, 9].map((level) => createColumns(200_000, level));
+  const plot = await createScatter(first!, 'bubble', 'webgl2');
+  await wait(700);
+  plot.update({ columns: filled! });
+  await new Promise(requestAnimationFrame);
+  await nextTask();
+  plot.update({ columns: { ...filled! } });
+  await new Promise(requestAnimationFrame);
+  await nextTask();
+  plot.update({ columns: others });
+  plot.update({ columns: new ColumnsOfClass(filled!.ids, filled!.x, latest!.y.b, false) });
+  await wait(1_000);
+  dispose = async () => { plot.dispose(); return wait(300).then(() => memory.now); };
+}
+
 /** Which of two cells has the selected row `taskCount` tasks after the rows came, before and after the array of the selection is filled again. */
 export async function refillSelection(taskCount: number, changes: 'selection' | 'spec') {
   const plot = await createHeatmap(createColumns(5_000, 1));

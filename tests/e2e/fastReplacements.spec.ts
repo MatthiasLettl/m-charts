@@ -258,6 +258,12 @@ for (const renderer of renderers) for (const hasGetters of [false, true]) {
   });
 }
 
+test('webgl2 bubble: columns from a class replace rows that wait', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async (fixture) => (await import(fixture)).replaceWithClass(), fixture);
+  expect(await readPicture(page)).toEqual([9]);
+});
+
 for (const changes of ['selection', 'spec']) test(`a ${changes} that is changed in place and comes back after another one counts anew`, async ({ page }) => {
   await open(page);
   // The rows wait, or are on their way to the graphics card.
