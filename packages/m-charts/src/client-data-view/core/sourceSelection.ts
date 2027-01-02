@@ -8,7 +8,7 @@ type SourceIds = Uint32Array | readonly number[];
 /** One bit for every possible ID costs no more than two numbers per selected one. */
 const MAX_BITS_PER_ID = 64;
 
-const empty: SourceSelection = { has: () => false };
+const empty: SourceSelection = new Set<number>();
 
 export function createSourceSelection(ids: SourceIds | undefined, rowCount: number): SourceSelection {
   return runNow(createSourceSelectionInSteps(ids, rowCount));
@@ -31,20 +31,19 @@ export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCou
     else if (id >= size) size = id + 1;
     if (index % ROWS_PER_STEP === 0) yield;
   }
+  // A shift only counts the last five bits of an ID.
   const bits = new Uint32Array(Math.ceil(size / 32));
   const far = new FarIds(farCount);
   for (let index = 0; index < ids.length; index += 1) {
     const id = ids[index]!;
-    if (id < limit) bits[id >>> 5]! |= 1 << (id & 31);
+    if (id < limit) bits[id >>> 5]! |= 1 << id;
     // An application can have filled the array again during a pause. A full table would never have a place.
-    else if ((farCount -= 1) >= 0) far.add(id);
+    else if (farCount-- > 0) far.add(id);
     if (index % ROWS_PER_STEP === 0) yield;
   }
   return {
     has(id) {
-      if (!isUint32(id)) return false;
-      if (id < size) return (bits[id >>> 5]! & (1 << (id & 31))) !== 0;
-      return id >= limit && far.has(id);
+      return isUint32(id) && (id < limit ? (bits[id >>> 5]! & (1 << id)) !== 0 : far.has(id));
     },
   };
 }
@@ -64,13 +63,13 @@ class FarIds {
 
   add(id: number): void {
     const bit = this.getBit(id);
-    this.bits[bit >>> 5]! |= 1 << (bit & 31);
+    this.bits[bit >>> 5]! |= 1 << bit;
     this.places[this.findPlace(id, bit)] = id;
   }
 
   has(id: number): boolean {
     const bit = this.getBit(id);
-    return (this.bits[bit >>> 5]! & (1 << (bit & 31))) !== 0 && this.places[this.findPlace(id, bit)] === id;
+    return (this.bits[bit >>> 5]! & (1 << bit)) !== 0 && this.places[this.findPlace(id, bit)] === id;
   }
 
   /** Every bit of the ID changes about half of the bits of its place. */
