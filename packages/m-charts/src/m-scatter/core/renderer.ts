@@ -239,6 +239,8 @@ const SOFTWARE_BUBBLE_MS = 5e-4;
 const NEXT_IMAGE_DELAY_MS = 150;
 /** A complete frame that keeps the GPU or the CPU busy for longer is slow. */
 const SLOW_FRAME_MS = 20;
+/** Points that had to wait are drawn at once up to here, as soon as the GPU is free. */
+const MAX_WAITED_FRAME_MS = 40;
 /** A gesture has to wait for its first image, which takes longer in parts. */
 const MAX_FIRST_IMAGE_MS = 60;
 /** Less work for new rows of a stream is done at once. */
@@ -1215,6 +1217,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
       if (this.firstCanvasRenderScheduleMs === null) {
         this.firstCanvasRenderScheduleMs = scheduleMs;
       }
+      // An upload would wait for a busy GPU, and the picture after it too.
+      const busyMs = this.waiting !== null && this.picture !== 'started' && this.showsPoints && !this.gestureActive ? getExpectedMs(this.framesInWork) : 0;
+      if (busyMs > QUICK_FRAME_MS && busyMs <= MAX_WAITED_FRAME_MS) {
+        this.animationFrame = 0;
+        this.scheduleDraw();
+        return;
+      }
       try {
         // This asks for no other frame, as the one for it is here.
         if (this.picture !== 'started') this.takeWaiting();
@@ -1657,6 +1666,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const waitMs = this.gestureActive ? 0 : getExpectedMs(this.framesInWork);
     const isSlow = isBubble ? waitMs + this.getBubblesMs() > (this.gestureActive && !hasImage ? MAX_FIRST_IMAGE_MS : SLOW_FRAME_MS)
       : (waitMs > QUICK_FRAME_MS || this.exceedsFrameBudget) && waitMs + this.getUnitsMs(this.getUnitsToDraw(renderPlan)) > SLOW_FRAME_MS;
+    // New rows get their picture sooner at once than in parts, also when it first waits for the GPU. A page that is busy with more of them makes images seem slower than they are.
+    if (isSlow && !isBubble && this.picture === 'started' && !this.gestureActive && !this.isStreaming &&
+      this.getUnitsMs(this.getUnitsToDraw(renderPlan)) <= (this.hadToWait ? MAX_WAITED_FRAME_MS : SLOW_FRAME_MS)) {
+      if (waitMs === 0) return false;
+      this.scheduleDraw();
+      return true;
+    }
     // Only images have a layer for the selection of a stream.
     if (
       !(isSlow || (!isBubble && this.isStreaming && this.selectedPointCount > 0)) || (this.gestureActive && hasImage) || this.easterEggPlayback !== null
