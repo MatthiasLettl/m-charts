@@ -4,7 +4,7 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.8.4
 
 - With WebGL2, scatter plots, heatmaps and bubbles could also stand still while
   `update({ columns })` brought rows faster than they could be drawn. As with WebGPU since
