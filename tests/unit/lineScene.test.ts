@@ -654,12 +654,14 @@ assert.throws(
     return { ids: toIds(count), x, y };
   };
   const move = (max: number) => ({ viewport: { x: range(max - 20_000, max), yByPlot: { p: range(0, 10) } } });
+  const select = (start: number, count: number) => ({ selectedSourceIndices: Uint32Array.from({ length: count }, (_, row) => start + row * 20) });
+  const lines = { ...spec, plots: [{ id: 'p', label: 'P', lines: keys.map((yKey) => ({ yKey })) }] };
   const getEnd = ({ draws }: LineFrame) => Math.max(...draws.filter(({ kind }) => kind === 'line').map(({ scissor }) => scissor.x + scissor.width));
   const { now } = performance;
   // Time stands still, so that only the time that a frame may take counts.
   performance.now = () => 0;
   for (const isStreaming of [false, true]) {
-    const scene = createScene(read(20_000), { ...move(20_000), spec: { ...spec, plots: [{ id: 'p', label: 'P', lines: keys.map((yKey) => ({ yKey })) }] } });
+    const scene = createScene(read(20_000), { ...move(20_000), spec: lines });
     const end = getEnd(scene.getFrame());
     scene.append(read(24_000));
     scene.update(move(24_000));
@@ -668,13 +670,35 @@ assert.throws(
     assert.equal(getEnd(frame) === end, isStreaming);
     // Pictures of other rows or with another look only replace the ones that are there, and get no more time.
     scene.getFrame();
-    for (const change of [{ selectedSourceIndices: Uint32Array.from({ length: 2_000 }, (_, row) => row * 10) }, { lineWidthScale: 2 }]) {
+    for (const change of [select(5_000, 900), select(6_000, 800), { lineWidthScale: 2 }]) {
       scene.update(change);
       scene.getFrame(0, false, isStreaming);
       assert.equal(scene.isCoarse, true);
       scene.getFrame();
     }
   }
+
+  // On a slow computer, another selection shows as soon as without the time for the new rows.
+  const [selectedAfter, selectedAfterNow] = [false, true].map((isStreaming) => {
+    let time = 0;
+    performance.now = () => time += 0.3;
+    const scene = createScene(read(20_000), { ...move(20_000), ...select(10_000, 350), spec: lines });
+    const end = getEnd(scene.getFrame());
+    const { pictures } = scene as unknown as { pictures: ReadonlyMap<string, { readonly shown: object | null }> };
+    const getSelected = () => [...pictures].find(([key]) => key.startsWith('selection'))![1].shown;
+    const before = getSelected();
+    scene.update(select(18_000, 50));
+    for (let turn = 1; turn <= 20; turn += 1) {
+      const count = 20_000 + turn * 1_000;
+      scene.append(read(count));
+      scene.update(move(count));
+      const frame = scene.getFrame(time + 4, false, isStreaming);
+      if (isStreaming) assert.equal(getEnd(frame), end);
+      if (getSelected() !== before) return turn;
+    }
+    return Infinity;
+  });
+  assert.ok(selectedAfterNow! <= selectedAfter! && selectedAfter! < 10);
   performance.now = now;
 }
 

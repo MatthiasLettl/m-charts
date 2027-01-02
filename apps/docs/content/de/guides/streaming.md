@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: c211eb3e020c
+source: 39ab0024e926
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -66,7 +66,7 @@ Für die letzte Minute eines Signals fügst du laufend Zeilen hinzu und verschie
 
 Nimm das Ende des Fensters aus der letzten Zeile und nicht aus `bounds`. Der Platz an den Rändern von `bounds` ist ein
 Anteil des ganzen Bereichs und wäre nach einer Weile länger als dein Fenster. Der Code ist für Zeilen in der Reihenfolge
-ihrer Zeit, ohne eine [Datenansicht](/guides/filter-and-style/), die X berechnet. Sonst merk dir die späteste Zeit selbst.
+ihrer Zeit, alle mit einer Zeit, ohne eine [Datenansicht](/guides/filter-and-style/), die X berechnet. Sonst merk dir die späteste Zeit selbst.
 
 So lädt das Diagramm nur die neuen Zeilen hoch. `plot.update({ columns })` mit den Zeilen jedes Fensters lädt jedes
 Mal alle hoch. Kommen solche Updates schneller, als das Diagramm zeichnen kann, stellt es das begonnene Bild fertig

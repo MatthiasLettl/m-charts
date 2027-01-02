@@ -38,7 +38,7 @@ export const DEFAULT_LINE_THEME: Required<LineTheme> = {
 
 /** So few points are prepared for every frame. Others stay on the GPU while the view moves. */
 const MAX_FRAME_POINTS = 4000;
-/** At least for the first frame of a picture without an older one. Missing lines would be worse than one long frame. */
+/** At least for the first frame of a picture without an older one, and for new rows of a stream. Missing lines would be worse than one long frame. */
 const FIRST_PICTURE_MS = 30;
 /** Give a disjoint jump time to draw a line, even with no pixels to reuse. */
 const JUMP_PICTURE_MS = 8;
@@ -841,7 +841,9 @@ export class LineScene {
       }
       // One unfinished strip per part and subplot. A changing brush cannot take
       // the slot that the base lines need after the next jump.
-      const until = part === 'lines' && parts.length > 1 && !searching ? (performance.now() + deadline) / 2 : deadline;
+      const until = part === 'lines' && parts.length > 1 && !searching ? (performance.now() + deadline) / 2
+        // New rows can have taken the time of the selection.
+        : this.isStreaming ? Math.max(deadline, performance.now() + (deadline - startedAt) / 2) : deadline;
       let left = jobs.length;
       const pending = new Set<string>();
       for (const { run, pictures } of jobs) {

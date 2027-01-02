@@ -8,7 +8,8 @@ should remain unchanged.
 
 - Streamed lines in a moving window could lack the newest rows at their end, with WebGPU and
   WebGL2. On slow computers, most of the window could stay empty while the stream ran. The
-  picture of a chart now waits for the new rows, up to about 30 ms.
+  picture of a chart now waits for the new rows, up to about 30 ms, as long as the scale of the
+  view stays the same.
 - The guide for a [moving time window](https://m-charts.matthiaslettl.com/docs/guides/streaming/#show-a-moving-time-window)
   took the end of the window from `bounds`. These have room at the edges that grows with all
   rows, so that the window left the data behind in long streams. It now takes the last row. If you
