@@ -4,6 +4,21 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- With WebGL2, scatter plots, heatmaps and bubbles could also stand still while
+  `update({ columns })` brought rows faster than they could be drawn. As with WebGPU since
+  1.8.3, the chart now finishes each picture that it has begun and then goes on with the newest
+  rows. This is for plain objects with arrays. Columns from getters or classes, and client
+  data views that style rows by rule, still replace the rows at once, as before. The pointer
+  finds the cells of a heatmap also before the picture of up to 2 million new rows.
+- Parallel coordinates with WebGL2 draw and report the rows that
+  `update({ buffers, selectedSourceIndices })` selects. Before, the selection was lost.
+- An array of `selectedSourceIndices` that an application fills again while a chart still
+  looks for its rows could stop the page. That no longer happens.
+- Scatter plots, heatmaps and bubbles that copied refilled arrays for a picture free the copies
+  once the last picture is there.
+
 ## 1.8.3
 
 - With WebGPU, scatter plots, heatmaps and bubbles stood still while `update({ columns })`

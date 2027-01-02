@@ -1,12 +1,13 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: a53e80d7f213
+source: 576dc6c1e5f9
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
 `createScatterStreamingPlot` und `createLineStreamingPlot`. Sie zeigt das erste Paket und lädt danach nur
-noch hoch, was neu ist.
+noch hoch, was neu ist. Sie behält alle Zeilen, ohne Höchstzahl, und kann die neuesten in einem
+[wandernden Zeitfenster](#ein-wanderndes-zeitfenster-zeigen) zeigen.
 
 ::example{name="live" height="480"}
 
@@ -65,8 +66,10 @@ Für die letzte Minute eines Signals fügst du laufend Zeilen hinzu und verschie
 
 So lädt das Diagramm nur die neuen Zeilen hoch. `plot.update({ columns })` mit den Zeilen jedes Fensters lädt jedes
 Mal alle hoch. Kommen solche Updates schneller, als das Diagramm zeichnen kann, stellt es das begonnene Bild fertig
-und macht mit den neuesten Zeilen weiter. Die dazwischen erscheinen nie. Mit WebGL2 kann ein Streudiagramm
-stehen bleiben, bis die Updates eine Pause machen.
+und macht mit den neuesten Zeilen weiter. Die dazwischen erscheinen nie.
+Mit WebGL2 gilt das bei einem Streudiagramm nur für Arrays in einfachen Objekten. Mit Gettern, Klassen oder einer
+[Datenansicht](/guides/filter-and-style/), die Zeilen per Regel gestaltet,
+kann es stehen bleiben, bis die Updates eine Pause machen.
 
 Ältere Zeilen bleiben im Speicher, auch auf der Grafikkarte, bis du das Diagramm entfernst. Läuft eine Seite tagelang,
 erstell das Diagramm ab und zu neu mit den Zeilen, die du noch brauchst.

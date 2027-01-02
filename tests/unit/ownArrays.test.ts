@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.ts';
 import { replaceHeatmapArrays } from '../../packages/m-charts/src/m-scatter/core/heatmap.ts';
+import type { FastScatterControllerOptions } from '../../packages/m-charts/src/m-scatter/core/types.ts';
+import { hasPlainColumns } from '../../packages/m-charts/src/m-scatter/core/waitingCounts.ts';
 import { OwnArrays } from '../../packages/m-charts/src/plot-engine/core/ownArrays.ts';
 import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
@@ -80,5 +82,45 @@ for (const subplot of heatmap.kind === 'heatmap' ? heatmap.subplots : []) {
   counted.x.fill(Number.NaN);
   assert.deepEqual([...subplot.sourceIndices], [0, 1]);
 }
+
+// Rows can come twice, as with another subplot. The copies of both times lead to what was given.
+own.check(first, create(first.x, values()), true);
+const once = own.take(first);
+own.check(once, create(values(), first.y.value!), true);
+const again = own.take(once);
+own.copyAll();
+const thrice = own.take(again);
+assert.notEqual(thrice.y.value, first.y.value);
+assert.equal(own.getGiven(thrice), first);
+const findFirst = own.giveBack()!;
+for (const copy of [once, again, thrice]) {
+  assert.equal(findFirst(copy), first);
+  assert.equal(findFirst(copy.x), first.x);
+  assert.equal(findFirst(copy.y.value), first.y.value);
+}
+
+// Columns can be inside of themselves, and have the names that every object has.
+const inside = { ...create(values(), values()), self: {} as object };
+inside.self = inside;
+inside.y = { constructor: inside.x } as never;
+own.check(inside, inside, true);
+const takenInside = own.take(inside) as typeof inside;
+assert.equal(takenInside.self, inside);
+assert.equal(takenInside.y.constructor, takenInside.x);
+assert.notEqual(takenInside.x, inside.x);
+
+// Only arrays in plain objects can wait.
+const isPlain = (columns: object, yKey = 'value') => hasPlainColumns({ columns, spec: { plots: [{ id: 'a', label: 'A', yKey }], xLabel: 'X' } } as unknown as FastScatterControllerOptions);
+const plain = create(values(), values());
+assert.equal(isPlain(plain), true);
+assert.equal(isPlain(Object.assign(Object.create(null) as object, plain)), true);
+assert.equal(isPlain({ ...plain, color: undefined, other: { x: 1 } }), true);
+assert.equal(isPlain({ ...plain, get ids() { return plain.ids; }, y: { ...plain.y, get hidden() { return plain.x; } } }), true);
+for (const columns of [
+  { ...plain, get x() { return plain.x; } }, { ...plain, get color() { return plain.x; } }, { ...plain, y: { get value() { return plain.x; } } },
+  { ...plain, y: Object.create(plain.y) as object }, Object.create(plain) as object, new (class { ids = plain.ids; x = plain.x; y = plain.y; })(),
+  new Proxy({ ...plain }, { get: (target, key) => key === 'x' ? values() : target[key as 'x'] }),
+  { ...plain, y: new Proxy({}, { get: () => plain.x }) },
+]) assert.equal(isPlain(columns), false);
 
 console.log('Own arrays tests passed');

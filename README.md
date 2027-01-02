@@ -88,7 +88,8 @@ plot.on('selectionchange', ({ selectedCount }) => console.log(`${selectedCount} 
 
 All of them can [filter each other](https://m-charts.matthiaslettl.com/docs/guides/linked-plots/),
 [filter and color rows by rule](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style/) and
-[show live data](https://m-charts.matthiaslettl.com/docs/guides/streaming/).
+[show live data](https://m-charts.matthiaslettl.com/docs/guides/streaming/), such as a
+[moving time window](https://m-charts.matthiaslettl.com/docs/guides/streaming/#show-a-moving-time-window).
 <!-- /shared:charts -->
 
 ## Documentation

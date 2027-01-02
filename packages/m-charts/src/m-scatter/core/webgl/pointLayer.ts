@@ -412,6 +412,10 @@ export interface ScatterPointRows {
   readonly yRange: FastScatterRange;
 }
 
+export function checkYColumn(values: ArrayLike<number> | undefined, yKey: string): asserts values is ArrayLike<number> {
+  if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
+}
+
 /** Places of a plot in an image that counts pixels from the bottom left. */
 export function toGlRect({ heightCssPx, widthCssPx, xCssPx, yCssPx }: FastScatterPlotRect, targetHeight: number) {
   return { height: heightCssPx, width: widthCssPx, x: xCssPx, y: Math.max(0, targetHeight - yCssPx - heightCssPx) };
@@ -482,7 +486,7 @@ export class ScatterWebglPoints {
     let bytes = yield* this.writeValues(this.x, columns.x, 0, count);
     for (const { plotId, yKey } of plots) {
       const values = columns.y[yKey];
-      if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
+      checkYColumn(values, yKey);
       let column = this.getPlotColumns().find((other) => other.yKey === yKey);
       if (column === undefined) {
         column = this.createPlotColumn(yKey, scatterColumnOrigin(values));
@@ -494,6 +498,15 @@ export class ScatterWebglPoints {
     if (hasStyles) bytes += (yield* this.writeStyles(columns)).bytes;
     else this.deleteStyles();
     return { bytes };
+  }
+
+  /** Names the same values in other arrays. */
+  renameValues(find: <V>(values: V) => V): void {
+    for (const column of [this.x, ...this.getPlotColumns()]) column.values = find(column.values);
+    for (const name of ['colors', 'forms'] as const) {
+      const rows = this[name];
+      if (rows !== null) this[name] = { ...rows, keys: rows.keys.map(find) };
+    }
   }
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */

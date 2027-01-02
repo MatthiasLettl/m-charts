@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { createSourceSelection } from '../../packages/m-charts/src/client-data-view/core/sourceSelection.ts';
+import { createSourceSelection, createSourceSelectionInSteps } from '../../packages/m-charts/src/client-data-view/core/sourceSelection.ts';
 import { createFastScatterSelectedCompareSummary } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 import { findRow, invalidateRows } from '../../packages/m-charts/src/xy-plot/core/sourceSelection.ts';
 
@@ -57,6 +57,15 @@ for (const [name, source] of Object.entries(sources)) {
       count: values.length, max: Math.max(...values), mean: values.reduce((sum, value) => sum + value, 0) / values.length, min: Math.min(...values),
     }, `${name}: ${size}`);
   }
+}
+
+// An array can have other numbers after a pause. That still comes to an end.
+for (const fill of [(row: number) => 1_000_000_000 + row * 7, (row: number) => row * 50 + 1]) for (let pauses = 1; pauses < 8; pauses += 1) {
+  const ids = Uint32Array.from({ length: 200_000 }, (_, row) => row);
+  const work = createSourceSelectionInSteps(ids, 1_000);
+  for (let pause = 0; pause < pauses; pause += 1) work.next();
+  for (let row = 0; row < ids.length; row += 1) ids[row] = fill(row);
+  while (work.next().done !== true);
 }
 
 // Other values than whole numbers are compared as they are.

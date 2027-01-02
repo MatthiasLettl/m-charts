@@ -24,8 +24,11 @@ import { createLineCounter, type LineCounter, type RowPainting } from '../../plo
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
+import { OwnArrays } from '../../plot-engine/core/ownArrays.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import { createBubblePreview } from './bubblePreview.js';
+import { replaceAggregationArrays } from './aggregation.js';
+import { hasPlainColumns, MAX_WAITING_ROWS, takeColumns, WaitingCounts } from './waitingCounts.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from './bubbleLayer.js';
@@ -65,7 +68,7 @@ import { WebglRecords } from '../../plot-engine/core/webglRecords.js';
 import {
   createScatterBubbleProgram, createScatterHeatmapProgram, type ScatterBubbleProgram, type ScatterHeatmapProgram,
 } from './webgl/programs.js';
-import { ScatterWebglPoints, toGlRect, type ScatterPointLook } from './webgl/pointLayer.js';
+import { checkYColumn, ScatterWebglPoints, toGlRect, type ScatterPointLook } from './webgl/pointLayer.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from './densityOverview.js';
 import { countDensity } from './densityCounts.js';
 import { getColorKeys, getColorPainting } from './pointStyles.js';
@@ -236,6 +239,8 @@ const SOFTWARE_BUBBLE_MS = 5e-4;
 const NEXT_IMAGE_DELAY_MS = 150;
 /** A complete frame that keeps the GPU or the CPU busy for longer is slow. */
 const SLOW_FRAME_MS = 20;
+/** Points that had to wait are drawn at once up to here, as soon as the GPU is free. */
+const MAX_WAITED_FRAME_MS = 40;
 /** A gesture has to wait for its first image, which takes longer in parts. */
 const MAX_FIRST_IMAGE_MS = 60;
 /** Less work for new rows of a stream is done at once. */
@@ -342,16 +347,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private aggregateColorsDirty = false;
   private aggregationBackend: 'typescript' | 'external' = 'typescript';
   private readonly aggregationProvider = new ScatterAggregationProvider();
-  private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>(() => this.giveUpPicture());
   private readonly previewRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<object>();
-  private readonly styleRun = new WorkRun<object>();
+  private readonly styleRun = new WorkRun<object>(() => this.giveUpPicture());
   /** Heat maps and bubbles do not show the styles of the rows, so these wait for the points. */
   private stylesMissing = false;
   /** New styles wait until the image in work is finished. */
   private stylesDirty = false;
   /** Puts the rows of a new chart on the GPU. Until then it shows some of them. */
-  private readonly uploadRun = new WorkRun<{ readonly bytes: number }>();
+  private readonly uploadRun = new WorkRun<{ readonly bytes: number }>(() => this.giveUpPicture());
   private uploadStartedAt = 0;
   private sample: { readonly count: number; readonly points: ScatterWebglPoints } | null = null;
   private readonly selectionRun = new WorkRun<SelectionBits>();
@@ -362,6 +367,19 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private lastAggregateUploadMetrics: AggregateUploadMetrics | null = null;
   private plotColumns: readonly PlotColumn[] = [];
   private options: FastScatterControllerOptions;
+  /** Newer options that the picture in work holds up. Without that, rows that come faster than pictures would never get one. */
+  private waiting: FastScatterControllerOptions | null = null;
+  /** What changed while options waited. The same objects can come back with other values. */
+  private changedWaiting = { selection: false, spec: false };
+  private readonly waitingCounts = new WaitingCounts();
+  private readonly ownArrays = new OwnArrays<FastScatterPointColumns>();
+  /** Whether the current rows have a picture with all of them or their counts. */
+  private picture: 'due' | 'started' | 'shown' = 'due';
+  /** The current rows had to wait, so that others probably follow. */
+  private hadToWait = false;
+  /** Whether an application gives the same array for other selections while rows wait. */
+  private copiesSelection = false;
+  private heldMetrics: FastScatterMetricsEvent[] | null = null;
   private animationFrame = 0;
   /** Null when this browser cannot add up floats. */
   private densityLayer?: ScatterWebglDensityLayer | null;
@@ -508,16 +526,35 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
 
-    let columnsChanged =
-      options.columns !== undefined && options.columns !== this.options.columns;
-    const specChanged = options.spec !== undefined && options.spec !== this.options.spec;
+    const previous = this.options.columns;
+    const nextColumns = options.columns ?? previous;
+    let columnsChanged = nextColumns !== previous;
+    const specChanged = options.spec !== undefined && (options.spec !== this.options.spec || this.changedWaiting.spec);
+    // A view keeps its source identities. Edits to style or visibility can
+    // reuse VAOs and coordinates. Ordinary data replacements still re-upload.
+    const reuseCoordinates = !specChanged && boundScatterColumns.has(nextColumns) &&
+      boundScatterColumns.has(previous) && nextColumns.x === previous.x &&
+      nextColumns.xOrder === previous.xOrder && nextColumns.sourceIndex === previous.sourceIndex &&
+      this.options.spec.plots.every(({ yKey }) => previous.y[yKey] === nextColumns.y[yKey]);
+    const replacesRows = (columnsChanged || specChanged) && !reuseCoordinates;
+    // While points only show a sample of their rows, the one of newer rows can follow at once. Rows that had to wait can have
+    // arrays of their own. With those of an application again, several updates in a frame would take turns with them.
+    // Without a size or a page that shows it, no picture comes that rows could wait for.
+    const isBusy = this.canShow && replacesRows && (this.picture === 'due' ? this.hadToWait : this.picture === 'started' && !(this.sample !== null && this.showsPoints));
+    if (this.waiting !== null || isBusy) {
+      const latest = extendWithRows(this.latestOptions, options);
+      if (this.waiting !== null || (hasPlainColumns(this.options) && hasPlainColumns(latest))) {
+        this.wait(latest, getRows(options, 'selectedSourceIndices'));
+        return;
+      }
+    }
     const focusedPlotChanged =
       options.focusedPlotId !== undefined &&
       options.focusedPlotId !== this.options.focusedPlotId;
     const navigatorChanged =
       'navigatorCssPx' in options && options.navigatorCssPx !== this.options.navigatorCssPx;
     const nextRows = getRows(options, 'selectedSourceIndices');
-    const selectionChanged = nextRows !== undefined && nextRows !== this.selectedRows;
+    const selectionChanged = nextRows !== undefined && (nextRows !== this.selectedRows || this.changedWaiting.selection);
     const viewportChanged =
       options.viewport !== undefined && options.viewport !== this.options.viewport;
     const renderingModeChanged =
@@ -551,21 +588,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
         normalizeFastScatterOpacityScale(this.options.opacityScale);
     const themeChanged =
       options.theme !== undefined && options.theme !== this.options.theme;
-    const previous = this.options.columns;
-    const nextColumns = options.columns ?? previous;
     const hoverChanged =
       options.hoverSourceIndex !== undefined &&
       normalizeHoverSourceIndex(options.hoverSourceIndex, nextColumns) !==
         this.hoverSourceIndex;
     this.options = extendWithRows(this.options, options);
 
-    // A view keeps its source identities. Edits to style or visibility can
-    // reuse VAOs and coordinates. Ordinary data replacements still re-upload.
-    const reuseCoordinates = !specChanged && boundScatterColumns.has(nextColumns) &&
-      boundScatterColumns.has(previous) && nextColumns.x === previous.x &&
-      nextColumns.xOrder === previous.xOrder && nextColumns.sourceIndex === previous.sourceIndex &&
-      this.options.spec.plots.every(({ yKey }) => previous.y[yKey] === nextColumns.y[yKey]);
-    if ((columnsChanged || specChanged) && !reuseCoordinates) {
+    if (replacesRows) {
+      if (this.heldMetrics === null) this.waitingCounts.forget();
+      this.hadToWait = false;
+      this.picture = 'due';
       this.aggregationProvider.reset();
       this.deleteAggregateBuffers();
       this.uploadColumnsWithMetrics(this.options.columns, this.options.spec);
@@ -599,6 +631,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (selectionChanged) {
       this.selectedRows = nextRows;
       this.aggregationProvider.forgetSelection();
+      if (this.heldMetrics === null) this.waitingCounts.forget();
       this.selectionDirty = true;
       this.aggregateBuffersDirty = true;
     }
@@ -669,6 +702,119 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
+  private get canShow(): boolean {
+    return !document.hidden && this.widthPx > 0 && this.heightPx > 0 && !this.gl.isContextLost();
+  }
+
+  private get latestOptions(): FastScatterControllerOptions {
+    return this.waiting ?? this.options;
+  }
+
+  /** `givenRows` came with this update, if it has a selection. */
+  private wait(options: FastScatterControllerOptions, givenRows: Rows | undefined): void {
+    const { columns, spec } = options;
+    for (const { yKey } of spec.plots) checkYColumn(columns.y[yKey], yKey);
+    let isRefilled = false;
+    const { columns: shown } = this.options;
+    const { columns: latestColumns, spec: latestSpec } = this.latestOptions;
+    const { changedWaiting } = this;
+    if (spec !== latestSpec) changedWaiting.spec = true;
+    const isOtherSelection = getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices');
+    if (isOtherSelection) changedWaiting.selection = true;
+    // The same array can have other rows.
+    if (columns !== latestColumns || spec !== latestSpec || isOtherSelection || givenRows instanceof Uint32Array) this.waitingCounts.forget();
+    if (columns !== latestColumns) {
+      isRefilled = (boundScatterColumns.has(columns) ? hasRenewedValues(shown, columns) : columns === shown || !continues(columns, shown)) &&
+        this.ownArrays.check(shown, columns, true);
+      if (columns === shown && !boundScatterColumns.has(columns)) {
+        isRefilled = true;
+        this.ownArrays.copyAll();
+      }
+    }
+    // The selection of the picture in work can have been filled again too.
+    const shownRows = getRows(this.options, 'selectedSourceIndices');
+    if (givenRows instanceof Uint32Array && shownRows instanceof Uint32Array && givenRows.length > 0 && givenRows.buffer === shownRows.buffer) {
+      isRefilled = changedWaiting.selection = this.copiesSelection = true;
+    }
+    this.waiting = options;
+    // A picture could mix the old values of arrays with the new ones.
+    if (isRefilled || !this.canShow || !hasPlainColumns(options)) this.takeWaiting();
+    else if (this.picture !== 'started') this.scheduleDraw();
+  }
+
+  private takeWaiting(): void {
+    const { waiting } = this;
+    if (waiting === null) return;
+    this.waiting = null;
+    this.picture = 'due';
+    this.hadToWait = false;
+    // Without a picture, only the rows so far need a copy, so that they count as new.
+    const columns = hasPlainColumns(waiting) && (this.canShow || waiting.columns === this.options.columns) ? takeColumns(this.ownArrays, waiting.columns) : waiting.columns;
+    if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
+    const options = extendWithRows(waiting, { columns });
+    const rows = getRows(waiting, 'selectedSourceIndices');
+    if (this.copiesSelection && rows instanceof Uint32Array) defineRows(options, 'selectedSourceIndices', this.ownArrays.copy(rows));
+    this.waitingCounts.move(waiting, options);
+    const metrics: FastScatterMetricsEvent[] = this.heldMetrics = [];
+    try {
+      this.update(options);
+      this.hadToWait = true;
+    } finally {
+      this.heldMetrics = null;
+      this.changedWaiting = { selection: false, spec: false };
+    }
+    // A listener that fails must not leave the rows half done.
+    for (const event of metrics) this.options.onMetrics?.(event);
+  }
+
+  /** An error, also one of a listener, must not hold back the rows after these. */
+  private guard(action: () => void): void {
+    try {
+      action();
+    } catch (error) {
+      this.giveUpPicture();
+      throw error;
+    }
+  }
+
+  private giveUpPicture(): void {
+    if (this.picture !== 'started') return;
+    this.picture = 'shown';
+    if (this.waiting === null) this.waitingCounts.forget();
+    else this.scheduleDraw();
+  }
+
+  private finishPicture(): void {
+    // A preview of bubbles comes before their counts.
+    if (this.picture === 'due' || (this.aggregationRun.busy && this.lastAggregation === null)) return;
+    if (this.picture === 'started') {
+      this.picture = 'shown';
+      if (this.waiting === null) this.waitingCounts.forget();
+    }
+    if (this.waiting !== null) {
+      this.scheduleDraw();
+      return;
+    }
+    // What is in work would bring the copies back. It gets another picture.
+    if (this.aggregationRun.busy || this.uploadRun.busy || this.styleRun.busy) return;
+    this.copiesSelection = false;
+    const find = this.ownArrays.giveBack();
+    if (find === null) return;
+    if (this.originRun.busy) {
+      // It would bring the copies back.
+      this.originRun.cancel();
+      this.scheduleDraw();
+    }
+    this.points.renameValues(find);
+    this.aggregationProvider.renameValues(find);
+    this.densityLayer?.renameValues(find);
+    this.options = extendWithRows(this.options, { columns: find(this.options.columns) });
+    const rows = getRows(this.options, 'selectedSourceIndices');
+    if (rows !== undefined) defineRows(this.options, 'selectedSourceIndices', find(rows));
+    this.selectedRows = find(this.selectedRows);
+    replaceAggregationArrays(this.lastAggregation, find);
+  }
+
   /** Previews may move a finished image. A commit shows every point, but one of many in a row may take a moment. */
   updateViewport(
     viewport: FastScatterViewport,
@@ -724,7 +870,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.stylesMissing = true;
       return;
     }
-    if (this.keepsPartialFrame) {
+    // Bubbles in work have no use for the styles, and points cannot start without them.
+    if (this.keepsPartialFrame && !this.stylesMissing) {
       this.stylesDirty = true;
       return;
     }
@@ -763,7 +910,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** @internal New styles of the rows so far have to be there before other rows come. */
   settle(): Promise<void> | null {
-    return this.styleRun.idle;
+    return this.waiting === null ? this.styleRun.idle : null;
   }
 
   /** @internal Stream columns are contiguous, and packed styles are already decoded. */
@@ -774,14 +921,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
     startPoint: number;
   }): void {
     if (this.disposed) return;
+    const count = columns.x.length;
+    const previousCount = this.latestOptions.columns.x.length;
     // The rows so far can have other positions, for example after the difference to a row that is new.
-    if (clientView !== undefined && !continues(columns, this.options.columns)) {
+    const isOther = clientView !== undefined && !continues(columns, this.latestOptions.columns);
+    if (!isOther && (startPoint !== previousCount || count < startPoint)) {
+      throw new Error(`Streamed scatter append starts at ${startPoint}; expected ${previousCount}.`);
+    }
+    if (isOther || this.waiting !== null) {
       this.update({ columns });
       return;
-    }
-    const count = columns.x.length;
-    if (startPoint !== this.options.columns.x.length || count < startPoint) {
-      throw new Error(`Streamed scatter append starts at ${startPoint}; expected ${this.options.columns.x.length}.`);
     }
     this.completeUpload();
     this.rowsVersion += 1;
@@ -864,6 +1013,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.dropImages();
     }
 
+    this.waitingCounts.forget();
+    if (width === 0 || height === 0) this.takeWaiting();
     this.updatePlotRects();
     this.aggregateBuffersDirty = true;
     this.scheduleDraw();
@@ -874,7 +1025,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
 
-    this.draw(true);
+    this.takeWaiting();
+    if (!this.disposed) this.draw(true);
   }
 
   /** GPU behind this renderer, as the browser reports it. */
@@ -888,18 +1040,36 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   getAggregation(): FastScatterAggregationSet | null {
-    return this.lastAggregation;
+    // The other counts belong to the rows before.
+    return this.waitingCounts.get(this.latestOptions) ?? (this.waiting === null ? this.lastAggregation : null);
   }
 
   /** @internal Counts right away what would otherwise wait for the next frames. */
   completeAggregation(): void {
+    if (this.waiting !== null) {
+      this.countWaiting(this.waiting);
+      return;
+    }
     const mode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
     if (this.disposed || mode === 'points' || this.gl.isContextLost()) return;
     // A hidden chart keeps the cells it showed last.
     if (this.widthPx === 0 || this.heightPx === 0) return;
     const previous = this.lastAggregation;
-    this.prepareAggregate(this.createRenderPlan(), mode, true);
+    this.guard(() => this.prepareAggregate(this.createRenderPlan(), mode, true));
     if (this.lastAggregation !== previous) this.scheduleDraw();
+  }
+
+  /** @internal */
+  completeWaitingAggregation(): void {
+    // The page would stand still for it.
+    if (this.latestOptions.columns.x.length > MAX_WAITING_ROWS || this.waitingCounts.get(this.latestOptions) !== null) return;
+    if (this.waiting !== null || (this.shownViewport !== undefined && this.lastAggregation === null)) this.completeAggregation();
+  }
+
+  private countWaiting(options: FastScatterControllerOptions): void {
+    const mode = normalizeFastScatterVisualizationMode(options.visualizationMode);
+    if (mode === 'points' || this.widthPx === 0 || this.heightPx === 0) return;
+    this.waitingCounts.count(options, mode, (given) => this.getPlotRects(given));
   }
 
   playEasterEgg(options: FastScatterEasterEggPlaybackOptions = {}): boolean {
@@ -919,6 +1089,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
 
     this.disposed = true;
+    this.waiting = null;
+    this.waitingCounts.forget();
     this.aggregationRun.cancel();
     this.previewRun.cancel();
     this.originRun.cancel();
@@ -1033,18 +1205,19 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private updatePlotRects(): void {
-    this.plotRects =
-      this.widthCssPx > 0 && this.heightCssPx > 0
-        ? createFastScatterLayout(this.options.spec, {
-            focusedPlotId: this.options.focusedPlotId,
-            heightCssPx: this.heightCssPx,
-            navigatorCssPx: this.options.navigatorCssPx,
-            widthCssPx: this.widthCssPx,
-          }).plotRects
-        : [];
+    this.plotRects = this.getPlotRects(this.options);
+  }
+
+  private getPlotRects({ focusedPlotId, navigatorCssPx, spec }: FastScatterControllerOptions): FastScatterPlotRect[] {
+    const { heightCssPx, widthCssPx } = this;
+    return widthCssPx > 0 && heightCssPx > 0
+      ? createFastScatterLayout(spec, { focusedPlotId, heightCssPx, navigatorCssPx, widthCssPx }).plotRects
+      : [];
   }
 
   private scheduleDraw(): void {
+    // A listener may have done that.
+    if (this.disposed) return;
     if (this.previewTimer !== undefined) {
       window.clearTimeout(this.previewTimer);
       this.previewTimer = undefined;
@@ -1059,8 +1232,23 @@ export class FastScatterWebglRenderer implements FastScatterController {
       if (this.firstCanvasRenderScheduleMs === null) {
         this.firstCanvasRenderScheduleMs = scheduleMs;
       }
+      // An upload would wait for a busy GPU, and the picture after it too.
+      const busyMs = this.waiting !== null && this.picture !== 'started' && this.showsPoints && !this.gestureActive ? getExpectedMs(this.framesInWork) : 0;
+      if (busyMs > QUICK_FRAME_MS && busyMs <= MAX_WAITED_FRAME_MS) {
+        this.animationFrame = 0;
+        this.scheduleDraw();
+        return;
+      }
+      try {
+        // This asks for no other frame, as the one for it is here.
+        if (this.picture !== 'started') this.takeWaiting();
+      } catch (error) {
+        this.animationFrame = 0;
+        this.scheduleDraw();
+        throw error;
+      }
       this.animationFrame = 0;
-      this.draw();
+      if (!this.disposed) this.draw();
     });
   }
 
@@ -1153,6 +1341,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     if (displayMode !== 'heatmap') this.startNextImage(renderPlan);
     this.gl.flush();
+    if (isNew) this.finishPicture();
     if (this.shownViewport === this.options.viewport && !isNew) return true;
     this.shownViewport = this.options.viewport;
     this.options.onViewportRender?.(this.options.viewport);
@@ -1305,6 +1494,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.imageShown = false;
     this.shownViewport = this.options.viewport;
     this.gl.flush();
+    this.finishPicture();
     this.options.onViewportRender?.(this.options.viewport);
     const { end, start } = this.getVisibleRows();
     this.emitMetrics({
@@ -1330,7 +1520,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
     if (!images.continue()) {
-      this.imageTimer = window.setTimeout(() => this.continueImage(), GPU_POLL_MS);
+      this.imageTimer = window.setTimeout(() => this.guard(() => this.continueImage()), GPU_POLL_MS);
       return;
     }
     this.partialFrame = null;
@@ -1345,8 +1535,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       if (this.gestureActive) this.startNextImage(this.createRenderPlan());
     } else if (partialFrame !== null) {
       if (partialFrame.isOldLook) images.expire();
-      this.draw(false, partialFrame);
       const { columns, viewport } = this.options;
+      this.draw(false, partialFrame);
       if (partialFrame.isOldLook || partialFrame.isOutdated || viewport !== partialFrame.viewport || columns !== partialFrame.columns) this.scheduleDraw();
     }
   }
@@ -1489,8 +1679,15 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const isBubble = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'bubble';
     // Browsers show nothing new until the GPU is done, and may tell too late that it is not. So frames must not pile up.
     const waitMs = this.gestureActive ? 0 : getExpectedMs(this.framesInWork);
-    const isSlow = isBubble ? waitMs + this.getBubblesMs() > (this.gestureActive && !hasImage ? MAX_FIRST_IMAGE_MS : SLOW_FRAME_MS)
-      : (waitMs > QUICK_FRAME_MS || this.exceedsFrameBudget) && waitMs + this.getUnitsMs(this.getUnitsToDraw(renderPlan)) > SLOW_FRAME_MS;
+    const drawMs = isBubble ? this.getBubblesMs() : waitMs > QUICK_FRAME_MS || this.exceedsFrameBudget ? this.getUnitsMs(this.getUnitsToDraw(renderPlan)) : 0;
+    const isSlow = isBubble ? waitMs + drawMs > (this.gestureActive && !hasImage ? MAX_FIRST_IMAGE_MS : SLOW_FRAME_MS) : drawMs > 0 && waitMs + drawMs > SLOW_FRAME_MS;
+    // New rows get their picture sooner at once than in parts, also when it first waits for the GPU. A page that is busy with more of them makes images seem slower than they are.
+    if (isSlow && !isBubble && this.picture === 'started' && !this.gestureActive && !this.isStreaming &&
+      drawMs <= (this.hadToWait ? MAX_WAITED_FRAME_MS : SLOW_FRAME_MS)) {
+      if (waitMs === 0) return false;
+      this.scheduleDraw();
+      return true;
+    }
     // Only images have a layer for the selection of a stream.
     if (
       !(isSlow || (!isBubble && this.isStreaming && this.selectedPointCount > 0)) || (this.gestureActive && hasImage) || this.easterEggPlayback !== null
@@ -1544,8 +1741,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
-  /** `partialFrame` is complete and only has to get onto the canvas. */
   private draw(complete = false, partialFrame: PartialFrame | null = null): void {
+    this.guard(() => this.drawFrame(complete, partialFrame));
+  }
+
+  /** `partialFrame` is complete and only has to get onto the canvas. */
+  private drawFrame(complete: boolean, partialFrame: PartialFrame | null): void {
     if (
       this.widthCssPx <= 0 ||
       this.heightCssPx <= 0 ||
@@ -1556,6 +1757,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       return;
     }
 
+    if (this.picture === 'due') this.picture = 'started';
     const startedAt = performance.now();
     const gl = this.gl;
     const pointCount = this.options.columns.x.length;
@@ -1666,6 +1868,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       if (units >= MIN_LEARNED_UNITS) this.watchFrame(this.getUnitsMs(units), (durationMs) => this.learnSpeed(durationMs, units, speed), densityFullCounts === null ? undefined : startedAt);
     }
     gl.flush();
+    this.finishPicture();
     this.options.onViewportRender?.(viewport);
     const cpuDurationMs = performance.now() - startedAt;
     this.lastRenderDrawCalls = drawCalls;
@@ -2128,7 +2331,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         this.scheduleDraw();
       }, this.aggregationRun.isSlow ? 0 : undefined);
       if (aggregation !== null) this.showAggregation(renderPlan, displayMode, aggregation);
-      else if (!isShown) {
+      else if (!isShown && !(this.hadToWait && this.shownViewport !== undefined)) {
         const preview = createBubblePreview(this.options.columns, request);
         if (preview !== null) {
           this.previewRun.start(preview, (bubbles) => {
@@ -2458,11 +2661,17 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private emitMetrics(metrics: Omit<FastScatterMetricsEvent, 'at'>): void {
-    this.options.onMetrics?.({
-      at: performance.now(),
-      ...metrics,
-    });
+    const event = { at: performance.now(), ...metrics };
+    if (this.heldMetrics === null) this.options.onMetrics?.(event);
+    else this.heldMetrics.push(event);
   }
+}
+
+/** Whether an application has filled arrays of a client view again, which has other objects for the same memory then. More rows of a stream have that too. */
+function hasRenewedValues({ x, y }: FastScatterPointColumns, next: FastScatterPointColumns): boolean {
+  const before = [x, ...Object.values(y)];
+  return [next.x, ...Object.values(next.y)].some((after) => !before.includes(after) && before.some((values) =>
+    ArrayBuffer.isView(values) && ArrayBuffer.isView(after) && values.buffer === after.buffer && !continues(after, values)));
 }
 
 export function normalizeFastScatterPointSizeScale(

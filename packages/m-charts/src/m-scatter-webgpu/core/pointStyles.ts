@@ -46,7 +46,7 @@ type StyleLookup = Extract<RowStyle, { op: 'codes' | 'ramp' }>;
 
 /** Where the colors or the forms of the rows come from. */
 interface Source {
-  readonly keys: readonly unknown[];
+  keys: readonly unknown[];
   /** Belongs to the buffer when the shader looks the styles up. */
   readonly lookup?: { readonly numbers?: RampValues; readonly style: StyleLookup };
 }
@@ -97,6 +97,11 @@ export class ScatterPointStyles {
   /** Whether all rows have the same color, so that their order does not change the image. */
   get hasOneColor(): boolean {
     return this.colors === null && (this.flags & IS_INDEXED) === 0;
+  }
+
+  /** Names the same values in other arrays. */
+  renameValues(find: <V>(values: V) => V): void {
+    for (const source of Object.values(this.sources)) source.keys = source.keys.map(find);
   }
 
   /** What the marks of these columns look like on average. */

@@ -1,5 +1,5 @@
 import { getRows } from '../../client-data-view/core/rowList.js';
-import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type CountedHeatmapRows, type HeatmapColumns, type HeatmapCounter } from './heatmap.js';
+import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, replaceHeatmapArrays, type CountedHeatmapRows, type HeatmapColumns, type HeatmapCounter } from './heatmap.js';
 import { BubbleCache, type BubbleHelp } from './bubbleCache.js';
 import { setAllBubbles } from './bubbleLayer.js';
 import { BubbleRows, type BubbleColumns } from './bubbles.js';
@@ -66,6 +66,12 @@ export function buildFastScatterBubbleAggregation(
 
 const bubbleRows = new WeakMap<FastScatterBubbleSubplotAggregation, BubbleRows>();
 
+/** @internal Names the same rows in other arrays, for what an aggregation reads later. */
+export function replaceAggregationArrays(aggregation: FastScatterAggregationSet | null, find: <V>(values: V) => V): void {
+  if (aggregation?.kind === 'heatmap') for (const subplot of aggregation.subplots) replaceHeatmapArrays(subplot, find);
+  else for (const subplot of aggregation?.subplots ?? []) bubbleRows.get(subplot)?.renameValues(find);
+}
+
 /** @internal The same with all columns filled, so that it stays as it is when the caller writes to the data afterwards. */
 export function snapshotAggregation<T extends FastScatterAggregationSet>(aggregation: T): T {
   const result = { ...aggregation, subplots: aggregation.subplots.map((subplot) => ({ ...subplot })) } as T;
@@ -99,7 +105,7 @@ export function* countBubbleAggregation(
       {
         ...createMembership(bubbles.counts, (offsets) => rows.list(offsets)),
         representativeColor: () => rows.getFirstRows().map((row) =>
-          readPackedColorAtPoint(columns.color, columns.colorFormat, row)),
+          readPackedColorAtPoint(rows.columns.color, rows.columns.colorFormat, row)),
       },
     );
     bubbleRows.set(aggregation, rows);

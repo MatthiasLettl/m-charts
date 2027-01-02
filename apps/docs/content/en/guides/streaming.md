@@ -5,7 +5,8 @@ description: Show a chart after the first rows, add more while they arrive, and 
 
 Each chart has a second function for data that arrives in pieces, such as
 `createScatterStreamingPlot` and `createLineStreamingPlot`. It shows the first batch
-and then only uploads what is new.
+and then only uploads what is new. It keeps all rows, without a maximum number, and can
+show the newest ones in a [moving time window](#show-a-moving-time-window).
 
 ::example{name="live" height="480"}
 
@@ -110,8 +111,9 @@ plot.streaming.on('boundschange', ({ bounds }) => {
 
 That only uploads the new rows. `plot.update({ columns })` with the rows of each window uploads
 all of them every time. When such updates come faster than the chart can draw them, it finishes the picture
-that it has begun and goes on with the newest rows. The ones in between never appear. With WebGL2, a
-scatter plot can stand still until the updates pause.
+that it has begun and goes on with the newest rows. The ones in between never appear.
+With WebGL2, a scatter plot only does this for arrays in plain objects. With getters, classes or a
+[client data view](/guides/filter-and-style/) that styles rows by rule, it can stand still until the updates pause.
 
 Older rows stay in memory, on the graphics card too, until you remove the chart. If a page runs for days, create the chart
 again from time to time with the rows that you still need.
