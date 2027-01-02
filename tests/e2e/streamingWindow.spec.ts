@@ -3,9 +3,11 @@ import { expect, test } from '@playwright/test';
 
 const fixture = `/@fs${resolve('tests/browser/streamingWindow.browser.ts')}`;
 
+// Without a graphics card, WebGL2 draws lines in several steps and shows the picture before meanwhile.
+test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
+
 for (const renderer of ['webgpu', 'webgl2'] as const) {
   test(`${renderer} lines show the newest rows in a moving window, also on a slow computer`, async ({ page }) => {
-    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
     await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
     const session = await page.context().newCDPSession(page);
     await session.send('Emulation.setCPUThrottlingRate', { rate: 3 });

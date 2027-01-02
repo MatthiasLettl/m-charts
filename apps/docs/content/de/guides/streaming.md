@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: a908477775a0
+source: c211eb3e020c
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -47,8 +47,8 @@ Zeilen kommen weiter an. Ein Knopf setzt es fort:
 
 ::code{name="follow"}
 
-`fitViewport()` zeigt einmal alles, ohne zu folgen. `getBounds()` liefert den Bereich aller Zeilen mit
-etwas Platz an den Rändern, und `boundschange` meldet, wenn er wächst.
+`fitViewport()` zeigt einmal alles, ohne zu folgen. `getBounds()` liefert den Bereich aller Zeilen, und
+`boundschange` meldet, wenn er wächst. Streudiagramme, Linien und Histogramme lassen an den Rändern etwas Platz.
 
 Übergibst du am Anfang einen `viewport`, bleibt die Ansicht dort. Mit `viewportPolicy: 'expand'` folgt
 sie trotzdem, mit `'preserve'` erst nach `setViewportFollowing(true)`. Mit
@@ -65,7 +65,8 @@ Für die letzte Minute eines Signals fügst du laufend Zeilen hinzu und verschie
 ::code{name="window"}
 
 Nimm das Ende des Fensters aus der letzten Zeile und nicht aus `bounds`. Der Platz an den Rändern von `bounds` ist ein
-Anteil des ganzen Bereichs und wäre nach einer Weile länger als dein Fenster.
+Anteil des ganzen Bereichs und wäre nach einer Weile länger als dein Fenster. Der Code ist für Zeilen in der Reihenfolge
+ihrer Zeit, ohne eine [Datenansicht](/guides/filter-and-style/), die X berechnet. Sonst merk dir die späteste Zeit selbst.
 
 So lädt das Diagramm nur die neuen Zeilen hoch. `plot.update({ columns })` mit den Zeilen jedes Fensters lädt jedes
 Mal alle hoch. Kommen solche Updates schneller, als das Diagramm zeichnen kann, stellt es das begonnene Bild fertig

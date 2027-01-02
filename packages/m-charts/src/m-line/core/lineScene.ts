@@ -850,7 +850,9 @@ export class LineScene {
         // With no visible strips, let the base lines start even if the frame ran out of time.
         const { shown, next } = pictures;
         const first = part === 'lines' && !next && (!shown || (limited && !shown.overlaps(run.area!)));
-        const lacksRows = this.isStreaming && !next && shown?.isExactFor(run.area!);
+        const key = `${part}:${run.id}`;
+        const lacksRows = this.isStreaming && !next && shown?.isExactFor(run.area!) &&
+          shown.content === (this.contents.get(key) ?? this.outdated.get(key)?.content);
         const end = first || lacksRows ? Math.max(until, startedAt + (shown && !lacksRows ? JUMP_PICTURE_MS : FIRST_PICTURE_MS)) : until;
         const share = (end - now) / Math.min(left, this.options.spec.plots.length);
         left--;

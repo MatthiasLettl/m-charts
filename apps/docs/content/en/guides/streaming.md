@@ -88,7 +88,7 @@ plot.streaming.on('followingchange', ({ following }) => {
 ```
 
 `fitViewport()` shows everything once without following. `getBounds()` returns the range of
-all rows with some room at the edges, and `boundschange` reports when it grows.
+all rows, and `boundschange` reports when it grows. Scatter plots, lines and histograms add some room at the edges.
 
 If you pass a `viewport` at the start, the view stays there. `viewportPolicy: 'expand'`
 lets it follow anyway. With `'preserve'` it only follows after `setViewportFollowing(true)`. With
@@ -112,7 +112,8 @@ plot.streaming.on('boundschange', () => {
 ```
 
 Take the end of the window from the last row and not from `bounds`. The room at the edges of `bounds` is a share of the whole
-range, so that after a while it would be longer than your window.
+range, so that after a while it would be longer than your window. The code is for rows in the order of their time, without a
+[client data view](/guides/filter-and-style/) that calculates X. Otherwise keep the latest time yourself.
 
 That only uploads the new rows. `plot.update({ columns })` with the rows of each window uploads
 all of them every time. When such updates come faster than the chart can draw them, it finishes the picture

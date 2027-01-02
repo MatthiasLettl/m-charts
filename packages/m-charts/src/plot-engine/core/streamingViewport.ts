@@ -7,7 +7,7 @@ export interface StreamingViewportEvents<Bounds> {
 }
 
 export interface StreamingViewportController<Bounds> {
-  /** The full range of the data so far. */
+  /** The full range of the data so far. Scatter plots, lines and histograms add some room at the edges. */
   getBounds(): Bounds;
   /** Whether the visible range follows new rows. */
   getViewportFollowing(): boolean;

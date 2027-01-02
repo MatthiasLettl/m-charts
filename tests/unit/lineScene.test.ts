@@ -655,6 +655,9 @@ assert.throws(
   };
   const move = (max: number) => ({ viewport: { x: range(max - 20_000, max), yByPlot: { p: range(0, 10) } } });
   const getEnd = ({ draws }: LineFrame) => Math.max(...draws.filter(({ kind }) => kind === 'line').map(({ scissor }) => scissor.x + scissor.width));
+  const { now } = performance;
+  // Time stands still, so that only the time that a frame may take counts.
+  performance.now = () => 0;
   for (const isStreaming of [false, true]) {
     const scene = createScene(read(20_000), { ...move(20_000), spec: { ...spec, plots: [{ id: 'p', label: 'P', lines: keys.map((yKey) => ({ yKey })) }] } });
     const end = getEnd(scene.getFrame());
@@ -663,7 +666,16 @@ assert.throws(
     const frame = scene.getFrame(0, false, isStreaming);
     assert.equal(scene.isCoarse, !isStreaming);
     assert.equal(getEnd(frame) === end, isStreaming);
+    // Pictures of other rows or with another look only replace the ones that are there, and get no more time.
+    scene.getFrame();
+    for (const change of [{ selectedSourceIndices: Uint32Array.from({ length: 2_000 }, (_, row) => row * 10) }, { lineWidthScale: 2 }]) {
+      scene.update(change);
+      scene.getFrame(0, false, isStreaming);
+      assert.equal(scene.isCoarse, true);
+      scene.getFrame();
+    }
   }
+  performance.now = now;
 }
 
 console.log('line scene tests passed');
