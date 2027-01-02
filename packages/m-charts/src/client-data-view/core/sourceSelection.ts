@@ -36,7 +36,8 @@ export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCou
   for (let index = 0; index < ids.length; index += 1) {
     const id = ids[index]!;
     if (id < limit) bits[id >>> 5]! |= 1 << (id & 31);
-    else far.add(id);
+    // An application can have filled the array again during a pause. A full table would never have a place.
+    else if ((farCount -= 1) >= 0) far.add(id);
     if (index % ROWS_PER_STEP === 0) yield;
   }
   return {

@@ -377,6 +377,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private picture: 'due' | 'started' | 'shown' = 'due';
   /** The current rows had to wait, so that others probably follow. */
   private hadToWait = false;
+  /** Whether an application gives the same array for other selections while rows wait. */
+  private copiesSelection = false;
   private heldMetrics: FastScatterMetricsEvent[] | null = null;
   private animationFrame = 0;
   /** Null when this browser cannot add up floats. */
@@ -542,7 +544,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (this.waiting !== null || isBusy) {
       const latest = extendWithRows(this.latestOptions, options);
       if (this.waiting !== null || (hasPlainColumns(this.options) && hasPlainColumns(latest))) {
-        this.wait(latest);
+        this.wait(latest, getRows(options, 'selectedSourceIndices'));
         return;
       }
     }
@@ -708,7 +710,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     return this.waiting ?? this.options;
   }
 
-  private wait(options: FastScatterControllerOptions): void {
+  /** `givenRows` came with this update, if it has a selection. */
+  private wait(options: FastScatterControllerOptions, givenRows: Rows | undefined): void {
     const { columns, spec } = options;
     for (const { yKey } of spec.plots) checkYColumn(columns.y[yKey], yKey);
     let isRefilled = false;
@@ -727,6 +730,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
         this.ownArrays.copyAll();
       }
     }
+    // The selection of the picture in work can have been filled again too.
+    const shownRows = getRows(this.options, 'selectedSourceIndices');
+    if (givenRows instanceof Uint32Array && shownRows instanceof Uint32Array && givenRows.length > 0 && givenRows.buffer === shownRows.buffer) {
+      isRefilled = changedWaiting.selection = this.copiesSelection = true;
+    }
     this.waiting = options;
     // A picture could mix the old values of arrays with the new ones.
     if (isRefilled || !this.canShow || !hasPlainColumns(options)) this.takeWaiting();
@@ -743,6 +751,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const columns = hasPlainColumns(waiting) && (this.canShow || waiting.columns === this.options.columns) ? takeColumns(this.ownArrays, waiting.columns) : waiting.columns;
     if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
     const options = extendWithRows(waiting, { columns });
+    const rows = getRows(waiting, 'selectedSourceIndices');
+    if (this.copiesSelection && rows instanceof Uint32Array) defineRows(options, 'selectedSourceIndices', rows.slice());
     this.waitingCounts.move(waiting, options);
     const metrics: FastScatterMetricsEvent[] = this.heldMetrics = [];
     try {
@@ -786,6 +796,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     // What is in work would bring the copies back. It gets another picture.
     if (this.aggregationRun.busy || this.uploadRun.busy || this.styleRun.busy) return;
+    this.copiesSelection = false;
     const find = this.ownArrays.giveBack();
     if (find === null) return;
     if (this.originRun.busy) {
@@ -1664,11 +1675,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const isBubble = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'bubble';
     // Browsers show nothing new until the GPU is done, and may tell too late that it is not. So frames must not pile up.
     const waitMs = this.gestureActive ? 0 : getExpectedMs(this.framesInWork);
-    const isSlow = isBubble ? waitMs + this.getBubblesMs() > (this.gestureActive && !hasImage ? MAX_FIRST_IMAGE_MS : SLOW_FRAME_MS)
-      : (waitMs > QUICK_FRAME_MS || this.exceedsFrameBudget) && waitMs + this.getUnitsMs(this.getUnitsToDraw(renderPlan)) > SLOW_FRAME_MS;
+    const drawMs = isBubble ? this.getBubblesMs() : waitMs > QUICK_FRAME_MS || this.exceedsFrameBudget ? this.getUnitsMs(this.getUnitsToDraw(renderPlan)) : 0;
+    const isSlow = isBubble ? waitMs + drawMs > (this.gestureActive && !hasImage ? MAX_FIRST_IMAGE_MS : SLOW_FRAME_MS) : drawMs > 0 && waitMs + drawMs > SLOW_FRAME_MS;
     // New rows get their picture sooner at once than in parts, also when it first waits for the GPU. A page that is busy with more of them makes images seem slower than they are.
     if (isSlow && !isBubble && this.picture === 'started' && !this.gestureActive && !this.isStreaming &&
-      this.getUnitsMs(this.getUnitsToDraw(renderPlan)) <= (this.hadToWait ? MAX_WAITED_FRAME_MS : SLOW_FRAME_MS)) {
+      drawMs <= (this.hadToWait ? MAX_WAITED_FRAME_MS : SLOW_FRAME_MS)) {
       if (waitMs === 0) return false;
       this.scheduleDraw();
       return true;

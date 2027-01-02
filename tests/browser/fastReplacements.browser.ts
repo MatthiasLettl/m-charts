@@ -561,6 +561,37 @@ export async function returnToSelection(renderer: ResolvedPlotRenderer) {
   return { isOther: before !== expected, isRight: shown === expected };
 }
 
+/** Fills a selection again after `taskCount` tasks of a picture with it, and gives it back with other rows, also after another one. Returns where the selected rows of all counts were. */
+export async function refillSelectionInWork(taskCount: number, hasOther: boolean) {
+  slowDownWebgl();
+  const half = 1_500_000;
+  const sourceIndex = Uint32Array.from({ length: half * 2 }, (_, row) => row < half ? row : 1_000_000_000 + row * 3);
+  const create = () => {
+    const x = Float32Array.from({ length: half * 2 }, (_, row) => row % 1_000 / 100);
+    return { ids: [], sourceIndex: sourceIndex.slice(), x, y: { b: Float32Array.from(x, (_, row) => row < half ? 2 : 8) } };
+  };
+  const plot = await createScatter(createColumns(5_000, 1), 'bubble', 'webgl2');
+  await wait(500);
+  const selected = sourceIndex.slice(0, half);
+  const [first, other, last] = [create(), create(), create()];
+  const found = new Set<string>();
+  const look = () => {
+    const subplot = plot.commands.getAggregation!()?.subplots[0] as unknown as { centerY: Float64Array; selectedCounts: Uint32Array } | undefined;
+    const counts = [0, 0];
+    subplot?.selectedCounts.forEach((count, mark) => { counts[subplot.centerY[mark]! > 5 ? 1 : 0]! += count; });
+    if (counts.some((count) => count > 0)) found.add(counts.join());
+  };
+  plot.update({ columns: first, selectedSourceIndices: selected });
+  await new Promise(requestAnimationFrame);
+  for (let task = 0; task < taskCount; task += 1) await nextTask();
+  if (hasOther) plot.update({ columns: other, selectedSourceIndices: Uint32Array.of(5) });
+  selected.set(sourceIndex.subarray(half));
+  plot.update({ columns: last, selectedSourceIndices: selected });
+  for (const end = performance.now() + 1_200; performance.now() < end; await nextTask()) look();
+  plot.dispose();
+  return [...found];
+}
+
 /** Hovers while other plots wait for their picture, and after these have come back with another column. Returns the column of the counts both times. */
 export async function returnToPlots(renderer: ResolvedPlotRenderer) {
   slowDownWebgl();

@@ -279,6 +279,13 @@ for (const renderer of renderers) {
   });
 }
 
+for (const hasOther of [false, true]) test(`a selection that is filled again while its rows are counted does not stop or mix them${hasOther ? ', also after another one' : ''}`, async ({ page }) => {
+  await open(page);
+  for (const taskCount of [0, 3, 6, 10, 15]) {
+    expect(await page.evaluate(async ({ fixture, hasOther, taskCount }) => (await import(fixture)).refillSelectionInWork(taskCount, hasOther), { fixture, hasOther, taskCount })).toEqual(['0,1500000']);
+  }
+});
+
 for (const renderer of renderers) {
   test(`${renderer} heatmap: plots that come back with another column count anew`, async ({ page }) => {
     await open(page);

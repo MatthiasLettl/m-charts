@@ -14,6 +14,8 @@ should remain unchanged.
   finds the cells of a heatmap also before the picture of up to 2 million new rows.
 - Parallel coordinates with WebGL2 draw and report the rows that
   `update({ buffers, selectedSourceIndices })` selects. Before, the selection was lost.
+- An array of `selectedSourceIndices` that an application fills again while a chart still
+  looks for its rows could stop the page. That no longer happens.
 - Scatter plots, heatmaps and bubbles that copied refilled arrays for a picture free the copies
   once the last picture is there.
 
