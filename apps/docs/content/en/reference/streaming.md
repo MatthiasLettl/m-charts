@@ -47,7 +47,7 @@ For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 
 | Event of `plot.streaming` | Payload |
 | --- | --- |
-| `boundschange` | `bounds`, the full range of the data so far |
+| `boundschange` | `bounds`, as from `getBounds()` |
 | `followingchange` | `following`, and `reason`: `'interaction'` or `'command'` |
 
 Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`,

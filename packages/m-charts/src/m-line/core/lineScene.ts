@@ -38,7 +38,7 @@ export const DEFAULT_LINE_THEME: Required<LineTheme> = {
 
 /** So few points are prepared for every frame. Others stay on the GPU while the view moves. */
 const MAX_FRAME_POINTS = 4000;
-/** At least for the first frame of a picture without an older one. Missing lines would be worse than one long frame. */
+/** At least for the first frame of a picture without an older one, and for new rows of a stream. Missing lines would be worse than one long frame. */
 const FIRST_PICTURE_MS = 30;
 /** Give a disjoint jump time to draw a line, even with no pixels to reuse. */
 const JUMP_PICTURE_MS = 8;
@@ -175,6 +175,7 @@ export class LineScene {
   private readonly contents = new Map<string, LineContent>();
   private drawShare = 1;
   private entries: LineEntry[] | null = null;
+  private isStreaming = false;
   private runs: LineRun[] | null = null;
   private entryGroups: readonly LineEntryGroup[] | null = null;
   private frame: LineFrame | null = null;
@@ -323,9 +324,11 @@ export class LineScene {
 
   /**
    * What the viewport shows now. Preparing many lines takes several frames until `deadline` has room for all of them.
-   * `isMoving` keeps on with a picture for a viewport that has changed since.
+   * `isMoving` keeps on with a picture for a viewport that has changed since. With `isStreaming`, a picture that only
+   * lacks the new rows may take longer, since these would leave a hole at the end of the lines.
    */
-  getFrame(deadline = Infinity, isMoving = false): LineFrame {
+  getFrame(deadline = Infinity, isMoving = false, isStreaming = false): LineFrame {
+    this.isStreaming = isStreaming;
     this.prepareTable(deadline);
     if (this.frame === null || this.isIncomplete) this.buildFrame(deadline, isMoving);
     if (this.hoverDirty) {
@@ -838,7 +841,9 @@ export class LineScene {
       }
       // One unfinished strip per part and subplot. A changing brush cannot take
       // the slot that the base lines need after the next jump.
-      const until = part === 'lines' && parts.length > 1 && !searching ? (performance.now() + deadline) / 2 : deadline;
+      let until = part === 'lines' && parts.length > 1 && !searching ? (performance.now() + deadline) / 2
+        // New rows can have taken the time of the selection.
+        : this.isStreaming && part !== 'lines' ? Math.max(deadline, performance.now() + (deadline - startedAt) / 2) : deadline;
       let left = jobs.length;
       const pending = new Set<string>();
       for (const { run, pictures } of jobs) {
@@ -847,10 +852,15 @@ export class LineScene {
         // With no visible strips, let the base lines start even if the frame ran out of time.
         const { shown, next } = pictures;
         const first = part === 'lines' && !next && (!shown || (limited && !shown.overlaps(run.area!)));
-        const end = first ? Math.max(until, startedAt + (shown ? JUMP_PICTURE_MS : FIRST_PICTURE_MS)) : until;
-        const share = (end - now) / Math.min(left, this.options.spec.plots.length);
+        const key = `${part}:${run.id}`;
+        const lacksRows = this.isStreaming && !next && shown?.isExactFor(run.area!) &&
+          shown.content === (this.contents.get(key) ?? this.outdated.get(key)?.content);
+        const end = first || lacksRows ? Math.max(until, startedAt + (shown && !lacksRows ? JUMP_PICTURE_MS : FIRST_PICTURE_MS)) : until;
+        const turns = Math.min(left, this.options.spec.plots.length);
         left--;
-        const ready = this.preparePicture(part, run, pictures, run.area!, now + share, isMoving, limited);
+        const ready = this.preparePicture(part, run, pictures, run.area!, now + (end - now) / turns, isMoving, limited);
+        // The other scales keep their time when the new rows took more than their share.
+        if (lacksRows) until += Math.max(0, performance.now() - now - Math.max(0, until - now) / turns);
         pictures.lastReady = ready ? now : -1;
         if (!ready) {
           this.isIncomplete = true;

@@ -88,7 +88,7 @@ plot.streaming.on('followingchange', ({ following }) => {
 ```
 
 `fitViewport()` shows everything once without following. `getBounds()` returns the range of
-all rows, and `boundschange` reports when it grows.
+all rows, and `boundschange` reports when it grows. Scatter plots, lines and histograms add some room at the edges.
 
 If you pass a `viewport` at the start, the view stays there. `viewportPolicy: 'expand'`
 lets it follow anyway. With `'preserve'` it only follows after `setViewportFollowing(true)`. With
@@ -103,11 +103,18 @@ For the last minute of a signal, keep adding rows and move the view. Start with
 `viewportPolicy: 'preserve'`, so that only your code moves it:
 
 ```ts window
-plot.streaming.on('boundschange', ({ bounds }) => {
+plot.streaming.on('boundschange', () => {
+  const { x } = plot.streaming.getColumns();
+  const now = x[x.length - 1]!;
   const { viewport } = plot.commands.getStateSnapshot();
-  plot.commands.setViewport({ ...viewport, x: { min: bounds.x.max - 60_000, max: bounds.x.max } });
+  plot.commands.setViewport({ ...viewport, x: { min: now - 60_000, max: now } });
 });
 ```
+
+Take the end of the window from the last row and not from `bounds`. The room at the edges of `bounds` is a share of the whole
+range, so that after a while it would be longer than your window. The code is for rows in the order of their time, all with a time in milliseconds, without a
+[client data view](/guides/filter-and-style/) that calculates X. Otherwise keep the latest time yourself.
+Leave out `domain`, because `boundschange` does not come with it.
 
 That only uploads the new rows. `plot.update({ columns })` with the rows of each window uploads
 all of them every time. When such updates come faster than the chart can draw them, it finishes the picture

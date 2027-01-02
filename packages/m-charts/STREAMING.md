@@ -138,7 +138,7 @@ plot.streaming.on('followingchange', ({ following }) => {
 ```
 
 `fitViewport()` shows everything once without following. `getBounds()` returns the range of
-all rows, and `boundschange` reports when it grows.
+all rows, and `boundschange` reports when it grows. Scatter plots, lines and histograms add some room at the edges.
 
 If you pass a `viewport` at the start, the view stays there. `viewportPolicy: 'expand'`
 lets it follow anyway. With `'preserve'` it only follows after `setViewportFollowing(true)`. With
@@ -153,11 +153,18 @@ For the last minute of a signal, keep adding rows and move the view. Start with
 `viewportPolicy: 'preserve'`, so that only your code moves it:
 
 ```ts
-plot.streaming.on('boundschange', ({ bounds }) => {
+plot.streaming.on('boundschange', () => {
+  const { x } = plot.streaming.getColumns();
+  const now = x[x.length - 1]!;
   const { viewport } = plot.commands.getStateSnapshot();
-  plot.commands.setViewport({ ...viewport, x: { min: bounds.x.max - 60_000, max: bounds.x.max } });
+  plot.commands.setViewport({ ...viewport, x: { min: now - 60_000, max: now } });
 });
 ```
+
+Take the end of the window from the last row and not from `bounds`. The room at the edges of `bounds` is a share of the whole
+range, so that after a while it would be longer than your window. The code is for rows in the order of their time, all with a time in milliseconds, without a
+[client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles) that calculates X. Otherwise keep the latest time yourself.
+Leave out `domain`, because `boundschange` does not come with it.
 
 That only uploads the new rows. `plot.update({ columns })` with the rows of each window uploads
 all of them every time. When such updates come faster than the chart can draw them, it finishes the picture
@@ -348,7 +355,7 @@ The others differ in what they know in advance:
 | `abort` (required) | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
 | `getColumns` (required) | `() => LineColumns` | All rows so far. |
 | `getProgress` (required) | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
-| `getBounds` (required) | `() => XyDataDomain` | The full range of the data so far. |
+| `getBounds` (required) | `() => XyDataDomain` | The full range of the data so far. Scatter plots, lines and histograms add some room at the edges. |
 | `getViewportFollowing` (required) | `() => boolean` | Whether the visible range follows new rows. |
 | `fitViewport` (required) | `() => void` | Fits once and pauses following. |
 | `setViewportFollowing` (required) | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
@@ -359,7 +366,7 @@ For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 
 | Event of `plot.streaming` | Payload |
 | --- | --- |
-| `boundschange` | `bounds`, the full range of the data so far |
+| `boundschange` | `bounds`, as from `getBounds()` |
 | `followingchange` | `following`, and `reason`: `'interaction'` or `'command'` |
 
 Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`,
