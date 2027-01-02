@@ -138,7 +138,7 @@ plot.streaming.on('followingchange', ({ following }) => {
 ```
 
 `fitViewport()` shows everything once without following. `getBounds()` returns the range of
-all rows, and `boundschange` reports when it grows.
+all rows with some room at the edges, and `boundschange` reports when it grows.
 
 If you pass a `viewport` at the start, the view stays there. `viewportPolicy: 'expand'`
 lets it follow anyway. With `'preserve'` it only follows after `setViewportFollowing(true)`. With
@@ -153,11 +153,16 @@ For the last minute of a signal, keep adding rows and move the view. Start with
 `viewportPolicy: 'preserve'`, so that only your code moves it:
 
 ```ts
-plot.streaming.on('boundschange', ({ bounds }) => {
+plot.streaming.on('boundschange', () => {
+  const { x } = plot.streaming.getColumns();
+  const now = x[x.length - 1]!;
   const { viewport } = plot.commands.getStateSnapshot();
-  plot.commands.setViewport({ ...viewport, x: { min: bounds.x.max - 60_000, max: bounds.x.max } });
+  plot.commands.setViewport({ ...viewport, x: { min: now - 60_000, max: now } });
 });
 ```
+
+Take the end of the window from the last row and not from `bounds`. The room at the edges of `bounds` is a share of the whole
+range, so that after a while it would be longer than your window.
 
 That only uploads the new rows. `plot.update({ columns })` with the rows of each window uploads
 all of them every time. When such updates come faster than the chart can draw them, it finishes the picture
@@ -359,7 +364,7 @@ For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 
 | Event of `plot.streaming` | Payload |
 | --- | --- |
-| `boundschange` | `bounds`, the full range of the data so far |
+| `boundschange` | `bounds`, the full range of the data so far with some room at the edges |
 | `followingchange` | `following`, and `reason`: `'interaction'` or `'command'` |
 
 Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`,

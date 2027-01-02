@@ -645,4 +645,25 @@ assert.throws(
   /two lines with the ID "a"/u,
 );
 
+// New rows at the end of a moving view are there at once while a stream runs, however little time the frame has.
+{
+  const keys = Array.from({ length: 10 }, (_, line) => `line${line}`);
+  const read = (count: number) => {
+    const x = Float64Array.from({ length: count }, (_, row) => row);
+    const y = Object.fromEntries(keys.map((key, line) => [key, x.map((row) => line + 0.9 * Math.sin(row * 12.9898))]));
+    return { ids: toIds(count), x, y };
+  };
+  const move = (max: number) => ({ viewport: { x: range(max - 20_000, max), yByPlot: { p: range(0, 10) } } });
+  const getEnd = ({ draws }: LineFrame) => Math.max(...draws.filter(({ kind }) => kind === 'line').map(({ scissor }) => scissor.x + scissor.width));
+  for (const isStreaming of [false, true]) {
+    const scene = createScene(read(20_000), { ...move(20_000), spec: { ...spec, plots: [{ id: 'p', label: 'P', lines: keys.map((yKey) => ({ yKey })) }] } });
+    const end = getEnd(scene.getFrame());
+    scene.append(read(24_000));
+    scene.update(move(24_000));
+    const frame = scene.getFrame(0, false, isStreaming);
+    assert.equal(scene.isCoarse, !isStreaming);
+    assert.equal(getEnd(frame) === end, isStreaming);
+  }
+}
+
 console.log('line scene tests passed');

@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Quellen, Optionen und die Steuerung von Diagrammen, die wachsen.
-source: 5673082bc4d0
+source: 8142715f0e2d
 ---
 
 Wie du sie nutzt, beschreibt [Live-Daten](/guides/streaming/).
@@ -48,7 +48,7 @@ Bei parallelen Koordinaten ersetzt `getBuffers()` die Methode `getColumns()`.
 
 | Ereignis von `plot.streaming` | Inhalt |
 | --- | --- |
-| `boundschange` | `bounds`, der ganze Bereich der bisherigen Daten |
+| `boundschange` | `bounds`, der ganze Bereich der bisherigen Daten mit etwas Platz an den Rändern |
 | `followingchange` | `following`, und `reason`: `'interaction'` oder `'command'` |
 
 Automatische Änderungen des sichtbaren Bereichs melden das normale `viewportchange` mit

@@ -175,6 +175,7 @@ export class LineScene {
   private readonly contents = new Map<string, LineContent>();
   private drawShare = 1;
   private entries: LineEntry[] | null = null;
+  private isStreaming = false;
   private runs: LineRun[] | null = null;
   private entryGroups: readonly LineEntryGroup[] | null = null;
   private frame: LineFrame | null = null;
@@ -323,9 +324,11 @@ export class LineScene {
 
   /**
    * What the viewport shows now. Preparing many lines takes several frames until `deadline` has room for all of them.
-   * `isMoving` keeps on with a picture for a viewport that has changed since.
+   * `isMoving` keeps on with a picture for a viewport that has changed since. With `isStreaming`, a picture that only
+   * lacks the new rows may take longer, since these would leave a hole at the end of the lines.
    */
-  getFrame(deadline = Infinity, isMoving = false): LineFrame {
+  getFrame(deadline = Infinity, isMoving = false, isStreaming = false): LineFrame {
+    this.isStreaming = isStreaming;
     this.prepareTable(deadline);
     if (this.frame === null || this.isIncomplete) this.buildFrame(deadline, isMoving);
     if (this.hoverDirty) {
@@ -847,7 +850,8 @@ export class LineScene {
         // With no visible strips, let the base lines start even if the frame ran out of time.
         const { shown, next } = pictures;
         const first = part === 'lines' && !next && (!shown || (limited && !shown.overlaps(run.area!)));
-        const end = first ? Math.max(until, startedAt + (shown ? JUMP_PICTURE_MS : FIRST_PICTURE_MS)) : until;
+        const lacksRows = this.isStreaming && !next && shown?.isExactFor(run.area!);
+        const end = first || lacksRows ? Math.max(until, startedAt + (shown && !lacksRows ? JUMP_PICTURE_MS : FIRST_PICTURE_MS)) : until;
         const share = (end - now) / Math.min(left, this.options.spec.plots.length);
         left--;
         const ready = this.preparePicture(part, run, pictures, run.area!, now + share, isMoving, limited);

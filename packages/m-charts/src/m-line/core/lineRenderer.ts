@@ -342,7 +342,7 @@ export abstract class LineRenderer implements XyRendererLike {
     if (this.isDisposed || !this.hasSize) return;
     const startedAt = performance.now();
     const { viewport } = this;
-    const frame = this.scene.getFrame(deadline, this.isGesture);
+    const frame = this.scene.getFrame(deadline, this.isGesture, isMoving && !this.isGesture);
     const prepareMs = performance.now() - startedAt;
     this.prepareMs = prepareMs;
     const { lastFrame, theme: { backgroundColor: background } } = this;
