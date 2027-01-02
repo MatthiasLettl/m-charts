@@ -699,6 +699,32 @@ assert.throws(
     return Infinity;
   });
   assert.ok(selectedAfterNow! <= selectedAfter! && selectedAfter! < 10);
+
+  // Neither does a subplot with a new scale wait for the new rows of another one.
+  const plots = [8, 10].map((count, plot) => ({ id: `p${plot}`, label: 'P', lines: keys.slice(0, count).map((yKey) => ({ yKey })) }));
+  const view = (min: number, max: number) => ({ viewport: { x: range(min, max), yByPlot: { p0: range(0, 10), p1: range(0, 10) } } });
+  const [changedAfter, changedAfterNow] = [false, true].map((isStreaming) => {
+    let time = 0;
+    performance.now = () => time += 0.2;
+    const scene = createScene(read(20_000), { ...view(-1_000, 21_000), spec: { ...spec, plots } });
+    scene.getFrame();
+    const { pictures } = scene as unknown as { pictures: ReadonlyMap<string, { readonly shown: object | null }> };
+    const getShown = () => [...pictures.values()].map(({ shown }) => shown);
+    const before = getShown();
+    const changed = before.map(() => Infinity);
+    for (let turn = 1; turn <= 30; turn += 1) {
+      const count = 20_000 + turn * 1_000;
+      scene.append(read(count));
+      scene.update(view(count - 20_000, count));
+      scene.getFrame(time + 4, false, isStreaming);
+      getShown().forEach((shown, index) => {
+        if (shown !== before[index]) changed[index] = Math.min(changed[index]!, turn);
+      });
+    }
+    return changed;
+  });
+  assert.equal(changedAfterNow!.length, 2);
+  changedAfterNow!.forEach((turn, index) => assert.ok(turn <= changedAfter![index]! + 1 && turn <= 10));
   performance.now = now;
 }
 

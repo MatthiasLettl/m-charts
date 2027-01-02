@@ -841,9 +841,9 @@ export class LineScene {
       }
       // One unfinished strip per part and subplot. A changing brush cannot take
       // the slot that the base lines need after the next jump.
-      const until = part === 'lines' && parts.length > 1 && !searching ? (performance.now() + deadline) / 2
+      let until = part === 'lines' && parts.length > 1 && !searching ? (performance.now() + deadline) / 2
         // New rows can have taken the time of the selection.
-        : this.isStreaming ? Math.max(deadline, performance.now() + (deadline - startedAt) / 2) : deadline;
+        : this.isStreaming && part !== 'lines' ? Math.max(deadline, performance.now() + (deadline - startedAt) / 2) : deadline;
       let left = jobs.length;
       const pending = new Set<string>();
       for (const { run, pictures } of jobs) {
@@ -856,9 +856,11 @@ export class LineScene {
         const lacksRows = this.isStreaming && !next && shown?.isExactFor(run.area!) &&
           shown.content === (this.contents.get(key) ?? this.outdated.get(key)?.content);
         const end = first || lacksRows ? Math.max(until, startedAt + (shown && !lacksRows ? JUMP_PICTURE_MS : FIRST_PICTURE_MS)) : until;
-        const share = (end - now) / Math.min(left, this.options.spec.plots.length);
+        const turns = Math.min(left, this.options.spec.plots.length);
         left--;
-        const ready = this.preparePicture(part, run, pictures, run.area!, now + share, isMoving, limited);
+        const ready = this.preparePicture(part, run, pictures, run.area!, now + (end - now) / turns, isMoving, limited);
+        // The other scales keep their time when the new rows took more than their share.
+        if (lacksRows) until += Math.max(0, performance.now() - now - Math.max(0, until - now) / turns);
         pictures.lastReady = ready ? now : -1;
         if (!ready) {
           this.isIncomplete = true;
