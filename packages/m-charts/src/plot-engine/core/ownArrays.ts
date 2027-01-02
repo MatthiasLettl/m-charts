@@ -72,16 +72,22 @@ export class OwnArrays<T extends object> {
     const copies = new Map<NumberView, NumberView>();
     const own = replaceArrays(columns, (values) => {
       if (this.surprises < 2 && !this.reused.has(values.buffer)) return values;
-      const copy = copies.get(values) ?? values.slice();
+      const copy = copies.get(values) ?? this.copy(values);
       copies.set(values, copy);
-      // The same rows can come twice, as with another subplot, and have copies already.
-      this.originals.set(copy, this.getGiven(values));
       return copy;
     });
     if (own === columns) return own;
     this.originals.set(own, this.getGiven(columns));
-    this.hasCopies = true;
     return own;
+  }
+
+  /** Copies an array that does not belong to the columns. */
+  copy<V extends NumberView>(values: V): V {
+    const copy = values.slice() as V;
+    // The same rows can come twice, as with another subplot, and have copies already.
+    this.originals.set(copy, this.getGiven(values));
+    this.hasCopies = true;
+    return copy;
   }
 
   /** Finds what `take` got by what it returned, also each array, and leaves everything else as it is. Null if it had nothing to copy. Call this once no newer columns wait. */

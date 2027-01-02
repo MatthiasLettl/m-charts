@@ -91,12 +91,12 @@ export type SelectionKey = object | null;
  */
 export class SelectedRows {
   private lookup: {
-    readonly ids: Rows; result?: SelectionBits; readonly rowCount: number;
+    ids: Rows; result?: SelectionBits; readonly rowCount: number;
     sourceIndex: Uint32Array | undefined;
     /** Holds on to its arrays, and goes once the result is there. */
     work?: RowWork<SelectionBits>;
   } | null = null;
-  private key: { readonly ids: Rows } | null = null;
+  private key: { ids: Rows } | null = null;
 
   /** Without `isKept`, an application can fill the array of the source index again at any time. */
   constructor(private readonly isKept = false) {}
@@ -108,7 +108,11 @@ export class SelectedRows {
 
   /** Names the same values in other arrays. */
   renameValues(find: <V>(values: V) => V): void {
-    if (this.lookup !== null) this.lookup.sourceIndex = find(this.lookup.sourceIndex);
+    if (this.lookup !== null) {
+      this.lookup.ids = find(this.lookup.ids);
+      this.lookup.sourceIndex = find(this.lookup.sourceIndex);
+    }
+    if (this.key !== null) this.key.ids = find(this.key.ids);
   }
 
   /** Counts with the same key have the same selected rows. */

@@ -412,10 +412,11 @@ export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRen
   const rowCount = renderer === 'webgl2' && chart === 'points' ? 2_000_000 : 100_000;
   const columns = { ...createColumns(rowCount, 1), color: Uint32Array.from({ length: rowCount }, (_, row) => 0xff00_0000 + row), colorFormat: 'rgba32', size: Float32Array.from({ length: rowCount }, (_, row) => 2 + row % 5), sourceIndex: Uint32Array.from({ length: rowCount }, (_, row) => rowCount - 1 - row) };
   const plot = await createScatter(columns, chart, renderer);
-  plot.update({ selectedSourceIndices: Uint32Array.of(5, 7) });
+  const selected = Uint32Array.of(5, 7);
+  plot.update({ selectedSourceIndices: selected });
   const values = Array.from({ length: 10 }, (_, version) => createRows(version, rowCount, columns.x, undefined, undefined).b);
   await wait(500);
-  const memoryOfRows = [columns.x, columns.y.b, columns.color, columns.size, columns.sourceIndex].map(({ buffer }) => buffer);
+  const memoryOfRows = [columns.x, columns.y.b, columns.color, columns.size, columns.sourceIndex, selected].map(({ buffer }) => buffer);
   countCopies = watchCopies(({ buffer }) => memoryOfRows.includes(buffer as ArrayBuffer));
   // On a busy computer, it can take some tries to replace rows while their picture is in work.
   for (let version = 2; version <= 9 || (countCopies() === 0 && version < 200); version += 1) {
@@ -424,7 +425,7 @@ export async function replaceWithCopies(chart: string, renderer: ResolvedPlotRen
     await nextTask();
     for (let turn = 0; turn < 2; turn += 1) {
       columns.y.b.set(values[Math.min(9, version)]!);
-      plot.update({ columns: { ...columns, y: { ...columns.y } } });
+      plot.update({ columns: { ...columns, y: { ...columns.y } }, selectedSourceIndices: selected });
     }
   }
   const made = countCopies();
@@ -529,6 +530,32 @@ export async function refillSelection(taskCount: number, changes: 'selection' | 
   isUpper.push(ask());
   plot.dispose();
   return isUpper;
+}
+
+/** Which of two cells that wait for their picture has the selected row, before and after the same array has another one. */
+export async function refillWaitingSelection() {
+  const rows = [1, 3].map((level) => createColumns(5_000_000, level));
+  const plot = await createScatter(rows[0]!, 'heatmap', 'webgl2');
+  await wait(1_000);
+  const selected = Uint32Array.of(0);
+  const ask = () => {
+    plot.commands.hoverAtPoint!({ pointerCssX: 400, pointerCssY: 200, source: 'shift-hover' });
+    const { selectedCounts } = plot.commands.getAggregation!()!.subplots[0]!;
+    return selectedCounts.findIndex((count) => count > 0) > selectedCounts.length / 2;
+  };
+  plot.update({ columns: rows[1], selectedSourceIndices: selected });
+  await new Promise(requestAnimationFrame);
+  await nextTask();
+  plot.update({ columns: { ids: ['a', 'b'], x: Float32Array.of(2, 8), y: { b: Float32Array.of(2, 8) } } });
+  const isWaiting = plot.commands.getAggregation!() === null;
+  const before = ask();
+  selected[0] = 1;
+  plot.update({ selectedSourceIndices: selected });
+  const after = ask();
+  await wait(1_000);
+  const shown = ask();
+  plot.dispose();
+  return { after, before, isWaiting, shown };
 }
 
 /** Selects other rows in the same array while a picture is in work, between two updates that change the plots and take that back. Returns whether the bubble of the new rows is selected, and whether it is another one. */

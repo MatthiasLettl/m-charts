@@ -721,7 +721,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (spec !== latestSpec) changedWaiting.spec = true;
     const isOtherSelection = getRows(options, 'selectedSourceIndices') !== getRows(this.latestOptions, 'selectedSourceIndices');
     if (isOtherSelection) changedWaiting.selection = true;
-    if (columns !== latestColumns || spec !== latestSpec || isOtherSelection) this.waitingCounts.forget();
+    // The same array can have other rows.
+    if (columns !== latestColumns || spec !== latestSpec || isOtherSelection || givenRows instanceof Uint32Array) this.waitingCounts.forget();
     if (columns !== latestColumns) {
       isRefilled = (boundScatterColumns.has(columns) ? hasRenewedValues(shown, columns) : columns === shown || !continues(columns, shown)) &&
         this.ownArrays.check(shown, columns, true);
@@ -752,7 +753,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (boundScatterColumns.has(waiting.columns)) boundScatterColumns.add(columns);
     const options = extendWithRows(waiting, { columns });
     const rows = getRows(waiting, 'selectedSourceIndices');
-    if (this.copiesSelection && rows instanceof Uint32Array) defineRows(options, 'selectedSourceIndices', rows.slice());
+    if (this.copiesSelection && rows instanceof Uint32Array) defineRows(options, 'selectedSourceIndices', this.ownArrays.copy(rows));
     this.waitingCounts.move(waiting, options);
     const metrics: FastScatterMetricsEvent[] = this.heldMetrics = [];
     try {
@@ -808,6 +809,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.aggregationProvider.renameValues(find);
     this.densityLayer?.renameValues(find);
     this.options = extendWithRows(this.options, { columns: find(this.options.columns) });
+    const rows = getRows(this.options, 'selectedSourceIndices');
+    if (rows !== undefined) defineRows(this.options, 'selectedSourceIndices', find(rows));
+    this.selectedRows = find(this.selectedRows);
     replaceAggregationArrays(this.lastAggregation, find);
   }
 

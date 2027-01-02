@@ -59,7 +59,6 @@ for (const [name, source] of Object.entries(sources)) {
   }
 }
 
-// Other values than whole numbers are compared as they are.
 // An array can have other numbers after a pause. That still comes to an end.
 for (const fill of [(row: number) => 1_000_000_000 + row * 7, (row: number) => row * 50 + 1]) for (let pauses = 1; pauses < 8; pauses += 1) {
   const ids = Uint32Array.from({ length: 200_000 }, (_, row) => row);
@@ -69,4 +68,5 @@ for (const fill of [(row: number) => 1_000_000_000 + row * 7, (row: number) => r
   while (work.next().done !== true);
 }
 
+// Other values than whole numbers are compared as they are.
 assert.deepEqual([0.5, 1, 2].map((value) => createSourceSelection([0.5, 2], 4).has(value)), [true, false, true]);

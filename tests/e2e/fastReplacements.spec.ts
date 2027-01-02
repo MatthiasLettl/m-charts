@@ -279,6 +279,11 @@ for (const renderer of renderers) {
   });
 }
 
+test('webgl2 heatmap: a selection that is filled again while its rows wait counts anew', async ({ page }) => {
+  await open(page);
+  expect(await page.evaluate(async (fixture) => (await import(fixture)).refillWaitingSelection(), fixture)).toEqual({ after: true, before: false, isWaiting: true, shown: true });
+});
+
 for (const hasOther of [false, true]) test(`a selection that is filled again while its rows are counted does not stop or mix them${hasOther ? ', also after another one' : ''}`, async ({ page }) => {
   await open(page);
   for (const taskCount of [0, 3, 6, 10, 15]) {
