@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: 5922cef97ae3
+source: 576dc6c1e5f9
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -68,7 +68,8 @@ So lädt das Diagramm nur die neuen Zeilen hoch. `plot.update({ columns })` mit 
 Mal alle hoch. Kommen solche Updates schneller, als das Diagramm zeichnen kann, stellt es das begonnene Bild fertig
 und macht mit den neuesten Zeilen weiter. Die dazwischen erscheinen nie.
 Mit WebGL2 gilt das bei einem Streudiagramm nur für Arrays in einfachen Objekten. Mit Gettern, Klassen oder einer
-[Datenansicht](/guides/filter-and-style/), die Farbe, Form oder Größe per Regel bestimmt, kann es stehen bleiben, bis die Updates eine Pause machen.
+[Datenansicht](/guides/filter-and-style/), die Zeilen per Regel gestaltet,
+kann es stehen bleiben, bis die Updates eine Pause machen.
 
 Ältere Zeilen bleiben im Speicher, auch auf der Grafikkarte, bis du das Diagramm entfernst. Läuft eine Seite tagelang,
 erstell das Diagramm ab und zu neu mit den Zeilen, die du noch brauchst.
